@@ -12,6 +12,7 @@ struct SlicePushConstants {
 [[vk::binding(5, 0)]] Sampler2D viridisLut;
 [[vk::binding(6, 0)]] Sampler2D inferno2Lut;
 [[vk::binding(7, 0)]] Sampler2D parulaLut;
+[[vk::binding(8, 0)]] Sampler2D turboLut;
 [[vk::push_constant]] ConstantBuffer<SlicePushConstants> pc;
 
 struct MeshVertex { [[vk::location(0)]] float3 position : POSITION; [[vk::location(1)]] uint fluidNodeId : FLUID_NODE_ID; };
@@ -32,7 +33,7 @@ FillVertexOut vsMain(MeshVertex input) {
     return output;
 }
 float3 sliceColor(float speed) {
-    return velocityColor(infernoLut, viridisLut, inferno2Lut, parulaLut,
+    return velocityColor(infernoLut, viridisLut, inferno2Lut, parulaLut, turboLut,
                          speed, pc.options.y, pc.range.x, pc.range.y);
 }
 [shader("fragment")]

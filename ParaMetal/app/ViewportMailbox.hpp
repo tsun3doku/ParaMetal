@@ -56,6 +56,7 @@ public:
     void requestVelocityPalette(int palette);
     void requestWorldUnit(int unit);
     void requestProbePicking(int nodeId, int probeIndex = 0);
+    void requestInspectionTarget(int nodeId);
     void requestBoundaryFaceEditing(int nodeId, bool armed);
     void requestNodeAction(const NodeActionMessage& message);
     void requestViewportMeshSelection(bool active);
@@ -68,6 +69,7 @@ public:
     void appendGraphDelta(const NodeGraphDelta& delta);
 
     bool takeProbePicking(int& outNodeId, int& outProbeIndex);
+    bool takeInspectionTarget(int& outNodeId);
     bool takeBoundaryFaceEditing(int& outNodeId, bool& outArmed, bool force = false);
     void takeNodeActions(std::vector<NodeActionMessage>& outMessages);
     void clearNodeActions();
@@ -152,6 +154,8 @@ private:
     int requestedProbePickingNode = 0;
     int requestedProbePickingIndex = 0;
     bool probePickingDirty = false;
+    int requestedInspectionTargetNode = 0;
+    bool inspectionTargetDirty = false;
     int requestedBoundaryFaceNode = 0;
     bool requestedBoundaryFaceArmed = false;
     bool boundaryFaceDirty = false;
@@ -164,12 +168,12 @@ private:
     float requestedHeatPaletteMin = 0.0f;
     float requestedHeatPaletteMax = 100.0f;
     bool heatPaletteRangeDirty = false;
-    int requestedHeatPalette = 0;
+    int requestedHeatPalette = 4;
     bool heatPaletteDirty = false;
     float requestedVelocityPaletteMin = 0.0f;
     float requestedVelocityPaletteMax = 1.0f;
     bool velocityPaletteRangeDirty = false;
-    int requestedVelocityPalette = 0;
+    int requestedVelocityPalette = 4;
     bool velocityPaletteDirty = false;
     int requestedWorldUnit = static_cast<int>(units::defaultLengthUnit());
     bool worldUnitDirty = false;

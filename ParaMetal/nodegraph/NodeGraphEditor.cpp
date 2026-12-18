@@ -284,6 +284,10 @@ bool NodeGraphEditor::moveNode(NodeGraphNodeId nodeId, float x, float y) {
     return bridge && bridge->moveNode(nodeId, x, y);
 }
 
+bool NodeGraphEditor::setNodeTitle(NodeGraphNodeId nodeId, const std::string& title) {
+    return bridge && bridge->setNodeTitle(nodeId, title);
+}
+
 bool NodeGraphEditor::toggleNodeFrozen(NodeGraphNodeId nodeId) {
     return bridge && bridge->toggleNodeFrozen(nodeId);
 }

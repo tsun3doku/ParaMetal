@@ -125,6 +125,9 @@ private:
     VkImage parulaImage = VK_NULL_HANDLE;
     VkDeviceMemory parulaMemory = VK_NULL_HANDLE;
     VkImageView parulaView = VK_NULL_HANDLE;
+    VkImage turboImage = VK_NULL_HANDLE;
+    VkDeviceMemory turboMemory = VK_NULL_HANDLE;
+    VkImageView turboView = VK_NULL_HANDLE;
     VkSampler paletteSampler = VK_NULL_HANDLE;
 
     int cudaDevice = -1;

@@ -214,6 +214,11 @@ bool RuntimeSystems::replaceGraphState(const NodeGraphState& state) {
 }
 
 void RuntimeSystems::applyInteractionMailbox(ViewportMailbox& mailbox, bool force) {
+    int inspectionTargetNodeId = 0;
+    if (mailbox.takeInspectionTarget(inspectionTargetNodeId)) {
+        runtimeController.setInspectionTarget(inspectionTargetNodeId);
+    }
+
     std::vector<NodeGraphNodeId> selectedNodes;
     int primarySelectedNode = 0;
     if (mailbox.takeSelection(
@@ -426,17 +431,21 @@ void RuntimeSystems::publishRuntimeEvents(RuntimeNotifier& notifier) {
             : static_cast<int>(MeshElementType::Face);
         const bool selectionCommitRequired =
             runtimeController.selectionCommitRequired();
+        const int interactionNodeId = subselectionActive
+            ? runtimeController.interactionSessionNodeId() : 0;
         if (subselectionActive != publishedSubselectionActive ||
             selectionCommitRequired != publishedSubselectionCommitRequired ||
             subselectionCount != publishedSubselectionCount ||
-            subselectionElementType != publishedSubselectionElementType) {
+            subselectionElementType != publishedSubselectionElementType ||
+            interactionNodeId != publishedSubselectionNodeId) {
             publishedSubselectionActive = subselectionActive;
             publishedSubselectionCommitRequired = selectionCommitRequired;
             publishedSubselectionCount = subselectionCount;
             publishedSubselectionElementType = subselectionElementType;
+            publishedSubselectionNodeId = interactionNodeId;
             notifier.publishSubselectionState(
                 subselectionActive, subselectionCount, subselectionElementType,
-                selectionCommitRequired);
+                selectionCommitRequired, interactionNodeId);
         }
     }
 }

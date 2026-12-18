@@ -184,6 +184,7 @@ Rectangle {
                         SplitView.maximumWidth: 620
                         theme: root.theme
                         graphModel: ui.nodeGraph
+                        nodeInspector: ui.nodeInspector
                         runtimeNotifier: runtimeStatus
                     }
 

@@ -19,6 +19,7 @@ public:
     NodeGraphNodeId addNode(const NodeTypeId& typeId, const std::string& title, float x, float y);
     bool removeNode(NodeGraphNodeId nodeId);
     bool moveNode(NodeGraphNodeId nodeId, float x, float y);
+    bool setNodeTitle(NodeGraphNodeId nodeId, const std::string& title);
     bool getNode(NodeGraphNodeId nodeId, NodeGraphNode& outNode) const;
     bool toggleNodeFrozen(NodeGraphNodeId nodeId);
     bool toggleNodeDisplay(NodeGraphNodeId nodeId);

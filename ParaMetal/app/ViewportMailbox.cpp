@@ -114,6 +114,11 @@ void ViewportMailbox::requestProbePicking(int nodeId, int probeIndex) {
     probePickingDirty = true;
 }
 
+void ViewportMailbox::requestInspectionTarget(int nodeId) {
+    requestedInspectionTargetNode = std::max(0, nodeId);
+    inspectionTargetDirty = true;
+}
+
 void ViewportMailbox::requestBoundaryFaceEditing(int nodeId, bool armed) {
     requestedBoundaryFaceNode = std::max(0, nodeId);
     requestedBoundaryFaceArmed = armed;
@@ -313,6 +318,13 @@ bool ViewportMailbox::takeProbePicking(int& outNodeId, int& outProbeIndex) {
     outNodeId = requestedProbePickingNode;
     outProbeIndex = requestedProbePickingIndex;
     probePickingDirty = false;
+    return true;
+}
+
+bool ViewportMailbox::takeInspectionTarget(int& outNodeId) {
+    if (!inspectionTargetDirty) return false;
+    outNodeId = requestedInspectionTargetNode;
+    inspectionTargetDirty = false;
     return true;
 }
 

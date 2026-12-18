@@ -55,6 +55,7 @@ layout(set = 0, binding = 13) uniform sampler2D viridisLut;
 layout(set = 0, binding = 14) uniform sampler2D inferno2Lut;
 layout(set = 0, binding = 15) uniform sampler2D parulaLut;
 layout(set = 0, binding = 16) uniform sampler2D isocontourTexture;
+layout(set = 0, binding = 17) uniform sampler2D turboLut;
 
 const float PI = 3.14159265359;
 const float WALK_RELATIVE_AREA_EPSILON = 1e-8;
@@ -122,6 +123,9 @@ vec3 heatColorFromTemperature(float temperature) {
     }
     if (push.palette == 2u) {
         return samplePaletteLut(viridisLut, paletteCoordinate);
+    }
+    if (push.palette == 4u) {
+        return samplePaletteLut(turboLut, paletteCoordinate);
     }
     return samplePaletteLut(infernoLut, paletteCoordinate);
 }

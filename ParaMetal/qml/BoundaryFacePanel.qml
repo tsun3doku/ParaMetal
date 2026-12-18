@@ -22,6 +22,7 @@ FloatingPanel {
             width: parent.width
             theme: root.theme
             graphModel: root.graphModel
+            nodeId: root.boundaryFace.nodeId
             base: 100 + root.boundaryFace.face * 10
         }
     }

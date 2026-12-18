@@ -780,6 +780,9 @@ void NodeGraphCanvasItem::mousePressEvent(QMouseEvent* event) {
                 interaction = Interaction::MoveNode;
             }
             interactionNodeId = nodeId;
+            if (graphModel->isNodeSelected(nodeId)) {
+                emit nodeClickedByUser(nodeId);
+            }
         }
     }
     requestRender();

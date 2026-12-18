@@ -133,9 +133,10 @@ public:
         bool active,
         int selectedCount,
         int elementType,
-        bool commitRequired) {
+        bool commitRequired,
+        int interactionNodeId) {
         emit subselectionStateChanged(
-            active, selectedCount, elementType, commitRequired);
+            active, selectedCount, elementType, commitRequired, interactionNodeId);
     }
 
     void publishNodeInspection(
@@ -224,7 +225,8 @@ signals:
         bool active,
         int selectedCount,
         int elementType,
-        bool commitRequired);
+        bool commitRequired,
+        int interactionNodeId);
     void nodeInspectionChanged(qulonglong graphInstanceId, int nodeId,
                                const QVariantList& fields,
                                const QVariantMap& parameterChoices);

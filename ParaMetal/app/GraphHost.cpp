@@ -96,6 +96,11 @@ void GraphHost::moveNode(NodeGraphNodeId nodeId, float x, float y) {
     publishChanges();
 }
 
+void GraphHost::setNodeTitle(NodeGraphNodeId nodeId, const QString& title) {
+    if (!editor.setNodeTitle(nodeId, title.trimmed().toStdString())) return;
+    publishChanges();
+}
+
 void GraphHost::toggleNodeFrozen(NodeGraphNodeId nodeId) {
     if (!editor.toggleNodeFrozen(nodeId)) return;
     publishChanges();

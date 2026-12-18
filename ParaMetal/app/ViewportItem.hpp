@@ -43,6 +43,7 @@ public slots:
     void requestVelocityPalette(int palette);
     void requestWorldUnit(int unit);
     void requestProbePicking(int nodeId, int probeIndex = 0);
+    void requestInspectionTarget(int nodeId);
     void requestBoundaryFaceEditing(int nodeId, bool armed);
     void requestNodeAction(
         int nodeId,

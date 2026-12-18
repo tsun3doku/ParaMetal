@@ -20,7 +20,7 @@ public:
         VkBuffer vertexBuffer = VK_NULL_HANDLE;
         VkDeviceSize vertexBufferOffset = 0;
         uint32_t vertexCount = 0;
-        uint32_t palette = 0;
+        uint32_t palette = 4;
         float minSpeed = 0.0f;
         float maxSpeed = 1.0f;
     };
@@ -28,7 +28,7 @@ public:
     struct PushConstants {
         float minSpeed = 0.0f;
         float maxSpeed = 1.0f;
-        uint32_t palette = 0;
+        uint32_t palette = 4;
         float cullDistance = 0.0f;
     };
 
@@ -78,6 +78,9 @@ private:
     VkImage parulaImage = VK_NULL_HANDLE;
     VkDeviceMemory parulaMemory = VK_NULL_HANDLE;
     VkImageView parulaView = VK_NULL_HANDLE;
+    VkImage turboImage = VK_NULL_HANDLE;
+    VkDeviceMemory turboMemory = VK_NULL_HANDLE;
+    VkImageView turboView = VK_NULL_HANDLE;
     VkSampler paletteSampler = VK_NULL_HANDLE;
 
     bool initialized = false;

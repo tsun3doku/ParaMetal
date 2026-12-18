@@ -103,7 +103,7 @@ private:
     std::unique_ptr<StreamlineRenderer> streamlineRenderer;
     std::unique_ptr<CFDSliceRenderer> sliceRenderer;
     std::vector<StreamlineRenderer::RenderBinding> streamlineBindings;
-    uint32_t velocityPalette = 0;
+    uint32_t velocityPalette = 4;
     float velocityPaletteMinimum = 0.0f;
     float velocityPaletteMaximum = 1.0f;
     float streamlineCullDistance = 0.0f;

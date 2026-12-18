@@ -43,7 +43,7 @@ struct ViewportUiState {
 
 struct HeatPaletteUiState {
     bool visible = false;
-    int paletteId = 0;
+    int paletteId = 4;
     int units = 0;
     double minimumC = 0.0;
     double maximumC = 100.0;
@@ -53,7 +53,7 @@ struct HeatPaletteUiState {
 
 struct VelocityPaletteUiState {
     bool visible = false;
-    int paletteId = 0;
+    int paletteId = 4;
     int units = 0;
     double minimum = 0.0;
     double maximum = 1.0;

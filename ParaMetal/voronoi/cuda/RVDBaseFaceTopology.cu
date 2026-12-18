@@ -292,7 +292,7 @@ __global__ void emitBaseFacePolygonVerticesKernel(
     const uint32_t *cellPlaneOffsets,
     const uint32_t *cellVertexOffsets,
     const uint32_t *cellVertexIds,
-    const double3 *cellVertexPositions,
+    const double3 *uniqueVertexPositions,
     const uint32_t *faceVertexOffsets,
     double3 *outVertices,
     uint32_t *outVertexIds) {
@@ -311,8 +311,9 @@ __global__ void emitBaseFacePolygonVerticesKernel(
       continue;
     }
     const uint32_t cvIdx = cellVOffset + v;
-    outVertices[dst] = cellVertexPositions[cvIdx];
-    outVertexIds[dst] = cellVertexIds[cvIdx];
+    const uint32_t canonicalId = cellVertexIds[cvIdx];
+    outVertices[dst] = uniqueVertexPositions[canonicalId];
+    outVertexIds[dst] = canonicalId;
     ++dst;
   }
 }
@@ -548,29 +549,28 @@ __global__ void recordUniquePositionsKernel(
 __global__ void assignCanonicalVerticesKernel(
     const uint32_t *canonicalIds,
     const uint32_t *instanceIndices,
-    const double3 *uniquePositions,
     uint32_t totalVertices,
-    uint32_t *cellVertexIds,
-    double3 *cellVertexPositions) {
+    uint32_t *cellVertexIds) {
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= totalVertices) return;
 
   const uint32_t id = canonicalIds[i];
   const uint32_t instIdx = instanceIndices[i];
   cellVertexIds[instIdx] = id;
-  cellVertexPositions[instIdx] = uniquePositions[id];
 }
 
 bool buildCanonicalCellVertices(
     const BaseCellDomain &baseDomain,
-    BaseFaceTopology &faceTopology,
+    cudaUtils::CudaBuffer<uint32_t> &cellVertexOffsets,
+    cudaUtils::CudaBuffer<uint32_t> &cellVertexIds,
+    cudaUtils::CudaBuffer<double3> &uniqueVertexPositions,
     cudaStream_t stream) {
   const uint32_t cellCount = baseDomain.count;
   if (cellCount == 0) return true;
 
   cudaUtils::CudaBuffer<uint32_t> devCellVertexCounts;
   if (!devCellVertexCounts.allocate(size_t(cellCount) + 1) ||
-      !faceTopology.devCellVertexOffsets.allocate(size_t(cellCount) + 1)) {
+      !cellVertexOffsets.allocate(size_t(cellCount) + 1)) {
     return false;
   }
 
@@ -582,7 +582,7 @@ bool buildCanonicalCellVertices(
   cudaUtils::CudaBuffer<uint8_t> scanScratch;
   if (!rvdHost::exclusiveSum(
           devCellVertexCounts.get(),
-          faceTopology.devCellVertexOffsets.get(),
+          cellVertexOffsets.get(),
           int(cellCount + 1),
           scanScratch,
           stream)) {
@@ -592,7 +592,7 @@ bool buildCanonicalCellVertices(
   uint32_t totalCellVertices = 0;
   if (!rvdHost::readAt(
           totalCellVertices,
-          faceTopology.devCellVertexOffsets.get(),
+          cellVertexOffsets.get(),
           cellCount,
           stream,
           "read total cell vertices")) {
@@ -600,8 +600,7 @@ bool buildCanonicalCellVertices(
   }
   if (totalCellVertices == 0) return true;
 
-  if (!faceTopology.devCellVertexIds.allocate(totalCellVertices) ||
-      !faceTopology.devCellVertexPositions.allocate(totalCellVertices)) {
+  if (!cellVertexIds.allocate(totalCellVertices)) {
     return false;
   }
 
@@ -618,7 +617,7 @@ bool buildCanonicalCellVertices(
   extractCellVertexKeysKernel<<<extractBlocks, rvdHost::BlockSize, 0, stream>>>(
       baseDomain.deviceView(),
       cellCount,
-      faceTopology.devCellVertexOffsets.get(),
+      cellVertexOffsets.get(),
       baseDomain.invBaseScale,
       make_double3(
           baseDomain.domainMin.x,
@@ -683,16 +682,19 @@ bool buildCanonicalCellVertices(
   assignCanonicalVerticesKernel<<<vertexBlocks, rvdHost::BlockSize, 0, stream>>>(
       devScannedIds.get(),
       devInstanceIndices.get(),
-      devUniquePositions.get(),
       totalCellVertices,
-      faceTopology.devCellVertexIds.get(),
-      faceTopology.devCellVertexPositions.get());
-  return rvdHost::checkLaunch("launch assignCanonicalVerticesKernel");
+      cellVertexIds.get());
+  if (!rvdHost::checkLaunch("launch assignCanonicalVerticesKernel")) return false;
+  uniqueVertexPositions = std::move(devUniquePositions);
+  return true;
 }
 
 bool collectFacePolygons(
     const BaseCellDomain &baseDomain,
     BaseFaceTopology &faceTopology,
+    const cudaUtils::CudaBuffer<uint32_t> &cellVertexOffsets,
+    const cudaUtils::CudaBuffer<uint32_t> &cellVertexIds,
+    const cudaUtils::CudaBuffer<double3> &uniqueVertexPositions,
     cudaStream_t stream) {
   const uint32_t faceCount = faceTopology.totalBaseFaces;
   if (faceCount == 0) return true;
@@ -744,9 +746,9 @@ bool collectFacePolygons(
       faceCount,
       baseDomain.deviceView(),
       baseDomain.devCellPlaneOffsets.get(),
-      faceTopology.devCellVertexOffsets.get(),
-      faceTopology.devCellVertexIds.get(),
-      faceTopology.devCellVertexPositions.get(),
+      cellVertexOffsets.get(),
+      cellVertexIds.get(),
+      uniqueVertexPositions.get(),
       faceTopology.devFaceVertexOffsets.get(),
       faceTopology.devFaceVertices.get(),
       faceTopology.devFaceVertexIds.get());
@@ -775,10 +777,20 @@ bool buildBaseFaces(
     return false;
   }
 
-  return emitBaseFaces(baseDomain, classified, faceTopology, stream) &&
-         measureBaseFaces(baseDomain, faceTopology, stream) &&
-         buildCanonicalCellVertices(baseDomain, faceTopology, stream) &&
-         collectFacePolygons(baseDomain, faceTopology, stream);
+  if (!emitBaseFaces(baseDomain, classified, faceTopology, stream) ||
+      !measureBaseFaces(baseDomain, faceTopology, stream)) {
+    return false;
+  }
+
+  cudaUtils::CudaBuffer<uint32_t> cellVertexOffsets;
+  cudaUtils::CudaBuffer<uint32_t> cellVertexIds;
+  cudaUtils::CudaBuffer<double3> uniqueVertexPositions;
+  return buildCanonicalCellVertices(
+             baseDomain, cellVertexOffsets, cellVertexIds,
+             uniqueVertexPositions, stream) &&
+         collectFacePolygons(
+             baseDomain, faceTopology, cellVertexOffsets, cellVertexIds,
+             uniqueVertexPositions, stream);
 }
 
 } // namespace voronoi

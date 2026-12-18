@@ -80,10 +80,6 @@ struct BaseFaceTopology {
   cudaUtils::CudaBuffer<double3> devLoopVertices;
   uint32_t loopCount = 0u;
   uint32_t loopVertexCount = 0u;
-
-  cudaUtils::CudaBuffer<uint32_t> devCellVertexOffsets;
-  cudaUtils::CudaBuffer<uint32_t> devCellVertexIds;
-  cudaUtils::CudaBuffer<double3> devCellVertexPositions;
 };
 
 bool buildBaseFaces(

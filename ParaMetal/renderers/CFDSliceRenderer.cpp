@@ -58,10 +58,12 @@ bool CFDSliceRenderer::createPaletteTextures() {
         createTextureImage16(vulkanDevice, memoryAllocator, commandPool, "textures/palettes/viridis.png", viridisImage, viridisMemory) != VK_SUCCESS ||
         createTextureImage16(vulkanDevice, memoryAllocator, commandPool, "textures/palettes/inferno2.png", inferno2Image, inferno2Memory) != VK_SUCCESS ||
         createTextureImage16(vulkanDevice, memoryAllocator, commandPool, "textures/palettes/parula.png", parulaImage, parulaMemory) != VK_SUCCESS ||
+        createTextureImage16(vulkanDevice, memoryAllocator, commandPool, "textures/palettes/turbo.png", turboImage, turboMemory) != VK_SUCCESS ||
         createImageView(vulkanDevice, infernoImage, VK_FORMAT_R16G16B16A16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, infernoView) != VK_SUCCESS ||
         createImageView(vulkanDevice, viridisImage, VK_FORMAT_R16G16B16A16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, viridisView) != VK_SUCCESS ||
         createImageView(vulkanDevice, inferno2Image, VK_FORMAT_R16G16B16A16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, inferno2View) != VK_SUCCESS ||
         createImageView(vulkanDevice, parulaImage, VK_FORMAT_R16G16B16A16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, parulaView) != VK_SUCCESS ||
+        createImageView(vulkanDevice, turboImage, VK_FORMAT_R16G16B16A16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, turboView) != VK_SUCCESS ||
         createTextureSampler(vulkanDevice, paletteSampler) != VK_SUCCESS) {
         destroyPaletteTextures();
         return false;
@@ -76,22 +78,25 @@ void CFDSliceRenderer::destroyPaletteTextures() {
     if (viridisView != VK_NULL_HANDLE) vkDestroyImageView(device, viridisView, nullptr);
     if (inferno2View != VK_NULL_HANDLE) vkDestroyImageView(device, inferno2View, nullptr);
     if (parulaView != VK_NULL_HANDLE) vkDestroyImageView(device, parulaView, nullptr);
+    if (turboView != VK_NULL_HANDLE) vkDestroyImageView(device, turboView, nullptr);
     if (infernoImage != VK_NULL_HANDLE) vkDestroyImage(device, infernoImage, nullptr);
     if (viridisImage != VK_NULL_HANDLE) vkDestroyImage(device, viridisImage, nullptr);
     if (inferno2Image != VK_NULL_HANDLE) vkDestroyImage(device, inferno2Image, nullptr);
     if (parulaImage != VK_NULL_HANDLE) vkDestroyImage(device, parulaImage, nullptr);
+    if (turboImage != VK_NULL_HANDLE) vkDestroyImage(device, turboImage, nullptr);
     if (infernoMemory != VK_NULL_HANDLE) memoryAllocator.freeImageMemory(infernoMemory);
     if (viridisMemory != VK_NULL_HANDLE) memoryAllocator.freeImageMemory(viridisMemory);
     if (inferno2Memory != VK_NULL_HANDLE) memoryAllocator.freeImageMemory(inferno2Memory);
     if (parulaMemory != VK_NULL_HANDLE) memoryAllocator.freeImageMemory(parulaMemory);
+    if (turboMemory != VK_NULL_HANDLE) memoryAllocator.freeImageMemory(turboMemory);
     paletteSampler = VK_NULL_HANDLE;
-    infernoView = viridisView = inferno2View = parulaView = VK_NULL_HANDLE;
-    infernoImage = viridisImage = inferno2Image = parulaImage = VK_NULL_HANDLE;
-    infernoMemory = viridisMemory = inferno2Memory = parulaMemory = VK_NULL_HANDLE;
+    infernoView = viridisView = inferno2View = parulaView = turboView = VK_NULL_HANDLE;
+    infernoImage = viridisImage = inferno2Image = parulaImage = turboImage = VK_NULL_HANDLE;
+    infernoMemory = viridisMemory = inferno2Memory = parulaMemory = turboMemory = VK_NULL_HANDLE;
 }
 
 bool CFDSliceRenderer::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 8> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 9> bindings{};
 
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -105,7 +110,7 @@ bool CFDSliceRenderer::createDescriptorSetLayout() {
         bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     }
 
-    for (uint32_t i = 4; i <= 7; ++i) {
+    for (uint32_t i = 4; i <= 8; ++i) {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount = 1;
@@ -134,7 +139,7 @@ bool CFDSliceRenderer::createDescriptorPool(uint32_t maxFramesInFlight) {
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     poolSizes[1].descriptorCount = setCount * 3;
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[2].descriptorCount = setCount * 4;
+    poolSizes[2].descriptorCount = setCount * 5;
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -194,9 +199,12 @@ void CFDSliceRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIn
     inferno2Info.imageView = inferno2View;
     VkDescriptorImageInfo parulaInfo = infernoInfo;
     parulaInfo.imageView = parulaView;
-    const VkDescriptorImageInfo* paletteInfos[4] = {&infernoInfo, &viridisInfo, &inferno2Info, &parulaInfo};
+    VkDescriptorImageInfo turboInfo = infernoInfo;
+    turboInfo.imageView = turboView;
+    const VkDescriptorImageInfo* paletteInfos[5] = {
+        &infernoInfo, &viridisInfo, &inferno2Info, &parulaInfo, &turboInfo};
 
-    std::array<VkWriteDescriptorSet, 8> writes{};
+    std::array<VkWriteDescriptorSet, 9> writes{};
 
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = set;
@@ -214,7 +222,7 @@ void CFDSliceRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIn
         writes[1 + i].pBufferInfo = &bufferInfos[i];
     }
 
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < 5; ++i) {
         writes[4 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[4 + i].dstSet = set;
         writes[4 + i].dstBinding = 4 + i;

@@ -4,6 +4,7 @@
 [[vk::binding(2, 0)]] Sampler2D viridisLut;
 [[vk::binding(3, 0)]] Sampler2D inferno2Lut;
 [[vk::binding(4, 0)]] Sampler2D parulaLut;
+[[vk::binding(5, 0)]] Sampler2D turboLut;
 
 struct PushConstants {
     float minSpeed;
@@ -23,7 +24,7 @@ float4 main(
     }
 
     float3 color = velocityColor(
-        infernoLut, viridisLut, inferno2Lut, parulaLut,
+        infernoLut, viridisLut, inferno2Lut, parulaLut, turboLut,
         inSpeed, pc.palette, pc.minSpeed, pc.maxSpeed);
     return float4(color, 1.0f);
 }

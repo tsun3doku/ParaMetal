@@ -182,6 +182,11 @@ void ViewportEditController::setSelectedNodes(
     selectionDirty = true;
 }
 
+int ViewportEditController::interactionSessionNodeId() const {
+    return selectionOwner == SelectionOwnerType::None
+        ? 0 : static_cast<int>(activeSession.nodeId.value);
+}
+
 void ViewportEditController::reconcileSelection() {
     const uint64_t revision = graphController.runtimeModelRevision();
     if (!selectionDirty && revision == appliedSelectionRevision) {

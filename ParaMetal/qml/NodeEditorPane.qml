@@ -10,6 +10,7 @@ Rectangle {
     id: root
     required property QtObject theme
     required property QtObject graphModel
+    required property QtObject nodeInspector
     required property QtObject runtimeNotifier
     color: "transparent"
 
@@ -46,6 +47,7 @@ Rectangle {
         }
 
         Rectangle {
+            id: inspectorPanel
             SplitView.preferredHeight: 380
             SplitView.minimumHeight: 150
             color: theme.panelBackground
@@ -57,106 +59,221 @@ Rectangle {
                 anchors.margins: 1
                 spacing: 0
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
-                    color: theme.panelBackground
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 7
-                        Image {
-                            visible: source.toString().length > 0
-                            source: root.nodeIconSource(graphModel.selectedNodeType)
-                            sourceSize.width: 24
-                            sourceSize.height: 24
-                            Layout.preferredWidth: visible ? 24 : 0
-                            Layout.preferredHeight: 24
-                            fillMode: Image.PreserveAspectFit
-                        }
-                        Text {
-                            text: graphModel.selectedNodeId > 0
-                                ? (graphModel.selectedNodeTitle.length > 0 ? graphModel.selectedNodeTitle : graphModel.selectedNodeType)
-                                : qsTr("No Node Selected")
-                            color: theme.text
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.titleFontSize
-                            font.letterSpacing: 0.75
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 12
-                    Layout.rightMargin: 12
-                    Layout.topMargin: 12
-                    Layout.bottomMargin: 10
-                    text: graphModel.selectedNodeDescription
-                    color: theme.secondaryText
-                    font.family: theme.fontFamily
-                    font.pixelSize: theme.descriptionFontSize
-                    font.weight: Font.Light
-                    wrapMode: Text.Wrap
-                }
-
-                TabBar {
-                    id: tabs
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 2
-                    Layout.preferredHeight: 38
-                    background: Rectangle { color: theme.panelBackground }
-                    Repeater {
-                        model: [qsTr("Node"), qsTr("Spreadsheet"), qsTr("Dataflow")]
-                        TabButton {
-                            id: tabButton
-                            required property string modelData
-                            width: implicitContentWidth + 20
-                            text: modelData
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.regularFontSize
-                            font.weight: theme.regularFontWeight
-                            contentItem: Text {
-                                text: tabButton.text
-                                color: tabButton.checked ? theme.activeTabText : theme.mutedText
-                                font: tabButton.font
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            background: Rectangle {
-                                color: "transparent"
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 3
-                                    color: tabButton.checked ? theme.accent : "transparent"
-                                }
-                            }
-                        }
-                    }
-                }
-
-                StackLayout {
+                ListView {
+                    id: inspectorPanels
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    currentIndex: tabs.currentIndex
+                        clip: true
+                        spacing: 0
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 4000
+                        maximumFlickVelocity: 1200
+                        model: root.nodeInspector
 
-                    NodeInspectorPane {
-                        theme: root.theme
-                        graphModel: root.graphModel
-                        runtimeNotifier: root.runtimeNotifier
-                    }
-                    Rectangle {
-                        color: theme.panelBackground
-                        Text { anchors.centerIn: parent; text: qsTr("Spreadsheet data appears here"); color: theme.mutedText; font.family: theme.fontFamily; font.pixelSize: theme.descriptionFontSize }
-                    }
-                    Rectangle {
-                        color: theme.panelBackground
-                        Text { anchors.centerIn: parent; text: qsTr("Dataflow diagnostics appear here"); color: theme.mutedText; font.family: theme.fontFamily; font.pixelSize: theme.descriptionFontSize }
-                    }
+                        WheelHandler {
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: function(event) {
+                                const step = event.pixelDelta.y !== 0
+                                    ? event.pixelDelta.y
+                                    : event.angleDelta.y * 0.35
+                                const maxY = Math.max(0,
+                                    inspectorPanels.contentHeight - inspectorPanels.height)
+                                inspectorPanels.contentY = Math.max(0,
+                                    Math.min(maxY, inspectorPanels.contentY - step))
+                                event.accepted = true
+                            }
+                        }
+
+                        delegate: Rectangle {
+                            id: panelDelegate
+                            required property int nodeId
+                            required property string title
+                            required property string typeId
+                            required property bool active
+                            property bool collapsed: false
+
+                            width: ListView.view ? ListView.view.width : 0
+                            height: panelHeader.height
+                                + (panelDelegate.collapsed ? 0 : panelContent.height) + 1
+                            color: panelDelegate.active
+                                ? root.theme.cardBackground
+                                : root.theme.panelBackground
+
+                            function titleText() {
+                                return panelDelegate.title.length > 0
+                                    ? panelDelegate.title
+                                    : panelDelegate.typeId
+                            }
+
+                            function commitTitle() {
+                                const trimmed = panelTitleField.text.trim()
+                                if (trimmed.length === 0) {
+                                    panelTitleField.text = titleText()
+                                    return
+                                }
+                                if (trimmed !== panelDelegate.title) {
+                                    root.nodeInspector.activateNode(panelDelegate.nodeId)
+                                    root.graphModel.setNodeTitle(panelDelegate.nodeId, trimmed)
+                                }
+                            }
+
+                            onTitleChanged: {
+                                if (!panelTitleField.activeFocus) {
+                                    panelTitleField.text = titleText()
+                                }
+                            }
+                            onTypeIdChanged: {
+                                if (!panelTitleField.activeFocus) {
+                                    panelTitleField.text = titleText()
+                                }
+                            }
+                            Component.onCompleted: panelTitleField.text = titleText()
+
+                            Rectangle {
+                                id: panelHeader
+                                width: parent.width
+                                height: 32
+                                color: "transparent"
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    z: -1
+                                    onClicked: root.nodeInspector.activateNode(panelDelegate.nodeId)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 8
+                                    spacing: 6
+
+                                    Item {
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: panelCollapseMouse.containsMouse
+                                                ? root.theme.hover : "transparent"
+                                            Image {
+                                                anchors.centerIn: parent
+                                                width: 14
+                                                height: 14
+                                                source: "../textures/icons/Overlays/arrow/128w/Artboard 1.png"
+                                                sourceSize.width: 14
+                                                sourceSize.height: 14
+                                                fillMode: Image.PreserveAspectFit
+                                                smooth: true
+                                                rotation: panelDelegate.collapsed ? -90 : 0
+                                                opacity: panelCollapseMouse.containsMouse ? 1.0 : 0.85
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: panelCollapseMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                panelDelegate.collapsed = !panelDelegate.collapsed
+                                                if (!panelDelegate.collapsed) {
+                                                    root.nodeInspector.activateNode(panelDelegate.nodeId)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Image {
+                                        visible: source.toString().length > 0
+                                        source: root.nodeIconSource(panelDelegate.typeId)
+                                        sourceSize.width: 22
+                                        sourceSize.height: 22
+                                        Layout.preferredWidth: visible ? 22 : 0
+                                        Layout.preferredHeight: 22
+                                        fillMode: Image.PreserveAspectFit
+                                    }
+
+                                    TextField {
+                                        id: panelTitleField
+                                        Layout.fillWidth: true
+                                        Layout.maximumWidth: 320
+                                        Layout.preferredHeight: 24
+                                        selectByMouse: true
+                                        color: root.theme.text
+                                        font.family: root.theme.fontFamily
+                                        font.pixelSize: root.theme.titleFontSize
+                                        font.letterSpacing: 0.75
+                                        leftPadding: 6
+                                        rightPadding: 6
+                                        background: Rectangle {
+                                            radius: 3
+                                            color: root.theme.inputBackground
+                                            border.width: 1
+                                            border.color: panelTitleField.activeFocus
+                                                ? root.theme.accent : root.theme.subtleBorder
+                                        }
+                                        onEditingFinished: panelDelegate.commitTitle()
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) {
+                                                root.nodeInspector.activateNode(panelDelegate.nodeId)
+                                            }
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Item {
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: panelCloseMouse.containsMouse
+                                                ? root.theme.hover : "transparent"
+                                            Image {
+                                                anchors.centerIn: parent
+                                                width: 12
+                                                height: 12
+                                                source: "../textures/icons/Menu/x/128w/Artboard 1.png"
+                                                sourceSize.width: 12
+                                                sourceSize.height: 12
+                                                fillMode: Image.PreserveAspectFit
+                                                smooth: true
+                                                opacity: panelCloseMouse.containsMouse ? 1.0 : 0.7
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: panelCloseMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            ToolTip.visible: containsMouse
+                                            ToolTip.text: qsTr("Close panel")
+                                            onClicked: root.nodeInspector.removeHistory(panelDelegate.nodeId)
+                                        }
+                                    }
+                                }
+                            }
+
+                            NodeInspectorPane {
+                                id: panelContent
+                                visible: !panelDelegate.collapsed
+                                y: panelHeader.height
+                                width: parent.width
+                                nodeId: panelDelegate.nodeId
+                                theme: root.theme
+                                graphModel: root.graphModel
+                                inspectorModel: root.nodeInspector
+                                runtimeNotifier: root.runtimeNotifier
+                            }
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: root.theme.subtleBorder
+                            }
+                        }
                 }
             }
 
@@ -174,6 +291,7 @@ Rectangle {
             property real createY: 0
 
             NodeGraphCanvasItem {
+                objectName: "nodeGraphCanvas"
                 anchors.fill: parent
                 anchors.margins: 1
                 model: graphModel

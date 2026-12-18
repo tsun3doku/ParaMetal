@@ -685,7 +685,6 @@ __device__ inline uint32_t faceClassifyRegion(
     if (classification == cudaGeometry::PointInside) {
       if (materialA != InvalidId || materialB != InvalidId) return OverlappingModels;
       materialA = materialB = runtimeModelId;
-      break;
     }
   }
   return FacePartitionSuccess;
@@ -1228,7 +1227,7 @@ struct FaceLoopExport {
   const uint32_t *faceVertexIds = nullptr;
   const BaseFaceMeasure *baseMeasures = nullptr;
   const uint32_t *uncutVertexBase = nullptr;
-  uint32_t *uncutLoopVertexCounts = nullptr;
+  uint32_t *uncutLoopCounts = nullptr;
   double3 *uncutVertices = nullptr;
   const uint32_t *cutVertexBase = nullptr;
   const uint32_t *cutLoopBase = nullptr;
@@ -1290,7 +1289,7 @@ __global__ void emitUncutFacesAndLoopsKernel(
       classifyAndEmitUncutFace(faceId, input, canonicalMeasure, region);
   if (err) { rvdReportError(packedError, err, faceId); return; }
   regions[regionOffsets[faceId]] = region;
-  out.uncutLoopVertexCounts[faceId] = faceEmitBaseLoop(
+  out.uncutLoopCounts[faceId] = faceEmitBaseLoop(
       faceId, out, boundary, out.uncutVertices + out.uncutVertexBase[faceId]);
 }
 
@@ -1423,10 +1422,7 @@ struct FacePartitionBuffers {
   std::vector<FaceOverlayWorkspace> hostWorkspaces;
 
   cudaUtils::CudaBuffer<double3> uncutVertices;
-  cudaUtils::CudaBuffer<uint32_t> uncutLoopVertexCounts;
   cudaUtils::CudaBuffer<uint32_t> uncutVertexBase;
-  std::vector<uint32_t> hostUncutLoopCounts;
-  std::vector<double3> hostUncutVertices;
 
   cudaUtils::CudaBuffer<uint32_t> cutVertexCounts;
   cudaUtils::CudaBuffer<uint32_t> cutRegionLoopCounts;
@@ -1449,15 +1445,19 @@ struct FaceLoopHostExport {
 template <class T>
 bool growPreserving(
     cudaUtils::CudaBuffer<T> &buffer,
+    size_t logicalSize,
     size_t needed,
     cudaStream_t stream) {
   if (buffer.size() >= needed) return true;
+  const size_t capacity = std::max(
+      needed,
+      buffer.size() + buffer.size() / 2u);
   cudaUtils::CudaBuffer<T> grown;
-  if (!grown.allocate(needed)) return false;
-  if (buffer.size() > 0 &&
+  if (!grown.allocate(capacity)) return false;
+  if (logicalSize > 0 &&
       !cudaUtils::cudaCheck(
           cudaMemcpyAsync(
-              grown.get(), buffer.get(), buffer.size() * sizeof(T),
+              grown.get(), buffer.get(), logicalSize * sizeof(T),
               cudaMemcpyDeviceToDevice, stream),
           "grow device buffer")) {
     return false;
@@ -1615,9 +1615,11 @@ bool runArrangementPass(
     hostError = 0;
     if (!growPreserving(
             buffers.globalCutVertices,
+            size_t(globalVertexBase),
             size_t(globalVertexBase) + batchVertexTotal, stream) ||
         !growPreserving(
             buffers.globalCutLoopVertexCounts,
+            size_t(globalLoopBase),
             size_t(globalLoopBase) + batchLoopTotal, stream) ||
         !cudaUtils::cudaCheck(
             cudaMemcpyAsync(
@@ -1915,9 +1917,7 @@ bool buildFacePartitionsGPU(
     return false;
   }
 
-  if (!buffers.uncutVertices.allocate(uncutVertexCount) ||
-      !buffers.uncutLoopVertexCounts.allocate(faceCount) ||
-      !rvdHost::zero(buffers.uncutLoopVertexCounts.get(), sizeof(uint32_t) * faceCount, stream, "clear uncut loop counts")) {
+  if (!buffers.uncutVertices.allocate(uncutVertexCount)) {
     return false;
   }
 
@@ -1927,7 +1927,7 @@ bool buildFacePartitionsGPU(
   loopExport.faceVertexIds = input.faceVertexIds;
   loopExport.baseMeasures = input.baseMeasures;
   loopExport.uncutVertexBase = buffers.uncutVertexBase.get();
-  loopExport.uncutLoopVertexCounts = buffers.uncutLoopVertexCounts.get();
+  loopExport.uncutLoopCounts = uncutLoopCounts.get();
   loopExport.uncutVertices = buffers.uncutVertices.get();
 
   if (!allocatePartitionBuffers(faceCount, cutFaceCount, faceTopology, stream, buffers)) return false;
@@ -2026,7 +2026,7 @@ bool buildFacePartitionsGPU(
     countLoopVerticesKernel<<<regionBlocks, BlockSize, 0, stream>>>(
         totalRegions, faceTopology.devRegionOffsets.get(),
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
-        faceTopology.devFaceLoopOffsets.get(), buffers.uncutLoopVertexCounts.get(),
+        faceTopology.devFaceLoopOffsets.get(), uncutLoopCounts.get(),
         deviceCutLoopBase.get(), buffers.globalCutLoopVertexCounts.get(),
         loopVertexCounts.get());
   }
@@ -2052,7 +2052,7 @@ bool buildFacePartitionsGPU(
         totalRegions, faceTopology.devRegionOffsets.get(),
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
         faceTopology.devFaceLoopOffsets.get(), faceTopology.devLoopVertexOffsets.get(),
-        buffers.uncutVertexBase.get(), buffers.uncutLoopVertexCounts.get(),
+        buffers.uncutVertexBase.get(), uncutLoopCounts.get(),
         buffers.uncutVertices.get(), deviceCutVertexBase.get(),
         deviceCutLoopBase.get(), buffers.globalCutVertices.get(),
         faceTopology.devLoopVertices.get());

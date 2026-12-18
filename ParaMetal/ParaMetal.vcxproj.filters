@@ -780,6 +780,9 @@
     <ClCompile Include="app\NodeGraphUiModel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="app\NodeGraphInspectorModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="app\NodeGraphCanvasItem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -2280,6 +2283,9 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="app\NodeGraphUiModel.hpp">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="app\NodeGraphInspectorModel.hpp">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="app\UiModel.hpp">

@@ -22,6 +22,7 @@ class ViewportUiModel final : public QObject {
     Q_PROPERTY(bool meshSelectionActive READ meshSelectionActive NOTIFY meshSelectionStateChanged)
     Q_PROPERTY(bool selectionCommitRequired READ selectionCommitRequired NOTIFY selectionCommitRequiredChanged)
     Q_PROPERTY(int meshSelectionCount READ meshSelectionCount NOTIFY meshSelectionStateChanged)
+    Q_PROPERTY(int meshSelectionNodeId READ meshSelectionNodeId NOTIFY meshSelectionStateChanged)
     Q_PROPERTY(int meshSelectionElementType READ meshSelectionElementType NOTIFY meshSelectionElementTypeChanged)
 
 public:
@@ -42,6 +43,7 @@ public:
     bool meshSelectionActive() const { return selectionActive; }
     bool selectionCommitRequired() const { return commitRequired; }
     int meshSelectionCount() const { return selectionCount; }
+    int meshSelectionNodeId() const { return selectionNodeId; }
     int meshSelectionElementType() const { return selectionElementType; }
 
     Q_INVOKABLE void setWireframeMode(int mode);
@@ -66,7 +68,8 @@ public slots:
         bool active,
         int selectedCount,
         int elementType,
-        bool commitRequired);
+        bool commitRequired,
+        int interactionNodeId);
 
 signals:
     void stateChanged();
@@ -95,5 +98,6 @@ private:
     bool selectionActive = false;
     bool commitRequired = false;
     int selectionCount = 0;
+    int selectionNodeId = 0;
     int selectionElementType = static_cast<int>(MeshElementType::Face);
 };

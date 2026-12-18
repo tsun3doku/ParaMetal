@@ -7,6 +7,7 @@
 #include "TimelineUiModel.hpp"
 #include "ConsoleUiModel.hpp"
 #include "NodeGraphUiModel.hpp"
+#include "NodeGraphInspectorModel.hpp"
 
 #include <QObject>
 #include <QUrl>
@@ -20,6 +21,7 @@ class UiModel final : public QObject {
     Q_PROPERTY(BoundaryFaceUiModel* boundaryFace READ boundaryFace CONSTANT)
     Q_PROPERTY(TimelineUiModel* timeline READ timeline CONSTANT)
     Q_PROPERTY(NodeGraphUiModel* nodeGraph READ nodeGraph CONSTANT)
+    Q_PROPERTY(NodeGraphInspectorModel* nodeInspector READ nodeInspector CONSTANT)
     Q_PROPERTY(ConsoleUiModel* console READ console CONSTANT)
     Q_PROPERTY(QString projectPath READ projectPath NOTIFY projectPathChanged)
 
@@ -32,6 +34,7 @@ public:
     BoundaryFaceUiModel* boundaryFace() { return &boundaryFaceModel; }
     TimelineUiModel* timeline() { return &timelineModel; }
     NodeGraphUiModel* nodeGraph() { return &graphModel; }
+    NodeGraphInspectorModel* nodeInspector() { return &nodeInspectorModel; }
     ConsoleUiModel* console() { return &consoleModel; }
 
     QString projectPath() const { return currentProjectPath; }
@@ -59,6 +62,7 @@ private:
     BoundaryFaceUiModel boundaryFaceModel;
     TimelineUiModel timelineModel;
     NodeGraphUiModel graphModel;
+    NodeGraphInspectorModel nodeInspectorModel;
     ConsoleUiModel consoleModel;
     QString currentProjectPath;
 };

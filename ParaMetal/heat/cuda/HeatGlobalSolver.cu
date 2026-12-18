@@ -565,17 +565,6 @@ public:
 
         if (!d_status.get() || !pinnedPcgStatus) return false;
         const cudaPcg::PcgStatus& hostStatus = *pinnedPcgStatus;
-        const float solveRelResidual = hostStatus.rhsNorm > 0.0f
-            ? hostStatus.residual / hostStatus.rhsNorm
-            : hostStatus.residual;
-        std::cerr << "[HeatSolve] iterations=" << hostStatus.iterationCount
-                  << " vCycleCount=" << hostStatus.vCycleCount
-                  << " trueResidual=" << hostStatus.residual
-                  << " rhsNorm=" << hostStatus.rhsNorm
-                  << " relResidual=" << solveRelResidual
-                  << " solveMs=" << lastSolveMs
-                  << " restarts=" << hostStatus.restartCount
-                  << " verify=" << hostStatus.verifyResidual << std::endl;
 
         const bool breakdown = hostStatus.failed != 0;
         const bool nonConverged = hostStatus.converged == 0 &&

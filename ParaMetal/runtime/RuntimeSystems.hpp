@@ -127,4 +127,5 @@ private:
     bool publishedSubselectionCommitRequired = false;
     int publishedSubselectionCount = -1;
     int publishedSubselectionElementType = -1;
+    int publishedSubselectionNodeId = -1;
 };

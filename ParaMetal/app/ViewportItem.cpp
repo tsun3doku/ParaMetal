@@ -28,6 +28,11 @@ void ViewportItem::requestProbePicking(int nodeId, int probeIndex) {
     update();
 }
 
+void ViewportItem::requestInspectionTarget(int nodeId) {
+    mailbox.requestInspectionTarget(nodeId);
+    update();
+}
+
 void ViewportItem::requestBoundaryFaceEditing(int nodeId, bool armed) {
     mailbox.requestBoundaryFaceEditing(nodeId, armed);
     update();

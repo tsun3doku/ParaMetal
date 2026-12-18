@@ -531,6 +531,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="app\TimelineUiModel.cpp" />
     <ClCompile Include="app\ConsoleUiModel.cpp" />
     <ClCompile Include="app\NodeGraphUiModel.cpp" />
+    <ClCompile Include="app\NodeGraphInspectorModel.cpp" />
     <ClCompile Include="app\NodeGraphCanvasItem.cpp" />
     <ClCompile Include="app\UiModel.cpp" />
     <ClCompile Include="app\GraphHost.cpp" />
@@ -676,6 +677,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <QtMoc Include="app\TimelineUiModel.hpp" />
     <QtMoc Include="app\ConsoleUiModel.hpp" />
     <QtMoc Include="app\NodeGraphUiModel.hpp" />
+    <QtMoc Include="app\NodeGraphInspectorModel.hpp" />
     <QtMoc Include="app\NodeGraphCanvasItem.hpp" />
     <QtMoc Include="app\UiModel.hpp" />
     <QtMoc Include="app\RuntimeNotifier.hpp" />

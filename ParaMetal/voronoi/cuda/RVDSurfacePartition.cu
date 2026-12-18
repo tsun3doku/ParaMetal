@@ -35,6 +35,7 @@ enum SurfacePartitionError : uint32_t {
   SurfaceSplitFailure = 10,
   SurfacePartitionFailure = 11,
   SurfaceConservation = 12,
+  SurfaceInvalidRegionRange = 13,
 };
 
 enum SideFailure : uint32_t {
@@ -800,7 +801,8 @@ __global__ void checkPatchConservationKernel(
 __global__ void classifyMaterialRegionsKernel(
     const SurfacePiece *pieces, uint32_t terminalCount, const PreparedSurfacePatch *prepared,
     const cudaGeometry::DeviceModelGeometryView *models, uint32_t modelCount,
-    uint32_t *vertexCounts, PatchClassification *classifications) {
+    uint32_t *vertexCounts, PatchClassification *classifications,
+    RvdPackedError *packedError) {
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
   if (region >= terminalCount) return;
   const SurfacePiece piece = pieces[region];
@@ -813,6 +815,7 @@ __global__ void classifyMaterialRegionsKernel(
     result.valid = 0;
     result.failure = SideInvalidOwner;
     classifications[region] = result;
+    rvdReportErrorOnce(packedError, result.failure, region);
     return;
   }
 
@@ -822,6 +825,7 @@ __global__ void classifyMaterialRegionsKernel(
   if (ownerSide.ambiguous) {
     result.valid = 0; result.failure = SideDegenerateRay; result.offendingModel = patch.modelIndex;
     classifications[region] = result;
+    rvdReportErrorOnce(packedError, result.failure, region);
     return;
   }
   const double windingPlus = ownerSide.value;
@@ -833,6 +837,7 @@ __global__ void classifyMaterialRegionsKernel(
   if (insidePlus == insideMinus) {
     result.valid = 0; result.failure = SideOwnerNotDistinct;
     classifications[region] = result;
+    rvdReportErrorOnce(packedError, result.failure, region);
     return;
   }
 
@@ -855,23 +860,27 @@ __global__ void classifyMaterialRegionsKernel(
     if (!sideWinding(models[m], centroid, inward, inWinding)) {
       result.valid = 0; result.failure = SideDegenerateRay; result.offendingModel = m;
       classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
       return;
     }
     if (fabs(inWinding) > 0.5) {
       result.valid = 0; result.failure = SideOwnerOverlap; result.offendingModel = m;
       classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
       return;
     }
     double outWinding = 0.0;
     if (!sideWinding(models[m], centroid, outward, outWinding)) {
       result.valid = 0; result.failure = SideDegenerateRay; result.offendingModel = m;
       classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
       return;
     }
     if (fabs(outWinding) <= 0.5) continue;
     if (adjacent != InvalidId) {
       result.valid = 0; result.failure = SideMultipleAdjacent; result.offendingModel = m;
       classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
       return;
     }
     adjacent = m;
@@ -886,7 +895,8 @@ __global__ void emitSurfaceRegionsKernel(
     const PreparedSurfacePatch *prepared, const SurfaceModelView *views,
     const PatchClassification *classifications, const uint32_t *modelRuntimeIds,
     double3 domainMin, double invBaseScale, const uint32_t *vertexOffsets,
-    SurfaceRegionOutput *outputs, double3 *outVertices) {
+    uint32_t totalVertexCount, SurfaceRegionOutput *outputs, double3 *outVertices,
+    RvdPackedError *packedError) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= terminalCount) return;
   const SurfacePiece piece = pieces[index];
@@ -894,6 +904,11 @@ __global__ void emitSurfaceRegionsKernel(
   const PatchClassification &classification = classifications[index];
   const uint32_t vertexBase = vertexOffsets[index];
   const uint32_t count = piece.vertexCount;
+  if (count < 3u || vertexBase > totalVertexCount ||
+      count > totalVertexCount - vertexBase) {
+    rvdReportErrorOnce(packedError, SurfaceInvalidRegionRange, index);
+    return;
+  }
 
   if (piece.original != 0) {
     const SurfaceModelView &view = views[patch.modelIndex];
@@ -910,7 +925,6 @@ __global__ void emitSurfaceRegionsKernel(
   output.cellId = patch.cellId;
   output.modelIndex = patch.modelIndex;
   output.runtimeModelId = patch.runtimeModelId;
-  output.sourceTriangleId = patch.sourceTriangleId;
   output.outsideMaterialId = classification.adjacentModelIndex == InvalidId ? InvalidId : modelRuntimeIds[classification.adjacentModelIndex];
   output.area = piece.area;
   const double3 centroid = surfaceLocalToWorld(patch, piece.centroid);
@@ -927,8 +941,9 @@ static const char *surfaceErrorName(uint32_t code) {
       "none", "invalidRestrictedPatch", "invalidPhaseVolume", "invalidSurfaceNormal",
       "patchVertexCapacityExceeded", "degenerateSurfaceFrame", "nonPositivePatchArea",
       "missingSourceTriangle", "patchCutCapacityExceeded", "patchPartnerCapacityExceeded",
-      "cutSplitFailure", "coplanarPartitionFailure", "areaNotConserved"};
-  return (code <= SurfaceConservation) ? names[code] : "unknown";
+      "cutSplitFailure", "coplanarPartitionFailure", "areaNotConserved",
+      "invalidRegionRange"};
+  return (code <= SurfaceInvalidRegionRange) ? names[code] : "unknown";
 }
 
 static const char *sideFailureName(uint32_t f) {
@@ -995,18 +1010,6 @@ static bool reportSurfaceFailure(
   }
   std::cerr << std::endl;
   return true;
-}
-
-__global__ void validateSurfaceClassificationsKernel(
-    uint32_t classificationCount,
-    const PatchClassification *classifications,
-    uint32_t *error) {
-  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
-  if (index >= classificationCount) return;
-  if (classifications[index].valid == 0u) {
-    atomicAdd(&error[0], 1u);
-    atomicMin(&error[1], index);
-  }
 }
 
 bool buildSurfacePartition(
@@ -1281,34 +1284,18 @@ bool buildSurfacePartition(
 
   classifyMaterialRegionsKernel<<<rvdHost::blockCount(terminalPieceCount, SurfaceBlockSize), SurfaceBlockSize, 0, stream>>>(
       terminalPieces.get(), terminalPieceCount, prepared.get(), deviceModels.get(), uint32_t(geometries.size()),
-      regionVertexCounts.get(), classifications.get());
-  cudaUtils::CudaBuffer<uint32_t> classificationError;
+      regionVertexCounts.get(), classifications.get(), deviceError.get());
+  RvdPackedError classificationError = 0;
   if (!rvdHost::checkLaunch("launch classifyMaterialRegionsKernel") ||
-      !classificationError.allocate(2u) ||
-      !cudaUtils::cudaCheck(
-          cudaMemsetAsync(classificationError.get(), 0, sizeof(uint32_t), stream),
-          "clear surface classification error count") ||
-      !cudaUtils::cudaCheck(
-          cudaMemsetAsync(classificationError.get() + 1, 0xFF, sizeof(uint32_t), stream),
-          "clear surface classification error index")) {
+      !rvdHost::readPackedError(deviceError, stream, classificationError)) {
     return false;
   }
-  validateSurfaceClassificationsKernel<<<
-      rvdHost::blockCount(terminalPieceCount, SurfaceBlockSize), SurfaceBlockSize, 0, stream>>>(
-      terminalPieceCount, classifications.get(), classificationError.get());
-  uint32_t hostClassificationError[2] = {0u, InvalidId};
-  if (!rvdHost::checkLaunch("launch surface classification validation") ||
-      !cudaUtils::cudaCheck(
-          cudaMemcpyAsync(hostClassificationError, classificationError.get(),
-                          2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
-          "read surface classification error") ||
-      !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync surface classification validation")) {
-    return false;
-  }
-  if (hostClassificationError[0] != 0u) {
+  if (classificationError != 0) {
+    const uint32_t failure = rvdErrorCode(classificationError);
+    const uint32_t region = rvdErrorId(classificationError);
     PatchClassification failed{};
     if (!cudaUtils::cudaCheck(
-            cudaMemcpyAsync(&failed, classifications.get() + hostClassificationError[1],
+            cudaMemcpyAsync(&failed, classifications.get() + region,
                             sizeof(PatchClassification), cudaMemcpyDeviceToHost, stream),
             "read failed surface classification") ||
         !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync failed classification")) {
@@ -1317,7 +1304,7 @@ bool buildSurfacePartition(
     SurfacePiece failedPiece{};
     PreparedSurfacePatch failedPatch{};
     if (!cudaUtils::cudaCheck(
-            cudaMemcpyAsync(&failedPiece, terminalPieces.get() + hostClassificationError[1],
+            cudaMemcpyAsync(&failedPiece, terminalPieces.get() + region,
                             sizeof(SurfacePiece), cudaMemcpyDeviceToHost, stream),
             "read failed surface piece") ||
         !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync failed surface piece") ||
@@ -1331,8 +1318,8 @@ bool buildSurfacePartition(
     }
     std::cerr << "[RVDSurfacePartition] unresolved side ownership cell="
               << failedPatch.cellId << " modelId=" << failedPatch.runtimeModelId
-              << " region=" << hostClassificationError[1]
-              << " reason=" << sideFailureName(failed.failure)
+              << " region=" << region
+              << " reason=" << sideFailureName(failure)
               << " ownerTriangle=" << failedPatch.sourceTriangleId
               << " ownerWindings=(" << failed.windingMinus << ", "
               << failed.windingPlus << ")"
@@ -1356,12 +1343,21 @@ bool buildSurfacePartition(
   emitSurfaceRegionsKernel<<<rvdHost::blockCount(terminalPieceCount, SurfaceBlockSize), SurfaceBlockSize, 0, stream>>>(
       terminalPieces.get(), terminalPieceCount, terminalVertices.get(), prepared.get(), deviceViews.get(),
       classifications.get(), deviceModelRuntimeIds.get(), domainMin, invBaseScale, regionVertexOffsets.get(),
-      outputs.get(), outVertices.get());
-  if (!rvdHost::checkLaunch("launch emitSurfaceRegionsKernel")) return false;
+      totalRegionVertices, outputs.get(), outVertices.get(), deviceError.get());
+  RvdPackedError regionError = 0;
+  if (!rvdHost::checkLaunch("launch emitSurfaceRegionsKernel") ||
+      !rvdHost::readPackedError(deviceError, stream, regionError)) {
+    return false;
+  }
+  if (regionError != 0) {
+    std::cerr << "[RVDSurfacePartition] surface region emission failed reason="
+              << surfaceErrorName(rvdErrorCode(regionError))
+              << " region=" << rvdErrorId(regionError) << std::endl;
+    return false;
+  }
 
   device.outputs = std::move(outputs);
   device.vertices = std::move(outVertices);
-  device.vertexOffsets = std::move(regionVertexOffsets);
   device.regionCount = terminalPieceCount;
   device.vertexCount = totalRegionVertices;
   return true;

@@ -23,7 +23,7 @@ public:
         float opacity = 0.25f;
         float minValue = 0.0f;
         float maxValue = 100.0f;
-        uint32_t palette = 0;
+        uint32_t palette = 4;
     };
 
     SimVolumeRenderer(VulkanDevice& device, MemoryAllocator& allocator, UniformBufferManager& uniformBufferManager, CommandPool& commandPool);
@@ -38,7 +38,7 @@ public:
     void setOpacity(float op) { opacity = glm::clamp(op, 0.0f, 1.0f); }
     float getOpacity() const { return opacity; }
 
-    void setPalette(uint32_t pal) { palette = pal < 4 ? pal : 0; }
+    void setPalette(uint32_t pal) { palette = pal < 5 ? pal : 0; }
     uint32_t getPalette() const { return palette; }
 
     void setRange(float minValue, float maxValue) { this->minValue = minValue; this->maxValue = maxValue; }
@@ -87,6 +87,9 @@ private:
     VkImage parulaImage = VK_NULL_HANDLE;
     VkDeviceMemory parulaMemory = VK_NULL_HANDLE;
     VkImageView parulaView = VK_NULL_HANDLE;
+    VkImage turboImage = VK_NULL_HANDLE;
+    VkDeviceMemory turboMemory = VK_NULL_HANDLE;
+    VkImageView turboView = VK_NULL_HANDLE;
     VkSampler paletteSampler = VK_NULL_HANDLE;
 
     VkImageView volumeImageView = VK_NULL_HANDLE;
@@ -100,7 +103,7 @@ private:
 
     bool enabled = false;
     float opacity = 0.25f;
-    uint32_t palette = 0;
+    uint32_t palette = 4;
     float minValue = 0.0f;
     float maxValue = 100.0f;
 

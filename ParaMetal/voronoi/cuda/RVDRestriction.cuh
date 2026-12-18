@@ -49,7 +49,6 @@ enum class RVDRestrictionError : uint32_t {
   PlaneAreaOutOfRange = 102,
   InvalidFaceCutCanonicalization = 103,
   MissingCellOrigin = 104,
-  BaseCellBoundary = 105,
   TriangleTopology = 106,
   TriangleClipMeasures = 107,
   WindingOnSurface = 108,
@@ -61,7 +60,6 @@ inline const char *rvdRestrictionErrorName(uint32_t code) {
   case RVDRestrictionError::PlaneAreaOutOfRange: return "PlaneAreaOutOfRange";
   case RVDRestrictionError::InvalidFaceCutCanonicalization: return "InvalidFaceCutCanonicalization";
   case RVDRestrictionError::MissingCellOrigin: return "MissingCellOrigin";
-  case RVDRestrictionError::BaseCellBoundary: return "BaseCellBoundary";
   case RVDRestrictionError::TriangleTopology: return "TriangleTopology";
   case RVDRestrictionError::TriangleClipMeasures: return "TriangleClipMeasures";
   case RVDRestrictionError::WindingOnSurface: return "WindingOnSurface";

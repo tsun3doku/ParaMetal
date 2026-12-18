@@ -23,6 +23,7 @@ public slots:
     void addNode(const QString& typeId, float x, float y);
     void removeNode(NodeGraphNodeId nodeId);
     void moveNode(NodeGraphNodeId nodeId, float x, float y);
+    void setNodeTitle(NodeGraphNodeId nodeId, const QString& title);
     void toggleNodeFrozen(NodeGraphNodeId nodeId);
     void toggleNodeDisplay(NodeGraphNodeId nodeId);
     void connectSockets(NodeGraphNodeId fromNode, NodeGraphSocketId fromSocket, NodeGraphNodeId toNode, NodeGraphSocketId toSocket);

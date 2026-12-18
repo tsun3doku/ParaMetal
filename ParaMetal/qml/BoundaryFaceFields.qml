@@ -6,7 +6,15 @@ Column {
     id: root
     required property QtObject theme
     required property QtObject graphModel
+    required property int nodeId
     required property int base
+    property int dataRevision: 0
+
+    readonly property var parameters: {
+        root.dataRevision
+        if (root.nodeId <= 0) return []
+        return root.graphModel.nodeParameters(root.nodeId)
+    }
 
     readonly property string flowValue: {
         const parameter = root.parameter(root.base)
@@ -20,15 +28,26 @@ Column {
     width: parent ? parent.width : implicitWidth
     spacing: theme.inspectorRowSpacing
 
+    Connections {
+        target: root.graphModel
+        function onNodeDataChanged(nodeId) {
+            if (root.nodeId > 0 && (nodeId === root.nodeId || nodeId <= 0)) {
+                root.dataRevision++
+            }
+        }
+    }
+
     function parameter(parameterId) {
-        const parameters = graphModel.selectedNodeParameters
+        const parameters = root.parameters
         for (let index = 0; index < parameters.length; ++index) {
             if (parameters[index].id === parameterId) return parameters[index]
         }
         return null
     }
     function setValue(parameterId, value) {
-        graphModel.setParameterValue(parameterId, value)
+        if (root.nodeId > 0) {
+            root.graphModel.setNodeParameterValue(root.nodeId, parameterId, value)
+        }
     }
 
     InspectorField { width: parent.width; theme: root.theme; editor: "combo"; label: qsTr("Flow"); parameter: root.parameter(root.base); onValueEdited: value => root.setValue(root.base, value) }

@@ -36,6 +36,7 @@ public:
     NodeGraphNodeId addNode(const NodeTypeId& typeId, const std::string& title, float x, float y);
     bool removeNode(NodeGraphNodeId nodeId);
     bool moveNode(NodeGraphNodeId nodeId, float x, float y);
+    bool setNodeTitle(NodeGraphNodeId nodeId, const std::string& title);
     bool toggleNodeFrozen(NodeGraphNodeId nodeId);
     bool toggleNodeDisplay(NodeGraphNodeId nodeId);
     bool setNodeParameter(NodeGraphNodeId nodeId, const NodeGraphParamValue& parameter);

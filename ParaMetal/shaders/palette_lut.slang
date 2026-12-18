@@ -33,6 +33,7 @@ float3 velocityColor(
     Sampler2D viridisLut,
     Sampler2D inferno2Lut,
     Sampler2D parulaLut,
+    Sampler2D turboLut,
     float speed,
     uint palette,
     float minSpeed,
@@ -48,6 +49,8 @@ float3 velocityColor(
         return samplePaletteLut(parulaLut, paletteCoordinate);
     } else if (palette == 2u) {
         return samplePaletteLut(viridisLut, paletteCoordinate);
+    } else if (palette == 4u) {
+        return samplePaletteLut(turboLut, paletteCoordinate);
     }
     return samplePaletteLut(infernoLut, paletteCoordinate);
 }

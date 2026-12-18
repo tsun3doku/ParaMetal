@@ -22,8 +22,6 @@ struct RVDBuildScratch {
 
     uint32_t devFragmentCount = 0u;
     uint32_t devFaceCount = 0u;
-    uint32_t devLoopCount = 0u;
-    uint32_t devLoopVertexCount = 0u;
 };
 
 bool verifySolidAreas(

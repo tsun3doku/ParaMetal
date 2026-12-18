@@ -241,7 +241,7 @@ struct ConvexCell {
     }
 
     __device__ uint32_t computeBoundary(int removedCount, uint32_t newPlane) {
-        for (uint32_t i = 0; i < planeCapacity; ++i) boundaryNext[i] = EndOfList;
+        for (int i = 0; i < planeCount; ++i) boundaryNext[i] = EndOfList;
         uint32_t firstBoundary = EndOfList;
         int rejected = 0;
         int triangle = vertexCount;
@@ -341,7 +341,7 @@ struct ConvexCell {
 
     __device__ bool compactPlanes() {
         if (planeCount <= 0) return true;
-        for (uint32_t i = 0; i < planeCapacity; ++i) boundaryNext[i] = 0;
+        for (int i = 0; i < planeCount; ++i) boundaryNext[i] = 0;
         for (int v = 0; v < vertexCount; ++v) {
             const uint3 t = vertices[v];
             boundaryNext[t.x] = 1;
@@ -434,23 +434,47 @@ __device__ inline uint32_t otherFacePlane(
     return result;
 }
 
+static_assert(RVDOverflowVertexCount <= 65535u);
+
+__device__ inline bool registerFaceEdge(
+    uint32_t& endpoints,
+    uint32_t vertex) {
+    const uint32_t encoded = vertex + 1u;
+
+    if (endpoints == 0u) {
+        endpoints = encoded;
+        return true;
+    }
+
+    if ((endpoints >> 16u) != 0u ||
+        (endpoints & 0xffffu) == encoded) {
+        return false;
+    }
+
+    endpoints |= encoded << 16u;
+    return true;
+}
+
 __device__ inline int findFaceEdgeNeighbor(
-    const ConvexCell &cell,
-    uint32_t facePlane,
+    const ConvexCell& cell,
     uint32_t edgePlane,
     int currentVertex) {
-    int match = -1;
-    for (int vertex = 0; vertex < cell.vertexCount; ++vertex) {
-        if (vertex == currentVertex) continue;
-        const uint3 triplet = cell.vertices[vertex];
-        if (!tripletContainsPlane(triplet, facePlane) ||
-            !tripletContainsPlane(triplet, edgePlane)) {
-            continue;
-        }
-        if (match >= 0) return -2;
-        match = vertex;
-    }
-    return match;
+    const uint32_t endpoints =
+        cell.boundaryNext[edgePlane];
+
+    const uint32_t a = endpoints & 0xffffu;
+    const uint32_t b = endpoints >> 16u;
+
+    if (a == 0u || b == 0u)
+        return -1;
+
+    if (int(a - 1u) == currentVertex)
+        return int(b - 1u);
+
+    if (int(b - 1u) == currentVertex)
+        return int(a - 1u);
+
+    return -1;
 }
 
 // measure active face from cyclic vertex boundary
@@ -464,13 +488,37 @@ __device__ inline bool accumulatePlaneMeasures(
         const int tag = cell.planeNeighborIds[plane];
         if (tag < 0 && domainFaceFromTag(tag) < 0) continue;
 
+        for (int p = 0; p < cell.planeCount; ++p)
+            cell.boundaryNext[p] = 0u;
+
         int faceVertexCount = 0;
         int startVertex = -1;
         for (int vertex = 0; vertex < cell.vertexCount; ++vertex) {
-            if (!tripletContainsPlane(cell.vertices[vertex], uint32_t(plane)))
-                continue;
+            const uint3 t = cell.vertices[vertex];
+            if (!tripletContainsPlane(t, uint32_t(plane))) continue;
+
+            if (t.x >= uint32_t(cell.planeCount) ||
+                t.y >= uint32_t(cell.planeCount) ||
+                t.z >= uint32_t(cell.planeCount) ||
+                t.x == t.y || t.x == t.z || t.y == t.z) {
+                cell.fail(RVDStatus::InconsistentBoundary);
+                return false;
+            }
+
             if (startVertex < 0) startVertex = vertex;
             ++faceVertexCount;
+
+            for (int i = 0; i < 3; ++i) {
+                const uint32_t edge = ConvexCell::planeAt(t, i);
+                if (edge == uint32_t(plane)) continue;
+
+                if (!registerFaceEdge(
+                        cell.boundaryNext[edge],
+                        uint32_t(vertex))) {
+                    cell.fail(RVDStatus::InconsistentBoundary);
+                    return false;
+                }
+            }
         }
         if (faceVertexCount < 3) continue;
 
@@ -495,7 +543,7 @@ __device__ inline bool accumulatePlaneMeasures(
         }
 
         const double3 anchor = cell.vertexPosition(startTriplet);
-        int currentVertex = findFaceEdgeNeighbor(cell, uint32_t(plane), startEdge, startVertex);
+        int currentVertex = findFaceEdgeNeighbor(cell, startEdge, startVertex);
         if (currentVertex < 0) {
             cell.fail(RVDStatus::InconsistentBoundary);
             return false;
@@ -505,6 +553,7 @@ __device__ inline bool accumulatePlaneMeasures(
         int visitedVertices = 2;
         double signedArea = 0.0;
         double3 relativeMoment = make_double3(0.0, 0.0, 0.0);
+        double3 currentPosition = cell.vertexPosition(cell.vertices[currentVertex]);
         while (currentVertex != startVertex && visitedVertices <= faceVertexCount) {
             const uint3 currentTriplet = cell.vertices[currentVertex];
             const uint32_t outgoingEdge = otherFacePlane(currentTriplet, uint32_t(plane), incomingEdge);
@@ -512,20 +561,25 @@ __device__ inline bool accumulatePlaneMeasures(
                 cell.fail(RVDStatus::InconsistentBoundary);
                 return false;
             }
-            const int nextVertex = findFaceEdgeNeighbor(cell, uint32_t(plane), outgoingEdge, currentVertex);
+            const int nextVertex = findFaceEdgeNeighbor(cell, outgoingEdge, currentVertex);
             if (nextVertex < 0) {
                 cell.fail(RVDStatus::InconsistentBoundary);
                 return false;
             }
 
             if (nextVertex != startVertex) {
-                const double3 currentPosition = cell.vertexPosition(currentTriplet);
                 const double3 nextPosition = cell.vertexPosition(cell.vertices[nextVertex]);
                 const double3 currentOffset = sub3(currentPosition, anchor);
                 const double3 nextOffset = sub3(nextPosition, anchor);
                 const double triangleArea = 0.5 * dot3(cross3(currentOffset, nextOffset), unitNormal);
                 signedArea += triangleArea;
-                relativeMoment = add3(relativeMoment, mul3(add3(currentOffset, nextOffset), triangleArea / 3.0));
+                if (cell.planeMoments != nullptr) {
+                    relativeMoment = add3(
+                        relativeMoment,
+                        mul3(add3(currentOffset, nextOffset),
+                             triangleArea / 3.0));
+                }
+                currentPosition = nextPosition;
             }
 
             if (nextVertex != startVertex) ++visitedVertices;
@@ -538,22 +592,30 @@ __device__ inline bool accumulatePlaneMeasures(
             return false;
         }
 
-        const double orientation = signedArea < 0.0 ? -1.0 : 1.0;
-        const double faceArea = fabs(signedArea);
-        if (!(faceArea > 0.0)) continue;
-        const double3 faceMoment = add3(mul3(anchor, faceArea), mul3(relativeMoment, orientation));
-        if (!isfinite(faceArea) || !isfinite(faceMoment.x) ||
-            !isfinite(faceMoment.y) || !isfinite(faceMoment.z)) {
+        if (!isfinite(signedArea)) {
             cell.fail(RVDStatus::NonFiniteGeometry);
             return false;
+        }
+        const double faceArea = fabs(signedArea);
+        if (!(faceArea > 0.0)) continue;
+
+        if (cell.planeMoments != nullptr) {
+            const double orientation = signedArea < 0.0 ? -1.0 : 1.0;
+            const double3 faceMoment = add3(
+                mul3(anchor, faceArea),
+                mul3(relativeMoment, orientation));
+            if (!isfinite(faceMoment.x) ||
+                !isfinite(faceMoment.y) ||
+                !isfinite(faceMoment.z)) {
+                cell.fail(RVDStatus::NonFiniteGeometry);
+                return false;
+            }
+            cell.planeMoments[plane] = add3(
+                cell.planeMoments[plane], mul3(faceMoment, sign));
         }
 
         cell.planeAreas[plane] += sign * faceArea;
         cell.planeAreaAbsSums[plane] += faceArea;
-        if (cell.planeMoments != nullptr) {
-            cell.planeMoments[plane] = add3(
-                cell.planeMoments[plane], mul3(faceMoment, sign));
-        }
     }
     return true;
 }
@@ -585,32 +647,32 @@ __device__ inline double4 integrateCell(
 
         double3 projected[3];
         double3 lines[3];
+        double3 normals[3];
+        double normalSquared[3];
 
         for (int i = 0; i < 3; ++i) {
             const double4 p = cell.planes[ids[i]];
-            const double3 normal = make_double3(p.x, p.y, p.z);
-            const double n2 = lengthSquared3(normal);
+            normals[i] = make_double3(p.x, p.y, p.z);
+            normalSquared[i] = lengthSquared3(normals[i]);
 
-            projected[i] = n2 > 1e-30
-                ? sub3(ac, mul3(normal, dot3(ac, normal) / n2))
-                : make_double3(0, 0, 0);
+            projected[i] = normalSquared[i] > 1e-30
+                ? sub3(ac, mul3(
+                      normals[i],
+                      dot3(ac, normals[i]) / normalSquared[i]))
+                : make_double3(0.0, 0.0, 0.0);
         }
 
+        constexpr double ParallelEpsilon2 = 1e-12;
         for (int i = 0; i < 3; ++i) {
-            const double4 p0 = cell.planes[ids[i]];
-            const double4 p1 = cell.planes[ids[(i + 1) % 3]];
+            const int j = (i + 1) % 3;
 
-            const double3 line = cross3(
-                make_double3(p0.x, p0.y, p0.z),
-                make_double3(p1.x, p1.y, p1.z));
-
+            const double3 line = cross3(normals[i], normals[j]);
             const double line2 = lengthSquared3(line);
-            const double n0Sq = double(p0.x)*double(p0.x) + double(p0.y)*double(p0.y) + double(p0.z)*double(p0.z);
-            const double n1Sq = double(p1.x)*double(p1.x) + double(p1.y)*double(p1.y) + double(p1.z)*double(p1.z);
-            constexpr double ParallelEpsilon2 = 1e-12;
-            lines[i] = line2 > ParallelEpsilon2 * n0Sq * n1Sq
+
+            lines[i] = line2 > ParallelEpsilon2 *
+                        normalSquared[i] * normalSquared[j]
                 ? mul3(line, dot3(ac, line) / line2)
-                : make_double3(0, 0, 0);
+                : make_double3(0.0, 0.0, 0.0);
         }
 
         for (int i = 0; i < 3; ++i) {
@@ -878,13 +940,11 @@ __device__ inline int clipTriangleToCellSegments(
                                inputProvenance, true);
 }
 
-__device__ inline bool integratePolygon(
+__device__ inline bool integratePolygonArea(
     const double3* vertices,
     int count,
-    double& area,
-    double3& moment) {
+    double& area) {
     area = 0.0;
-    moment = make_double3(0.0, 0.0, 0.0);
 
     if (count < 3) return true;
 
@@ -895,19 +955,10 @@ __device__ inline bool integratePolygon(
         const double3 c = vertices[i + 1];
 
         const double3 cross = cross3(sub3(b, a), sub3(c, a));
-        const double triangleArea = 0.5 * sqrt(dot3(cross, cross));
-
-        area += triangleArea;
-
-        const double weight = triangleArea / 3.0;
-
-        moment = add3(moment, mul3(add3(add3(a, b), c), weight));
+        area += 0.5 * sqrt(dot3(cross, cross));
     }
 
-    return isfinite(area) &&
-           isfinite(moment.x) &&
-           isfinite(moment.y) &&
-           isfinite(moment.z);
+    return isfinite(area);
 }
 
 } // namespace voronoi::rvdDevice

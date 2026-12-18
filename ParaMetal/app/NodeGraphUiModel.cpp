@@ -108,34 +108,6 @@ bool NodeGraphUiModel::isNodeSelected(int nodeId) const {
     return std::find(selectedIds.begin(), selectedIds.end(), static_cast<uint32_t>(nodeId)) != selectedIds.end();
 }
 
-QString NodeGraphUiModel::selectedNodeTitle() const {
-    return selectedTitle;
-}
-
-QString NodeGraphUiModel::selectedNodeType() const {
-    return selectedType;
-}
-
-QString NodeGraphUiModel::selectedNodeDescription() const {
-    if (selectedType == QStringLiteral("model")) return QStringLiteral("Choose a 3D model");
-    if (selectedType == QStringLiteral("transform")) return QStringLiteral("Adjust placement, orientation and scale of a 3D model");
-    if (selectedType == QStringLiteral("group")) return QStringLiteral("Target source groups and write grouped mesh selections");
-    if (selectedType == QStringLiteral("remesh")) return QStringLiteral("Intrinsically remesh an underlying 3D model while preserving its shape");
-    if (selectedType == QStringLiteral("voronoi")) return QStringLiteral("Generate a volumetric Voronoi domain");
-    if (selectedType == QStringLiteral("heat_model")) return QStringLiteral("Assign thermal properties and boundary conditions to a 3D model");
-    if (selectedType == QStringLiteral("heat_solve")) return QStringLiteral("Simulate the transient transfer of heat between 3D geometry");
-    if (selectedType == QStringLiteral("serial_temperature")) return QStringLiteral("Read a live Celsius value from a serial temperature sensor");
-    if (selectedType == QStringLiteral("heat_probe")) return QStringLiteral("Sample surface temperature and stream live telemetry");
-    if (selectedType == QStringLiteral("points")) return QStringLiteral("Generate a point cloud domain");
-    if (selectedType == QStringLiteral("mesh_points")) return QStringLiteral("Extract mesh surface vertices as a point cloud");
-    return selectedId > 0 ? QStringLiteral("Inspect this node's parameters and generated data") :
-                            QStringLiteral("Select a node in the graph to inspect parameters and dataflow");
-}
-
-QVariantList NodeGraphUiModel::selectedNodeParameters() const {
-    return selectedParameters;
-}
-
 QVariantList NodeGraphUiModel::serialPorts() const {
     return serialPortItems;
 }
@@ -145,124 +117,64 @@ void NodeGraphUiModel::initializeGraph(
     const std::vector<NodeTypeDefinition>& definitions) {
     typeDefinitions = definitions;
     graphState = state;
-    clearInspection();
     rebuildNodeCategories();
     revision = UINT64_MAX;
     refresh();
+    emit graphResetApplied();
 }
 
 void NodeGraphUiModel::replaceGraphState(const NodeGraphState& state) {
     graphState = state;
-    clearInspection();
     selectedIds.clear();
     selectedId = 0;
     revision = UINT64_MAX;
     refresh();
     syncBoundaryFaceEditing(true);
-    relabelExportProducts();
-    if (selectedType == QStringLiteral("write")) requestCurrentExportProducts();
+    emit graphResetApplied();
     emit selectionRequested(runtimeSelectionIds(), selectedId);
 }
 
 void NodeGraphUiModel::applyDelta(const NodeGraphDelta& delta) {
     bool structural = false;
+    bool reset = false;
+    std::vector<int> changedNodeIds;
     for (const NodeGraphChange& change : delta.changes) {
+        if (change.type == NodeGraphChangeType::Reset) reset = true;
+        if (change.type == NodeGraphChangeType::NodeUpsert) {
+            changedNodeIds.push_back(static_cast<int>(change.node.id.value));
+        } else if (change.type == NodeGraphChangeType::NodeRemoved) {
+            changedNodeIds.push_back(static_cast<int>(change.nodeId.value));
+        }
         if (change.reason == NodeGraphChangeReason::Topology &&
             (change.type == NodeGraphChangeType::NodeUpsert ||
              change.type == NodeGraphChangeType::NodeRemoved ||
              change.type == NodeGraphChangeType::EdgeUpsert ||
              change.type == NodeGraphChangeType::EdgeRemoved ||
-             change.type == NodeGraphChangeType::Reset)) structural = true;
+             change.type == NodeGraphChangeType::Reset)) {
+            structural = true;
+        }
     }
     const bool applied = applyNodeGraphDelta(graphState, delta);
     Q_ASSERT(applied);
     if (!applied) return;
     refresh();
-    relabelExportProducts();
-    if (structural && selectedType == QStringLiteral("write")) requestCurrentExportProducts();
-    else if (selectedType == QStringLiteral("write")) emit exportProductsChanged();
+    if (reset) {
+        emit graphResetApplied();
+        return;
+    }
+    std::sort(changedNodeIds.begin(), changedNodeIds.end());
+    changedNodeIds.erase(std::unique(changedNodeIds.begin(), changedNodeIds.end()),
+                         changedNodeIds.end());
+    for (int changedNodeId : changedNodeIds) {
+        emit nodeDataChanged(changedNodeId);
+    }
+    if (structural) emit graphTopologyChanged();
 }
 
 void NodeGraphUiModel::handleNodesPasted(const std::vector<NodeGraphNodeId>& nodeIds) {
     selectedIds.clear();
     for (NodeGraphNodeId id : nodeIds) selectedIds.push_back(id.value);
     notifySelectionChanged(true);
-}
-
-void NodeGraphUiModel::applyNodeInspection(
-    qulonglong graphInstanceId,
-    int nodeId,
-    const QVariantList& fields,
-    const QVariantMap& parameterChoices) {
-    if (graphInstanceId != graphState.instanceId ||
-        nodeId <= 0 ||
-        nodeId != selectedId) {
-        return;
-    }
-    if (nodeInspectionNodeId == nodeId &&
-        nodeInspectionItems == fields &&
-        parameterChoiceItems == parameterChoices) {
-        return;
-    }
-    nodeInspectionNodeId = nodeId;
-    nodeInspectionItems = fields;
-    parameterChoiceItems = parameterChoices;
-    emit inspectionChanged();
-}
-
-void NodeGraphUiModel::applyNodeActionCompleted(
-    int nodeId,
-    bool success,
-    const QString& error) {
-    if (nodeId <= 0 || nodeId != selectedId) {
-        return;
-    }
-    const QString status = success
-        ? tr("Action applied.")
-        : (error.isEmpty() ? tr("Node action failed.") : error);
-    if (nodeActionStatusText == status &&
-        nodeActionStatusWasSuccess == success) {
-        return;
-    }
-    nodeActionStatusText = status;
-    nodeActionStatusWasSuccess = success;
-    emit nodeActionStatusChanged();
-}
-
-void NodeGraphUiModel::applyRuntimeParametersResult(
-    int nodeId,
-    bool success,
-    const QString& error) {
-    if (nodeId <= 0 || nodeId != selectedId) {
-        return;
-    }
-
-    const QString status = success
-        ? tr("Parameters accepted. Evaluating...")
-        : (error.isEmpty() ? tr("Node update failed.") : error);
-    if (nodeActionStatusText == status &&
-        nodeActionStatusWasSuccess == success) {
-        return;
-    }
-    nodeActionStatusText = status;
-    nodeActionStatusWasSuccess = success;
-    emit nodeActionStatusChanged();
-}
-
-void NodeGraphUiModel::clearInspection() {
-    const bool inspectionDataChanged =
-        !nodeActionItems.isEmpty() ||
-        !nodeInspectionItems.isEmpty() ||
-        !parameterChoiceItems.isEmpty();
-    const bool statusChanged = !nodeActionStatusText.isEmpty();
-    nodeActionItems.clear();
-    nodeInspectionItems.clear();
-    parameterChoiceItems.clear();
-    nodeInspectionNodeId = 0;
-    nodeActionStatusText.clear();
-    nodeActionStatusWasSuccess = true;
-    if (inspectionDataChanged) emit inspectionChanged();
-    if (statusChanged) emit nodeActionStatusChanged();
 }
 
 void NodeGraphUiModel::setRuntimeSelectedNodeId(int nodeId) {
@@ -295,6 +207,10 @@ void NodeGraphUiModel::applyViewportSelection(
     }
 
     setNodeSelected(static_cast<int>(nodeId.value), additive);
+    if (nodeId.isValid() &&
+        isNodeSelected(static_cast<int>(nodeId.value))) {
+        emit viewportSelectionRecorded(static_cast<int>(nodeId.value));
+    }
 }
 
 void NodeGraphUiModel::refresh() {
@@ -339,12 +255,17 @@ void NodeGraphUiModel::refresh() {
     if (std::find(selectedIds.begin(), selectedIds.end(), static_cast<uint32_t>(selectedId)) == selectedIds.end()) {
         selectedId = selectedIds.empty() ? 0 : static_cast<int>(selectedIds.back());
     }
-    rebuildSelectedNode();
+    syncBoundaryFaceEditing(false);
     emit edgesChanged();
 }
 
 void NodeGraphUiModel::moveNode(int nodeId, qreal x, qreal y) {
     if (nodeId > 0) emit moveNodeRequested(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}, static_cast<float>(x), static_cast<float>(y));
+}
+
+void NodeGraphUiModel::setNodeTitle(int nodeId, const QString& title) {
+    if (nodeId <= 0 || title.trimmed().isEmpty()) return;
+    emit setNodeTitleRequested(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}, title.trimmed());
 }
 
 void NodeGraphUiModel::removeNode(int nodeId) {
@@ -389,27 +310,26 @@ void NodeGraphUiModel::setBoundaryFaceSelectionActive(bool active) {
     emit boundaryFaceEditingRequested(boundaryEditingNode, active);
 }
 
-void NodeGraphUiModel::triggerNodeAction(int actionId) {
-    if (selectedId <= 0 || actionId <= 0) {
+void NodeGraphUiModel::triggerNodeAction(int nodeId, int actionId) {
+    if (nodeId <= 0 || actionId <= 0) {
         return;
     }
     const NodeGraphNode* node =
-        graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)});
+        graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)});
     if (!node) {
         return;
     }
-    nodeActionStatusText.clear();
-    nodeActionStatusWasSuccess = true;
-    emit nodeActionStatusChanged();
-    emit nodeActionRequested(selectedId, node->instanceId, actionId);
+    emit nodeActionRequested(nodeId, node->instanceId, actionId);
 }
 
 bool NodeGraphUiModel::triggerPrimaryNodeAction() {
-    for (const QVariant& action : nodeActionItems) {
+    if (selectedId <= 0) return false;
+    const QVariantList actions = nodeActions(selectedId);
+    for (const QVariant& action : actions) {
         const QVariantMap row = action.toMap();
         if (row.value(QStringLiteral("type")).toInt() ==
             static_cast<int>(NodeInteractionType::MeshSubselection)) {
-            triggerNodeAction(row.value(QStringLiteral("id")).toInt());
+            triggerNodeAction(selectedId, row.value(QStringLiteral("id")).toInt());
             return true;
         }
     }
@@ -542,16 +462,16 @@ void NodeGraphUiModel::removeConnection(int edgeId) {
     if (edgeId > 0) emit removeConnectionRequested(NodeGraphEdgeId{static_cast<uint32_t>(edgeId)});
 }
 
-void NodeGraphUiModel::setParameterValue(int parameterId, const QVariant& value) {
-    if (selectedId <= 0 || parameterId <= 0) {
+void NodeGraphUiModel::setNodeParameterValue(int nodeId, int parameterId, const QVariant& value) {
+    if (nodeId <= 0 || parameterId <= 0) {
         return;
     }
 
-    const NodeGraphNodeId nodeId{static_cast<uint32_t>(selectedId)};
-    const NodeGraphNode* selectedNode = graphState.node(nodeId);
-    if (!selectedNode) return;
+    const NodeGraphNodeId id{static_cast<uint32_t>(nodeId)};
+    const NodeGraphNode* node = graphState.node(id);
+    if (!node) return;
 
-    for (NodeGraphParamValue parameter : selectedNode->parameters) {
+    for (NodeGraphParamValue parameter : node->parameters) {
         if (parameter.id != static_cast<uint32_t>(parameterId)) {
             continue;
         }
@@ -565,25 +485,25 @@ void NodeGraphUiModel::setParameterValue(int parameterId, const QVariant& value)
             return;
         default: return;
         }
-        emit setParameterRequested(nodeId, parameter);
+        emit setParameterRequested(id, parameter);
         return;
     }
 }
 
-void NodeGraphUiModel::setHeatMaterialPreset(const QString& presetName) {
-    if (selectedType != QStringLiteral("heat_model")) return;
+void NodeGraphUiModel::setHeatMaterialPreset(int nodeId, const QString& presetName) {
+    if (nodeType(nodeId) != QStringLiteral("heat_model")) return;
     HeatMaterialPresetId presetId = HeatMaterialPresetId::Custom;
     if (presetName == QStringLiteral("Aluminum")) presetId = HeatMaterialPresetId::Aluminum;
     else if (presetName == QStringLiteral("Copper")) presetId = HeatMaterialPresetId::Copper;
     else if (presetName == QStringLiteral("Iron")) presetId = HeatMaterialPresetId::Iron;
     else if (presetName == QStringLiteral("Ceramic")) presetId = HeatMaterialPresetId::Ceramic;
 
-    setParameterValue(nodegraphparams::heatmodel::MaterialPreset, presetName);
+    setNodeParameterValue(nodeId, static_cast<int>(nodegraphparams::heatmodel::MaterialPreset), presetName);
     if (presetId == HeatMaterialPresetId::Custom) return;
     const HeatMaterialPreset& preset = heatMaterialPresetById(presetId);
-    setParameterValue(nodegraphparams::heatmodel::Density, preset.density);
-    setParameterValue(nodegraphparams::heatmodel::SpecificHeat, preset.specificHeat);
-    setParameterValue(nodegraphparams::heatmodel::Conductivity, preset.conductivity);
+    setNodeParameterValue(nodeId, static_cast<int>(nodegraphparams::heatmodel::Density), preset.density);
+    setNodeParameterValue(nodeId, static_cast<int>(nodegraphparams::heatmodel::SpecificHeat), preset.specificHeat);
+    setNodeParameterValue(nodeId, static_cast<int>(nodegraphparams::heatmodel::Conductivity), preset.conductivity);
 }
 
 void NodeGraphUiModel::refreshSerialPorts() {
@@ -606,69 +526,134 @@ QString NodeGraphUiModel::nodeTitle(int nodeId) const {
     return node ? QString::fromStdString(node->title) : QString{};
 }
 
-QString NodeGraphUiModel::selectedWriteFile() const {
-    const NodeGraphNode* node = selectedId > 0
-        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)}) : nullptr;
+QString NodeGraphUiModel::nodeType(int nodeId) const {
+    const NodeGraphNode* node = nodeId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) : nullptr;
+    return node ? QString::fromStdString(node->typeId) : QString{};
+}
+
+QString NodeGraphUiModel::nodeDescription(int nodeId) const {
+    const NodeGraphNode* node = nodeId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) : nullptr;
+    if (!node) {
+        return QStringLiteral("Select a node in the graph to inspect parameters and dataflow");
+    }
+    const QString typeId = QString::fromStdString(node->typeId);
+    if (typeId == QStringLiteral("model")) return QStringLiteral("Choose a 3D model");
+    if (typeId == QStringLiteral("transform")) return QStringLiteral("Adjust placement, orientation and scale of a 3D model");
+    if (typeId == QStringLiteral("group")) return QStringLiteral("Target source groups and write grouped mesh selections");
+    if (typeId == QStringLiteral("remesh")) return QStringLiteral("Intrinsically remesh an underlying 3D model while preserving its shape");
+    if (typeId == QStringLiteral("voronoi")) return QStringLiteral("Generate a volumetric Voronoi domain");
+    if (typeId == QStringLiteral("heat_model")) return QStringLiteral("Assign thermal properties and boundary conditions to a 3D model");
+    if (typeId == QStringLiteral("heat_solve")) return QStringLiteral("Simulate the transient transfer of heat between 3D geometry");
+    if (typeId == QStringLiteral("serial_temperature")) return QStringLiteral("Read a live Celsius value from a serial temperature sensor");
+    if (typeId == QStringLiteral("heat_probe")) return QStringLiteral("Sample surface temperature and stream live telemetry");
+    if (typeId == QStringLiteral("points")) return QStringLiteral("Generate a point cloud domain");
+    if (typeId == QStringLiteral("mesh_points")) return QStringLiteral("Extract mesh surface vertices as a point cloud");
+    return QStringLiteral("Inspect this node's parameters and generated data");
+}
+
+QVariantList NodeGraphUiModel::nodeParameters(int nodeId) const {
+    QVariantList parameters;
+    if (nodeId <= 0) return parameters;
+    const NodeGraphNode* node = graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)});
+    if (!node) return parameters;
+
+    const NodeTypeDefinition* definition = nullptr;
+    for (const NodeTypeDefinition& candidate : typeDefinitions) {
+        if (candidate.id == node->typeId) { definition = &candidate; break; }
+    }
+    for (const NodeGraphParamValue& parameter : node->parameters) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), static_cast<int>(parameter.id));
+        item.insert(QStringLiteral("type"), static_cast<int>(parameter.type));
+        QString name = QStringLiteral("Parameter %1").arg(parameter.id);
+        QVariant value;
+        QStringList options;
+        bool visible = true;
+        bool dynamicChoices = false;
+        if (definition) {
+            for (const NodeGraphParamDefinition& parameterDefinition : definition->parameters) {
+                if (parameterDefinition.id == parameter.id) {
+                    name = QString::fromStdString(parameterDefinition.name);
+                    visible = parameterDefinition.visible;
+                    dynamicChoices = parameterDefinition.dynamicChoices;
+                    for (const std::string& option : parameterDefinition.enumOptions) {
+                        options.push_back(QString::fromStdString(option));
+                    }
+                    break;
+                }
+            }
+        }
+        if (!visible) continue;
+        switch (parameter.type) {
+        case NodeGraphParamType::Float: value = parameter.floatValue; break;
+        case NodeGraphParamType::Int: value = static_cast<qlonglong>(parameter.intValue); break;
+        case NodeGraphParamType::Bool: value = parameter.boolValue; break;
+        case NodeGraphParamType::String: value = QString::fromStdString(parameter.stringValue); break;
+        case NodeGraphParamType::Enum: value = QString::fromStdString(parameter.enumValue); break;
+        default: continue;
+        }
+        item.insert(QStringLiteral("name"), name);
+        item.insert(QStringLiteral("value"), value);
+        item.insert(QStringLiteral("options"), options);
+        item.insert(QStringLiteral("dynamicChoices"), dynamicChoices);
+        parameters.push_back(item);
+    }
+    return parameters;
+}
+
+QVariantList NodeGraphUiModel::nodeActions(int nodeId) const {
+    QVariantList actions;
+    if (nodeId <= 0) return actions;
+    const NodeGraphNode* node = graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)});
+    if (!node) return actions;
+    const NodeTypeDefinition* definition = nullptr;
+    for (const NodeTypeDefinition& candidate : typeDefinitions) {
+        if (candidate.id == node->typeId) { definition = &candidate; break; }
+    }
+    if (!definition) return actions;
+    for (const NodeActionDefinition& action : definition->actions) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), static_cast<int>(action.id));
+        item.insert(QStringLiteral("label"), QString::fromStdString(action.label));
+        item.insert(QStringLiteral("type"), static_cast<int>(action.type));
+        actions.push_back(item);
+    }
+    return actions;
+}
+
+bool NodeGraphUiModel::containsNode(int nodeId) const {
+    return nodeId > 0 &&
+        graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) != nullptr;
+}
+
+qulonglong NodeGraphUiModel::graphInstanceId() const {
+    return static_cast<qulonglong>(graphState.instanceId);
+}
+
+uint64_t NodeGraphUiModel::graphRevision() const {
+    return graphState.revision;
+}
+
+QString NodeGraphUiModel::nodeWriteFile(int nodeId) const {
+    const NodeGraphNode* node = nodeId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) : nullptr;
     return node && node->typeId == nodegraphtypes::Write
         ? QString::fromStdString(readWriteNodeParams(*node).filePath) : QString{};
 }
 
-QStringList NodeGraphUiModel::exportProductLabels() const {
-    QStringList labels;
-    labels.reserve(exportProductItems.size());
-    for (const QVariant& value : exportProductItems)
-        labels.push_back(value.toMap().value("displayLabel").toString());
-    return labels;
-}
-
-int NodeGraphUiModel::selectedExportProductIndex() const {
-    const WriteProductSelection selection = currentWriteSelection();
-    if (selection.empty()) return -1;
-    for (int i = 0; i < exportProductItems.size(); ++i) {
-        const QVariantMap row = exportProductItems[i].toMap();
-        if (row.value("producerNodeId").toInt() == static_cast<int>(selection.producerNodeId) &&
-            row.value("outputSocketId").toInt() == static_cast<int>(selection.outputSocketId) &&
-            row.value("productId").toString() == QString::fromStdString(selection.productId))
-            return i;
-    }
-    return -1;
-}
-
-WriteProductSelection NodeGraphUiModel::currentWriteSelection() const {
-    const NodeGraphNode* node = selectedId > 0
-        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)}) : nullptr;
+WriteProductSelection NodeGraphUiModel::currentWriteSelection(int nodeId) const {
+    const NodeGraphNode* node = nodeId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) : nullptr;
     return node && node->typeId == nodegraphtypes::Write
         ? readWriteNodeParams(*node).product : WriteProductSelection{};
 }
 
-QVariantMap NodeGraphUiModel::selectedExportRow() const {
-    const int index = selectedExportProductIndex();
-    return index >= 0 ? exportProductItems[index].toMap() : QVariantMap{};
-}
-
-QStringList NodeGraphUiModel::exportProductFormats() const {
-    return selectedExportRow().value("supportedFormats").toStringList();
-}
-
-QString NodeGraphUiModel::exportProductFormat() const {
-    return QString::fromStdString(currentWriteSelection().format);
-}
-
-bool NodeGraphUiModel::exportProductAvailable() const {
-    const QVariantMap row = selectedExportRow();
-    return !row.isEmpty() && row.value("available").toBool() &&
-        exportProductFormats().contains(exportProductFormat());
-}
-
-QString NodeGraphUiModel::exportProductStatus() const {
-    const QVariantMap row = selectedExportRow();
-    return row.isEmpty() || row.value("available").toBool()
-        ? QString{} : row.value("unavailableReason").toString();
-}
-
-void NodeGraphUiModel::setWriteSelection(const WriteProductSelection& selection) {
-    if (selectedId <= 0 || selectedType != QStringLiteral("write")) return;
-    if (!graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)})) return;
+void NodeGraphUiModel::setWriteSelection(int nodeId, const WriteProductSelection& selection) {
+    if (nodeId <= 0) return;
+    const NodeGraphNode* node = graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)});
+    if (!node || node->typeId != nodegraphtypes::Write) return;
     NodeGraphParamValue product{};
     product.id = nodegraphparams::write::Product;
     product.type = NodeGraphParamType::Struct;
@@ -688,97 +673,38 @@ void NodeGraphUiModel::setWriteSelection(const WriteProductSelection& selection)
     format.type = NodeGraphParamType::Enum;
     format.enumValue = selection.format;
     product.fieldValues.push_back({"format", std::make_shared<NodeGraphParamValue>(std::move(format))});
-    emit setParameterRequested(NodeGraphNodeId{static_cast<uint32_t>(selectedId)}, product);
+    emit setParameterRequested(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}, product);
 }
 
-void NodeGraphUiModel::selectExportProduct(int rowIndex) {
-    if (rowIndex < 0 || rowIndex >= exportProductItems.size()) return;
-    const QVariantMap row = exportProductItems[rowIndex].toMap();
-    WriteProductSelection selection = currentWriteSelection();
+void NodeGraphUiModel::selectExportProduct(int nodeId, const QVariantMap& row) {
+    if (nodeId <= 0 || row.isEmpty()) return;
+    WriteProductSelection selection = currentWriteSelection(nodeId);
     const bool alreadySelected = !selection.empty() &&
-        selection.producerNodeId == static_cast<uint32_t>(row.value("producerNodeId").toInt()) &&
-        selection.outputSocketId == static_cast<uint32_t>(row.value("outputSocketId").toInt()) &&
-        selection.productId == row.value("productId").toString().toStdString();
+        selection.producerNodeId == static_cast<uint32_t>(row.value(QStringLiteral("producerNodeId")).toInt()) &&
+        selection.outputSocketId == static_cast<uint32_t>(row.value(QStringLiteral("outputSocketId")).toInt()) &&
+        selection.productId == row.value(QStringLiteral("productId")).toString().toStdString();
     if (!alreadySelected) {
-        selection.producerNodeId = static_cast<uint32_t>(row.value("producerNodeId").toInt());
-        selection.outputSocketId = static_cast<uint32_t>(row.value("outputSocketId").toInt());
-        selection.productId = row.value("productId").toString().toStdString();
-        selection.format = row.value("defaultFormat").toString().toStdString();
-        setWriteSelection(selection);
+        selection.producerNodeId = static_cast<uint32_t>(row.value(QStringLiteral("producerNodeId")).toInt());
+        selection.outputSocketId = static_cast<uint32_t>(row.value(QStringLiteral("outputSocketId")).toInt());
+        selection.productId = row.value(QStringLiteral("productId")).toString().toStdString();
+        selection.format = row.value(QStringLiteral("defaultFormat")).toString().toStdString();
+        setWriteSelection(nodeId, selection);
     }
 }
 
-void NodeGraphUiModel::setExportProductFormat(const QString& format) {
-    WriteProductSelection selection = currentWriteSelection();
-    if (selection.empty() || !exportProductFormats().contains(format)) return;
+void NodeGraphUiModel::setExportProductFormat(int nodeId, const QString& format) {
+    WriteProductSelection selection = currentWriteSelection(nodeId);
+    if (selection.empty() || format.isEmpty()) return;
     selection.format = format.toStdString();
-    setWriteSelection(selection);
+    setWriteSelection(nodeId, selection);
 }
 
-void NodeGraphUiModel::requestCurrentExportProducts() {
-    if (selectedId <= 0 || selectedType != QStringLiteral("write")) {
-        const bool changed = !exportProductItems.empty() || !exportProductsErrorText.isEmpty();
-        exportProductItems.clear();
-        exportProductsErrorText.clear();
-        if (changed) emit exportProductsChanged();
-        return;
-    }
-    exportProductsErrorText.clear();
+void NodeGraphUiModel::requestExportProducts(int nodeId) {
+    const NodeGraphNode* node = nodeId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(nodeId)}) : nullptr;
+    if (!node || node->typeId != nodegraphtypes::Write) return;
     const uint64_t requestId = nextExportProductsRequestId++;
-    expectedExportProductsRequestId = requestId;
-    expectedExportProductsRevision = graphState.revision;
-    expectedExportProductsNodeId = selectedId;
-    emit exportProductsRequested(selectedId, requestId, graphState.revision);
-}
-
-void NodeGraphUiModel::applyExportProducts(int nodeId, qulonglong requestId, qulonglong graphRevision,
-                                           const QVariantList& products, const QString& error) {
-    if (nodeId != expectedExportProductsNodeId || requestId != expectedExportProductsRequestId ||
-        graphRevision != expectedExportProductsRevision || nodeId != selectedId) return;
-    exportProductsErrorText = error;
-    if (!error.isEmpty()) { emit exportProductsChanged(); return; }
-    exportProductItems = products;
-    assignExportProductLabels();
-
-    WriteProductSelection selection = currentWriteSelection();
-    if (!selection.empty()) {
-        const QVariantMap row = selectedExportRow();
-        if (row.isEmpty()) {
-            setWriteSelection(WriteProductSelection{});
-        } else if (!exportProductFormats().contains(exportProductFormat())) {
-            selection.format = row.value("defaultFormat").toString().toStdString();
-            setWriteSelection(selection);
-        }
-    }
-    emit exportProductsChanged();
-}
-
-bool NodeGraphUiModel::assignExportProductLabels() {
-    QStringList used;
-    bool changed = false;
-    for (QVariant& value : exportProductItems) {
-        QVariantMap row = value.toMap();
-        const QString title = nodeTitle(row.value("labelNodeId").toInt());
-        const QString typeName = row.value("typeName").toString();
-        QString display = title.isEmpty() ? typeName
-            : typeName.isEmpty() ? title : title + QStringLiteral(".") + typeName;
-        if (used.contains(display))
-            display += QStringLiteral(" (#%1)").arg(row.value("labelNodeId").toInt());
-        if (used.contains(display))
-            display = QStringLiteral("%1 (#%2:%3)").arg(title.isEmpty() ? typeName : title)
-                .arg(row.value("producerNodeId").toInt()).arg(row.value("outputSocketId").toInt());
-        used.push_back(display);
-        if (row.value("displayLabel").toString() != display) {
-            row.insert("displayLabel", display);
-            value = row;
-            changed = true;
-        }
-    }
-    return changed;
-}
-
-void NodeGraphUiModel::relabelExportProducts() {
-    if (assignExportProductLabels()) emit exportProductsChanged();
+    emit exportProductsRequested(nodeId, requestId, graphState.revision);
 }
 
 void NodeGraphUiModel::exportNode(int nodeId) {
@@ -857,94 +783,20 @@ void NodeGraphUiModel::notifySelectionChanged(bool requestRuntimeSelection) {
     if (m_probePickingActive && selectedId <= 0) {
         cancelProbePicking();
     }
-    if (selectedId != nodeInspectionNodeId) {
-        clearInspection();
-    }
-    rebuildSelectedNode();
+    syncBoundaryFaceEditing(false);
     if (!nodes.empty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(nodes.size()) - 1, 0), {SelectedRole});
     }
     if (requestRuntimeSelection) {
         emit selectionRequested(runtimeSelectionIds(), selectedId);
     }
-    requestCurrentExportProducts();
-}
-
-void NodeGraphUiModel::rebuildSelectedNode() {
-    selectedTitle.clear();
-    selectedType.clear();
-    selectedParameters.clear();
-    nodeActionItems.clear();
-
-    if (selectedId > 0) {
-        const NodeGraphNode* selectedNode = graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)});
-        if (selectedNode) {
-            const NodeGraphNode& node = *selectedNode;
-            selectedTitle = QString::fromStdString(node.title);
-            selectedType = QString::fromStdString(node.typeId);
-            const NodeTypeDefinition* definition = nullptr;
-            for (const NodeTypeDefinition& candidate : typeDefinitions) {
-                if (candidate.id == node.typeId) { definition = &candidate; break; }
-            }
-            if (definition) {
-                for (const NodeActionDefinition& action : definition->actions) {
-                    QVariantMap item;
-                    item.insert(QStringLiteral("id"), static_cast<int>(action.id));
-                    item.insert(QStringLiteral("label"), QString::fromStdString(action.label));
-                    item.insert(QStringLiteral("type"), static_cast<int>(action.type));
-                    nodeActionItems.push_back(item);
-                }
-            }
-            for (const NodeGraphParamValue& parameter : node.parameters) {
-                QVariantMap item;
-                item.insert(QStringLiteral("id"), static_cast<int>(parameter.id));
-                item.insert(QStringLiteral("type"), static_cast<int>(parameter.type));
-                QString name = QStringLiteral("Parameter %1").arg(parameter.id);
-                QVariant value;
-                QStringList options;
-                bool visible = true;
-                bool dynamicChoices = false;
-                if (definition) {
-                    for (const NodeGraphParamDefinition& parameterDefinition : definition->parameters) {
-                        if (parameterDefinition.id == parameter.id) {
-                            name = QString::fromStdString(parameterDefinition.name);
-                            visible = parameterDefinition.visible;
-                            dynamicChoices = parameterDefinition.dynamicChoices;
-                            for (const std::string& option : parameterDefinition.enumOptions) {
-                                options.push_back(QString::fromStdString(option));
-                            }
-                            break;
-                        }
-                    }
-                }
-                if (!visible) {
-                    continue;
-                }
-                switch (parameter.type) {
-                case NodeGraphParamType::Float: value = parameter.floatValue; break;
-                case NodeGraphParamType::Int: value = static_cast<qlonglong>(parameter.intValue); break;
-                case NodeGraphParamType::Bool: value = parameter.boolValue; break;
-                case NodeGraphParamType::String: value = QString::fromStdString(parameter.stringValue); break;
-                case NodeGraphParamType::Enum: value = QString::fromStdString(parameter.enumValue); break;
-                default: continue;
-                }
-                item.insert(QStringLiteral("name"), name);
-                item.insert(QStringLiteral("value"), value);
-                item.insert(QStringLiteral("options"), options);
-                item.insert(QStringLiteral("dynamicChoices"), dynamicChoices);
-                selectedParameters.push_back(item);
-            }
-        }
-    }
-
-    emit selectedNodeChanged();
-    emit inspectionChanged();
-    syncBoundaryFaceEditing(false);
 }
 
 void NodeGraphUiModel::syncBoundaryFaceEditing(bool force) {
+    const NodeGraphNode* selected = selectedId > 0
+        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)}) : nullptr;
     const int targetNode =
-        (selectedId > 0 && selectedType == QString::fromLatin1(nodegraphtypes::BoundaryConditions)) ? selectedId : 0;
+        (selected && selected->typeId == nodegraphtypes::BoundaryConditions) ? selectedId : 0;
 
     if (!force && targetNode == boundaryEditingNode) {
         return;
@@ -958,5 +810,3 @@ void NodeGraphUiModel::syncBoundaryFaceEditing(bool force) {
     }
     emit boundaryFaceEditingRequested(targetNode, active);
 }
-
-

@@ -5,11 +5,53 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 
-Item {
+Column {
     id: root
     required property QtObject theme
     required property QtObject graphModel
+    required property QtObject inspectorModel
     required property QtObject runtimeNotifier
+    property int nodeId: 0
+    property int dataRevision: 0
+    readonly property bool panelActive: root.nodeId > 0 &&
+        root.inspectorModel.activeNodeId === root.nodeId
+    readonly property var nodeParameters: {
+        root.dataRevision
+        if (root.nodeId <= 0) return []
+        return root.graphModel.nodeParameters(root.nodeId)
+    }
+    readonly property var nodeActions: {
+        root.dataRevision
+        if (root.nodeId <= 0) return []
+        return root.graphModel.nodeActions(root.nodeId)
+    }
+    readonly property string nodeTypeId: {
+        root.dataRevision
+        return root.nodeId > 0 ? root.graphModel.nodeType(root.nodeId) : ""
+    }
+    readonly property string nodeDescriptionText: {
+        root.dataRevision
+        return root.nodeId > 0 ? root.graphModel.nodeDescription(root.nodeId) : ""
+    }
+    readonly property var nodeInspection: root.panelActive
+        ? root.inspectorModel.activeInspection : []
+    readonly property var nodeParameterChoices: root.panelActive
+        ? root.inspectorModel.activeParameterChoices : ({})
+    readonly property var exportLabels: root.panelActive
+        ? root.inspectorModel.activeExportProductLabels : []
+    readonly property int exportIndex: root.panelActive
+        ? root.inspectorModel.activeExportProductIndex : -1
+    readonly property var exportFormats: root.panelActive
+        ? root.inspectorModel.activeExportProductFormats : []
+    readonly property string exportFormat: root.panelActive
+        ? root.inspectorModel.activeExportProductFormat : ""
+    readonly property bool exportAvailable: root.panelActive &&
+        root.inspectorModel.activeExportProductAvailable
+    readonly property string exportStatus: root.panelActive
+        ? root.inspectorModel.activeExportProductStatus : ""
+    readonly property string exportError: root.panelActive
+        ? root.inspectorModel.activeExportProductsError : ""
+
     property bool heatSolveActive: false
     property bool heatSolvePaused: false
     property string heatSolveErrorText: ""
@@ -19,6 +61,29 @@ Item {
     property var probeTemperatures: []
     property string exportStatusText: ""
     property bool exportStatusSuccess: true
+    property int probePickingOwnerNodeId: 0
+
+    width: parent ? parent.width : implicitWidth
+    height: implicitHeight
+
+    function refreshNodeStatus() {
+        const nodeId = root.nodeId
+        if (nodeId > 0) {
+            root.probeTemperatures = root.runtimeNotifier.heatProbeTemperatures(nodeId)
+            root.serialConnectionText = root.runtimeNotifier.serialConnectionText(nodeId)
+            root.serialTemperatureText = root.runtimeNotifier.serialTemperatureText(nodeId)
+            root.serialPollingRateText = root.runtimeNotifier.serialPollingRateText(nodeId)
+            root.exportStatusText = root.runtimeNotifier.exportStatusMessage(nodeId)
+            root.exportStatusSuccess = root.runtimeNotifier.exportStatusSuccess(nodeId)
+        } else {
+            root.probeTemperatures = []
+            root.serialConnectionText = "Not used by an active Heat Solve"
+            root.serialTemperatureText = "--"
+            root.serialPollingRateText = "--"
+            root.exportStatusText = ""
+            root.exportStatusSuccess = true
+        }
+    }
 
     Connections {
         target: root.runtimeNotifier
@@ -30,19 +95,19 @@ Item {
             root.heatSolveErrorText = error
         }
         function onSerialStatusChanged(nodeId, connection, temperature, pollingRate) {
-            if (graphModel.selectedNodeId === nodeId) {
+            if (root.nodeId === nodeId) {
                 root.serialConnectionText = connection
                 root.serialTemperatureText = temperature
                 root.serialPollingRateText = pollingRate
             }
         }
         function onHeatProbeTemperaturesChanged(nodeId, temperatures) {
-            if (graphModel.selectedNodeId === nodeId) {
+            if (root.nodeId === nodeId) {
                 root.probeTemperatures = temperatures
             }
         }
         function onExportStatusChanged(nodeId, success, message) {
-            if (graphModel.selectedNodeId === nodeId) {
+            if (root.nodeId === nodeId) {
                 root.exportStatusText = message
                 root.exportStatusSuccess = success
             }
@@ -50,22 +115,22 @@ Item {
     }
 
     Connections {
+        target: root.inspectorModel
+        function onActiveNodeChanged() {
+            if (root.panelActive) root.refreshNodeStatus()
+        }
+    }
+
+    Connections {
         target: root.graphModel
-        function onSelectedNodeChanged() {
-            if (graphModel.selectedNodeId > 0) {
-                root.probeTemperatures = root.runtimeNotifier.heatProbeTemperatures(graphModel.selectedNodeId)
-                root.serialConnectionText = root.runtimeNotifier.serialConnectionText(graphModel.selectedNodeId)
-                root.serialTemperatureText = root.runtimeNotifier.serialTemperatureText(graphModel.selectedNodeId)
-                root.serialPollingRateText = root.runtimeNotifier.serialPollingRateText(graphModel.selectedNodeId)
-                root.exportStatusText = root.runtimeNotifier.exportStatusMessage(graphModel.selectedNodeId)
-                root.exportStatusSuccess = root.runtimeNotifier.exportStatusSuccess(graphModel.selectedNodeId)
-            } else {
-                root.probeTemperatures = []
-                root.serialConnectionText = "Not used by an active Heat Solve"
-                root.serialTemperatureText = "--"
-                root.serialPollingRateText = "--"
-                root.exportStatusText = ""
-                root.exportStatusSuccess = true
+        function onNodeDataChanged(nodeId) {
+            if (root.nodeId > 0 && (nodeId === root.nodeId || nodeId <= 0)) {
+                root.dataRevision++
+            }
+        }
+        function onProbePickingActiveChanged() {
+            if (!root.graphModel.probePickingActive) {
+                root.probePickingOwnerNodeId = 0
             }
         }
     }
@@ -74,18 +139,11 @@ Item {
         root.heatSolveActive = root.runtimeNotifier.heatSolveActive()
         root.heatSolvePaused = root.runtimeNotifier.heatSolvePaused()
         root.heatSolveErrorText = root.runtimeNotifier.heatSolveError()
-        if (graphModel.selectedNodeId > 0) {
-            root.probeTemperatures = root.runtimeNotifier.heatProbeTemperatures(graphModel.selectedNodeId)
-            root.serialConnectionText = root.runtimeNotifier.serialConnectionText(graphModel.selectedNodeId)
-            root.serialTemperatureText = root.runtimeNotifier.serialTemperatureText(graphModel.selectedNodeId)
-            root.serialPollingRateText = root.runtimeNotifier.serialPollingRateText(graphModel.selectedNodeId)
-            root.exportStatusText = root.runtimeNotifier.exportStatusMessage(graphModel.selectedNodeId)
-            root.exportStatusSuccess = root.runtimeNotifier.exportStatusSuccess(graphModel.selectedNodeId)
-        }
+        root.refreshNodeStatus()
     }
 
     function parameter(parameterId) {
-        const parameters = graphModel.selectedNodeParameters
+        const parameters = root.nodeParameters
         for (let index = 0; index < parameters.length; ++index) {
             if (parameters[index].id === parameterId) return parameters[index]
         }
@@ -93,7 +151,7 @@ Item {
     }
 
     function groupSelectionActionId() {
-        const actions = graphModel.selectedNodeActions
+        const actions = root.nodeActions
         for (let index = 0; index < actions.length; ++index) {
             if (actions[index].type === 0)
                 return actions[index].id
@@ -102,8 +160,10 @@ Item {
     }
 
     function setValue(parameterId, value) {
+        if (root.nodeId <= 0) return
+        if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
         root.exportStatusText = ""
-        graphModel.setParameterValue(parameterId, value)
+        root.graphModel.setNodeParameterValue(root.nodeId, parameterId, value)
     }
     function panelForType(typeId) {
         switch (String(typeId)) {
@@ -125,56 +185,32 @@ Item {
         }
     }
 
-    Flickable {
-        id: inspectorScroll
-        anchors.fill: parent
-        clip: true
-        contentWidth: width
-        contentHeight: Math.max(height,
-                                panelLoader.item ? panelLoader.item.implicitHeight + 40 : height)
-        boundsBehavior: Flickable.StopAtBounds
-        flickDeceleration: 4000
-        maximumFlickVelocity: 900
-        ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-        }
-        ScrollBar.horizontal: ScrollBar {
-            policy: ScrollBar.AlwaysOff
-        }
+    Text {
+        visible: root.nodeId > 0 && root.nodeDescriptionText.length > 0
+        width: root.width
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 8
+        bottomPadding: 4
+        text: root.nodeDescriptionText
+        color: root.theme.secondaryText
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.descriptionFontSize
+        font.weight: Font.Light
+        wrapMode: Text.Wrap
+    }
 
-        Rectangle {
-            id: inspectorCard
+    Item {
+        width: root.width
+        height: panelLoader.item ? panelLoader.item.implicitHeight + 16 : 0
+
+        Loader {
+            id: panelLoader
             x: 12
+            y: 8
             width: Math.max(1, root.width - 24)
-            height: inspectorScroll.contentHeight
-            color: graphModel.selectedNodeId > 0 ? root.theme.cardBackground : root.theme.panelBackground
-            border.width: graphModel.selectedNodeId > 0 ? 1 : 0
-            border.color: root.theme.border
-            radius: graphModel.selectedNodeId > 0 ? 10 : 0
-
-            MouseArea {
-                anchors.fill: parent
-                z: -1
-                onClicked: inspectorCard.forceActiveFocus()
-            }
-
-            Text {
-                visible: graphModel.selectedNodeId === 0
-                x: 10; y: 2
-                text: qsTr("This node has no editable actions yet")
-                color: root.theme.text
-                font: root.theme.regularFont
-            }
-
-            Loader {
-                id: panelLoader
-                visible: graphModel.selectedNodeId > 0
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 20
-                sourceComponent: root.panelForType(graphModel.selectedNodeType)
-            }
+            visible: root.nodeId > 0
+            sourceComponent: root.panelForType(root.nodeTypeId)
         }
     }
 
@@ -214,17 +250,25 @@ Item {
                         border.width: 1
                         border.color: root.theme.sourceButtonBorder
                     }
-                    onClicked: modelDialog.open()
+                    onClicked: {
+                        modelDialog.targetNodeId = root.nodeId
+                        modelDialog.open()
+                    }
                 }
             }
             FileDialog {
                 id: modelDialog
+                property int targetNodeId: 0
                 title: qsTr("Select Model File")
                 nameFilters: [qsTr("3D Models (*.obj *.stl)"), qsTr("OBJ files (*.obj)"), qsTr("STL files (*.stl)"), qsTr("All files (*)")]
                 onAccepted: {
                     let path = selectedFile.toString()
                     if (path.indexOf("file:///") === 0) path = path.substring(8)
-                    root.setValue(1, decodeURIComponent(path))
+                    const decoded = decodeURIComponent(path)
+                    if (modelDialog.targetNodeId > 0 &&
+                        root.graphModel.containsNode(modelDialog.targetNodeId)) {
+                        root.graphModel.setNodeParameterValue(modelDialog.targetNodeId, 1, decoded)
+                    }
                 }
             }
             InspectorField { width: parent.width; theme: root.theme; editor: "combo"; label: qsTr("Import Units"); parameter: root.parameter(2); onValueEdited: value => root.setValue(2, value) }
@@ -320,7 +364,7 @@ Item {
         id: heatModelPanel
         Column {
             width: panelLoader.width; spacing: root.theme.inspectorRowSpacing
-            InspectorField { width: parent.width; theme: root.theme; editor: "combo"; label: qsTr("Material Preset"); parameter: root.parameter(7); onValueEdited: value => graphModel.setHeatMaterialPreset(value) }
+            InspectorField { width: parent.width; theme: root.theme; editor: "combo"; label: qsTr("Material Preset"); parameter: root.parameter(7); onValueEdited: value => { if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId); graphModel.setHeatMaterialPreset(root.nodeId, value) } }
             Column {
                 width: parent.width; spacing: root.theme.inspectorBoxSpacing
                 InspectorField { width: parent.width; theme: root.theme; label: qsTr("Initial Temperature (C)"); parameter: root.parameter(4); decimals: 2; onValueEdited: value => root.setValue(4, value) }
@@ -426,12 +470,16 @@ Item {
                 MouseArea {
                     id: selectMouse
                     anchors.fill: parent
+                    enabled: root.nodeId > 0 &&
+                        root.graphModel.selectedNodeId === root.nodeId
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     ToolTip.visible: containsMouse
-                    ToolTip.text: graphModel.boundaryFaceSelectionActive
-                        ? qsTr("Disable boundary face selection")
-                        : qsTr("Enable boundary face selection")
+                    ToolTip.text: enabled
+                        ? (graphModel.boundaryFaceSelectionActive
+                            ? qsTr("Disable boundary face selection")
+                            : qsTr("Enable boundary face selection"))
+                        : qsTr("Select this node in the graph to edit boundary faces")
                     onClicked: graphModel.setBoundaryFaceSelectionActive(!graphModel.boundaryFaceSelectionActive)
                 }
             }
@@ -510,7 +558,7 @@ Item {
             id: writeCol
             width: panelLoader.width
             spacing: root.theme.inspectorRowSpacing
-            property string lastCommittedPath: graphModel.selectedWriteFile()
+            property string lastCommittedPath: ""
 
             function fileDialogUrl(path) {
                 const normalized = String(path).replace(/\\/g, "/")
@@ -519,23 +567,45 @@ Item {
                 return "file:///"
             }
 
-            function commitPath(path) {
-                if (graphModel.selectedNodeType !== "write") return;
-                if (path !== lastCommittedPath) {
-                    lastCommittedPath = path
-                    root.setValue(1, path)
-                    if (graphModel.selectedNodeId > 0) {
-                        root.runtimeNotifier.clearExportStatus(graphModel.selectedNodeId)
-                    }
+            function activePath() {
+                return root.nodeId > 0 ? root.graphModel.nodeWriteFile(root.nodeId) : ""
+            }
+
+            function refreshFromActive(forceField) {
+                const currentVal = activePath()
+                writeCol.lastCommittedPath = currentVal
+                if (forceField || !writePathField.activeFocus) {
+                    writePathField.text = currentVal
                 }
             }
 
+            function commitPath(nodeId, path) {
+                if (nodeId <= 0 || root.graphModel.nodeType(nodeId) !== "write") return
+                const previousPath = nodeId === root.nodeId
+                    ? writeCol.lastCommittedPath
+                    : root.graphModel.nodeWriteFile(nodeId)
+                if (path !== previousPath) {
+                    if (nodeId === root.nodeId) {
+                        writeCol.lastCommittedPath = path
+                        root.exportStatusText = ""
+                    }
+                    root.graphModel.setNodeParameterValue(nodeId, 1, path)
+                    root.runtimeNotifier.clearExportStatus(nodeId)
+                }
+            }
+
+            Component.onCompleted: refreshFromActive(true)
+
             Connections {
-                target: root.graphModel
-                function onSelectedNodeChanged() {
-                    const currentVal = graphModel.selectedWriteFile()
-                    writeCol.lastCommittedPath = currentVal
-                    if (!writePathField.activeFocus) writePathField.text = currentVal
+                target: root
+                function onDataRevisionChanged() {
+                    writeCol.refreshFromActive(false)
+                }
+            }
+            Connections {
+                target: root.inspectorModel
+                function onActiveNodeChanged() {
+                    writeCol.refreshFromActive(false)
                 }
             }
 
@@ -551,7 +621,9 @@ Item {
                     id: writePathField
                     Layout.fillWidth: true
                     Layout.preferredHeight: 22
-                    text: graphModel.selectedWriteFile()
+                    text: root.nodeId > 0
+                        ? root.graphModel.nodeWriteFile(root.nodeId)
+                        : ""
                     color: root.theme.text
                     font: root.theme.regularFont
                     background: Rectangle {
@@ -560,7 +632,10 @@ Item {
                         border.width: 1
                         border.color: root.theme.border
                     }
-                    onEditingFinished: commitPath(text)
+                    onEditingFinished: {
+                        if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                        writeCol.commitPath(root.nodeId, text)
+                    }
                 }
                 Button {
                     Layout.preferredWidth: 22
@@ -581,14 +656,18 @@ Item {
                         border.width: 1
                         border.color: root.theme.sourceButtonBorder
                     }
-                    onClicked: exportFileDialog.open()
+                    onClicked: {
+                        exportFileDialog.targetNodeId = root.nodeId
+                        exportFileDialog.open()
+                    }
                 }
             }
             FileDialog {
                 id: exportFileDialog
+                property int targetNodeId: 0
                 title: qsTr("Select Export File")
                 fileMode: FileDialog.SaveFile
-                defaultSuffix: graphModel.exportProductFormat.toLowerCase()
+                defaultSuffix: root.exportFormat.toLowerCase()
                 currentFile: writeCol.fileDialogUrl(writePathField.text)
                 onAccepted: {
                     let path = selectedFile.toString()
@@ -597,8 +676,10 @@ Item {
                         path = path.substring(drivePath ? 8 : 7)
                     }
                     const decoded = decodeURIComponent(path)
-                    writePathField.text = decoded
-                    commitPath(decoded)
+                    if (exportFileDialog.targetNodeId === root.nodeId) {
+                        writePathField.text = decoded
+                    }
+                    writeCol.commitPath(exportFileDialog.targetNodeId, decoded)
                 }
             }
 
@@ -614,17 +695,22 @@ Item {
                     id: exportProductCombo
                     theme: root.theme
                     Layout.fillWidth: true
-                    model: graphModel.exportProductLabels
-                    currentIndex: graphModel.selectedExportProductIndex
+                    model: root.exportLabels
+                    currentIndex: root.exportIndex
                     placeholderText: qsTr("None")
-                    onActivated: graphModel.selectExportProduct(currentIndex)
+                    onActivated: {
+                        if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                        root.graphModel.selectExportProduct(
+                            root.nodeId,
+                            root.inspectorModel.activeExportProductRow(currentIndex))
+                    }
                 }
             }
 
             Text {
                 width: parent.width
-                visible: graphModel.exportProductsError !== ""
-                text: graphModel.exportProductsError
+                visible: root.exportError !== ""
+                text: root.exportError
                 color: "#ff7a7a"
                 font: root.theme.regularFont
                 wrapMode: Text.Wrap
@@ -632,7 +718,8 @@ Item {
 
             Text {
                 width: parent.width
-                visible: graphModel.exportProductsError === "" && graphModel.exportProductLabels.length === 0
+                visible: root.exportError === ""
+                    && root.exportLabels.length === 0
                 text: qsTr("No exportable products found upstream")
                 color: root.theme.text
                 font: root.theme.regularFont
@@ -640,23 +727,26 @@ Item {
 
             Text {
                 width: parent.width
-                visible: graphModel.exportProductStatus !== ""
-                text: graphModel.exportProductStatus
+                visible: root.exportStatus !== ""
+                text: root.exportStatus
                 color: "#ff7a7a"
                 font: root.theme.regularFont
                 wrapMode: Text.Wrap
             }
 
             RowLayout {
-                visible: graphModel.selectedExportProductIndex >= 0
+                visible: root.exportIndex >= 0
                 width: parent.width
                 Text { text: qsTr("Format"); color: root.theme.text; font: root.theme.regularFont }
                 UiComboBox {
                     theme: root.theme
                     Layout.preferredWidth: 92
-                    model: graphModel.exportProductFormats
-                    currentIndex: Math.max(0, model.indexOf(graphModel.exportProductFormat))
-                    onActivated: graphModel.setExportProductFormat(currentText)
+                    model: root.exportFormats
+                    currentIndex: Math.max(0, model.indexOf(root.exportFormat))
+                    onActivated: {
+                        if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                        root.graphModel.setExportProductFormat(root.nodeId, currentText)
+                    }
                 }
                 Item { Layout.fillWidth: true }
             }
@@ -666,7 +756,8 @@ Item {
             Button {
                 width: 88
                 height: 28
-                enabled: graphModel.exportProductAvailable && writePathField.text.trim().length > 0
+                enabled: root.exportAvailable
+                    && writePathField.text.trim().length > 0
                 text: qsTr("Export")
                 font: root.theme.regularFont
                 background: Rectangle {
@@ -685,8 +776,9 @@ Item {
                 }
                 onClicked: {
                     writePathField.focus = false
-                    commitPath(writePathField.text)
-                    graphModel.exportNode(graphModel.selectedNodeId)
+                    if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                    writeCol.commitPath(root.nodeId, writePathField.text)
+                    root.graphModel.exportNode(root.nodeId)
                 }
             }
 
@@ -706,7 +798,8 @@ Item {
         Column {
             id: probeCol
             width: panelLoader.width; spacing: root.theme.inspectorRowSpacing
-            property bool isPicking: graphModel ? graphModel.probePickingActive : false
+            property bool isPicking: root.graphModel.probePickingActive
+                && root.probePickingOwnerNodeId === root.nodeId
             property int selectedProbeIndex: 0
             property string tempUnit: "C"
 
@@ -987,10 +1080,18 @@ Item {
                                 : qsTr("Pick surface coordinate on 3D model")
                             onClicked: {
                                 probeCol.forceActiveFocus()
-                                if (probeCol.isPicking) {
-                                    graphModel.cancelProbePicking()
-                                } else {
-                                    graphModel.startProbePicking(graphModel.selectedNodeId, probeCol.selectedProbeIndex)
+                                if (root.graphModel.probePickingActive) {
+                                    if (root.probePickingOwnerNodeId === root.nodeId) {
+                                        root.graphModel.cancelProbePicking()
+                                    }
+                                    return
+                                }
+                                if (root.nodeId > 0) {
+                                    if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                                    root.probePickingOwnerNodeId = root.nodeId
+                                    root.graphModel.startProbePicking(
+                                        root.nodeId,
+                                        probeCol.selectedProbeIndex)
                                 }
                             }
                         }
@@ -1067,21 +1168,24 @@ Item {
             Column {
                 width: parent.width
                 spacing: root.theme.inspectorRowSpacing
-                visible: graphModel.selectedNodeActions.length > 0
+                visible: root.nodeActions.length > 0
                 Repeater {
-                    model: graphModel.selectedNodeActions
+                    model: root.nodeActions
                     Button {
                         required property var modelData
                         width: parent.width
                         visible: modelData.type !== 0
                         text: modelData.label
                         enabled: !ui.viewport.meshSelectionActive
-                        onClicked: graphModel.triggerNodeAction(modelData.id)
+                        onClicked: {
+                            if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                            root.graphModel.triggerNodeAction(root.nodeId, modelData.id)
+                        }
                     }
                 }
                 RowLayout {
                     width: parent.width
-                    visible: graphModel.selectedNodeType === "group" &&
+                    visible: root.nodeTypeId === "group" &&
                         root.groupSelectionActionId() >= 0
 
                     Text {
@@ -1094,7 +1198,9 @@ Item {
                     ToolIconButton {
                         iconSize: 16
                         baseColor: root.theme.panelBackground
-                        checked: ui.viewport.meshSelectionActive
+                        checked: ui.viewport.meshSelectionActive &&
+                            ui.viewport.meshSelectionNodeId === root.nodeId
+                        enabled: !ui.viewport.meshSelectionActive || checked
                         imageSource: "../textures/icons/Select/select_arrow/64w/Artboard 1.png"
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Select in Viewport")
@@ -1102,7 +1208,10 @@ Item {
                             if (ui.viewport.meshSelectionActive) {
                                 graphModel.completeNodeAction()
                             } else {
-                                graphModel.triggerNodeAction(root.groupSelectionActionId())
+                                if (!root.panelActive) root.inspectorModel.activateNode(root.nodeId)
+                                graphModel.triggerNodeAction(
+                                    root.nodeId,
+                                    root.groupSelectionActionId())
                             }
                         }
                     }
@@ -1111,7 +1220,7 @@ Item {
                 RowLayout {
                     width: parent.width
                     visible: ui.viewport.meshSelectionActive &&
-                        graphModel.selectedNodeType !== "group"
+                        root.nodeTypeId !== "group"
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("Selection (%1)").arg(ui.viewport.meshSelectionCount)
@@ -1134,14 +1243,14 @@ Item {
             }
 
             Column {
-                visible: graphModel.selectedNodeParameters.length > 0
+                visible: root.nodeParameters.length > 0
                 width: parent.width
                 spacing: root.theme.inspectorBoxSpacing
                 Repeater {
-                    model: graphModel.selectedNodeParameters
+                    model: root.nodeParameters
                     InspectorField {
                         required property var modelData
-                        readonly property var dynamicChoices: graphModel.selectedParameterChoices[String(modelData.id)] || []
+                        readonly property var dynamicChoices: root.nodeParameterChoices[String(modelData.id)] || []
                         width: parent.width
                         theme: root.theme
                         parameter: modelData
@@ -1157,9 +1266,9 @@ Item {
             Column {
                 width: parent.width
                 spacing: root.theme.inspectorRowSpacing
-                visible: graphModel.selectedNodeInspection.length > 0
+                visible: root.nodeInspection.length > 0
                 Repeater {
-                    model: graphModel.selectedNodeInspection
+                    model: root.nodeInspection
                     RowLayout {
                         required property var modelData
                         width: parent.width
@@ -1181,8 +1290,8 @@ Item {
 
             Text {
                 width: parent.width
-                visible: graphModel.selectedNodeParameters.length === 0 &&
-                    graphModel.selectedNodeActions.length === 0
+                visible: root.nodeParameters.length === 0 &&
+                    root.nodeActions.length === 0
                 text: qsTr("This node has no editable actions yet")
                 color: root.theme.text
                 font: root.theme.regularFont

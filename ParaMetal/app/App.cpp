@@ -113,6 +113,11 @@ int App::initializePresentation() {
 
     ViewportItem* viewport = window.rootObject()->findChild<ViewportItem*>(QStringLiteral("viewportItem"));
     if (!viewport) return 4;
+    NodeGraphCanvasItem* canvas = window.rootObject()->findChild<NodeGraphCanvasItem*>(QStringLiteral("nodeGraphCanvas"));
+    if (!canvas) return 5;
+
+    QObject::connect(canvas, &NodeGraphCanvasItem::nodeClickedByUser,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::recordUserSelection);
 
     viewport->bindRuntime(runtimeSystems, runtimeNotifier);
     // Presentation telemetry: the composition root wires the window's swap
@@ -169,6 +174,10 @@ void App::connectUi(ViewportItem& viewport, GraphHost& graphHost) {
                      &viewport, &ViewportItem::requestTimelineStep);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::selectionRequested,
                      &viewport, &ViewportItem::requestSelection);
+    QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::viewportSelectionRecorded,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::recordUserSelection);
+    QObject::connect(uiModel.nodeInspector(), &NodeGraphInspectorModel::inspectionTargetRequested,
+                     &viewport, &ViewportItem::requestInspectionTarget);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::probePickingRequested,
                      &viewport, &ViewportItem::requestProbePicking);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::boundaryFaceEditingRequested,
@@ -208,6 +217,8 @@ void App::connectUi(ViewportItem& viewport, GraphHost& graphHost) {
                      &graphHost, &GraphHost::removeNode, Qt::QueuedConnection);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::moveNodeRequested,
                      &graphHost, &GraphHost::moveNode, Qt::QueuedConnection);
+    QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::setNodeTitleRequested,
+                     &graphHost, &GraphHost::setNodeTitle, Qt::QueuedConnection);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::toggleNodeDisplayRequested,
                      &graphHost, &GraphHost::toggleNodeDisplay, Qt::QueuedConnection);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::toggleNodeFrozenRequested,
@@ -249,8 +260,12 @@ void App::connectRuntime(GraphHost& graphHost) {
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::timelineStateChanged,
                      uiModel.timeline(), &TimelineUiModel::applyState, Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::graphSelectionChanged,
-                     uiModel.nodeGraph(), [model = uiModel.nodeGraph()](NodeGraphNodeId id) {
-                         model->setRuntimeSelectedNodeId(static_cast<int>(id.value));
+                     uiModel.nodeGraph(),
+                     [model = uiModel.nodeGraph(),
+                      inspector = uiModel.nodeInspector()](NodeGraphNodeId id) {
+                         const int nodeId = static_cast<int>(id.value);
+                         model->setRuntimeSelectedNodeId(nodeId);
+                         if (nodeId > 0) inspector->recordUserSelection(nodeId);
                      }, Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::viewportSelectionRequested,
                      uiModel.nodeGraph(), &NodeGraphUiModel::applyViewportSelection,
@@ -266,16 +281,16 @@ void App::connectRuntime(GraphHost& graphHost) {
                      &runtimeNotifier, &RuntimeNotifier::publishRuntimeParametersResult,
                      Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::runtimeParametersApplied,
-                     uiModel.nodeGraph(), &NodeGraphUiModel::applyRuntimeParametersResult,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::applyRuntimeParametersResult,
                      Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::exportProductsReady,
-                     uiModel.nodeGraph(), &NodeGraphUiModel::applyExportProducts,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::applyExportProducts,
                      Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::nodeInspectionChanged,
-                     uiModel.nodeGraph(), &NodeGraphUiModel::applyNodeInspection,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::applyNodeInspection,
                      Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::nodeActionCompleted,
-                     uiModel.nodeGraph(), &NodeGraphUiModel::applyNodeActionCompleted,
+                     uiModel.nodeInspector(), &NodeGraphInspectorModel::applyNodeActionCompleted,
                      Qt::QueuedConnection);
     QObject::connect(&runtimeNotifier, &RuntimeNotifier::probePickingCompleted,
                      uiModel.nodeGraph(), &NodeGraphUiModel::cancelProbePicking,

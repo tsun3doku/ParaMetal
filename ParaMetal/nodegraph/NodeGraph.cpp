@@ -130,6 +130,24 @@ bool NodeGraph::moveNode(NodeGraphNodeId nodeId, float x, float y) {
     return true;
 }
 
+bool NodeGraph::setNodeTitle(NodeGraphNodeId nodeId, const std::string& title) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+
+    NodeGraphNode* node = findNodeUnlocked(nodeId);
+    if (!node || title.empty() || node->title == title) {
+        return false;
+    }
+
+    node->title = title;
+    bumpRevision();
+
+    NodeGraphChange change{NodeGraphChangeType::NodeUpsert};
+    change.reason = NodeGraphChangeReason::State;
+    change.node = *node;
+    pushChangesLocked({change});
+    return true;
+}
+
 bool NodeGraph::getNode(NodeGraphNodeId nodeId, NodeGraphNode& outNode) const {
     std::lock_guard<std::recursive_mutex> lock(mutex);
 

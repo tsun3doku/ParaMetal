@@ -40,6 +40,7 @@ public:
     void setDisplayedSourceModelIds(std::vector<uint32_t> modelIds);
     void setSelectedNodes(const std::vector<NodeGraphNodeId>& nodeIds, int primaryNodeId);
     int selectedNode() const { return primarySelectedNode; }
+    int interactionSessionNodeId() const;
     void reconcileSelection();
     void invalidateSelection();
     bool beginAction(NodeGraphNodeId nodeId, uint64_t nodeInstanceId, uint32_t actionId);

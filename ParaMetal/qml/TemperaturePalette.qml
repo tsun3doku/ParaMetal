@@ -15,6 +15,7 @@ FloatingPanel {
         if (heatPalette.paletteId === 0) return "../textures/palettes/inferno2.png"
         if (heatPalette.paletteId === 1) return "../textures/palettes/parula.png"
         if (heatPalette.paletteId === 2) return "../textures/palettes/viridis.png"
+        if (heatPalette.paletteId === 4) return "../textures/palettes/turbo.png"
         return "../textures/palettes/inferno.png"
     }
     function toDisplay(c) {
@@ -37,7 +38,8 @@ FloatingPanel {
                 { text: qsTr("Inferno 2"), value: 0 },
                 { text: qsTr("Parula"), value: 1 },
                 { text: qsTr("Viridis"), value: 2 },
-                { text: qsTr("Inferno"), value: 3 }
+                { text: qsTr("Inferno"), value: 3 },
+                { text: qsTr("Turbo"), value: 4 }
             ]
             textRole: "text"
             valueRole: "value"
@@ -66,7 +68,7 @@ FloatingPanel {
         Layout.fillWidth: true; Layout.fillHeight: true; spacing: 6
 
         Image {
-            Layout.preferredWidth: 48; Layout.fillHeight: true
+            Layout.preferredWidth: 24; Layout.fillHeight: true
             source: root.paletteSource(); fillMode: Image.Stretch; smooth: false
         }
 

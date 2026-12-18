@@ -82,14 +82,16 @@ void ViewportUiModel::applySubselectionState(
     bool active,
     int selectedCount,
     int elementType,
-    bool commitRequired) {
+    bool commitRequired,
+    int interactionNodeId) {
     const int clampedElementType = std::clamp(
         elementType,
         static_cast<int>(MeshElementType::Vertex),
         static_cast<int>(MeshElementType::Face));
 
     const bool selectionChanged =
-        selectionActive != active || selectionCount != selectedCount;
+        selectionActive != active || selectionCount != selectedCount ||
+        selectionNodeId != interactionNodeId;
     const bool elementTypeChanged =
         selectionElementType != clampedElementType;
     const bool commitRequiredChanged =
@@ -97,6 +99,7 @@ void ViewportUiModel::applySubselectionState(
 
     selectionActive = active;
     selectionCount = selectedCount;
+    selectionNodeId = interactionNodeId;
     selectionElementType = clampedElementType;
     this->commitRequired = commitRequired;
 

@@ -3,7 +3,8 @@
 UiModel::UiModel(QObject* parent)
     : QObject(parent),
       viewportModel(nullptr), heatPaletteModel(nullptr), velocityPaletteModel(nullptr),
-      timelineModel(nullptr), graphModel(nullptr), consoleModel(nullptr) {
+      timelineModel(nullptr), graphModel(nullptr), nodeInspectorModel(&graphModel),
+      consoleModel(nullptr) {
 }
 
 void UiModel::newProject() {

@@ -42,7 +42,7 @@ public:
 
     void initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight);
     void cleanup();
-    void setPalette(uint32_t updatedPalette) { palette = updatedPalette < 4 ? updatedPalette : 0u; }
+    void setPalette(uint32_t updatedPalette) { palette = updatedPalette < 5 ? updatedPalette : 0u; }
     void setRange(float minimum, float maximum) { minTemperature = minimum; maxTemperature = maximum; }
     void setIsocontourSpacing(float spacing) { isocontourSpacing = spacing; }
     uint32_t getPalette() const { return palette; }
@@ -95,6 +95,9 @@ private:
     VkImage parulaImage = VK_NULL_HANDLE;
     VkDeviceMemory parulaMemory = VK_NULL_HANDLE;
     VkImageView parulaView = VK_NULL_HANDLE;
+    VkImage turboImage = VK_NULL_HANDLE;
+    VkDeviceMemory turboMemory = VK_NULL_HANDLE;
+    VkImageView turboView = VK_NULL_HANDLE;
     VkSampler paletteSampler = VK_NULL_HANDLE;
     VkImage isocontourTextureImage = VK_NULL_HANDLE;
     VkDeviceMemory isocontourTextureMemory = VK_NULL_HANDLE;

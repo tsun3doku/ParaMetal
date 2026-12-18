@@ -562,7 +562,8 @@ public:
 
     BaseFaceTopology faceTopology;
     if (!stage([&] {
-          return buildBaseFaces(baseDomain, faceTopology, stream);
+          return buildCellPlaneOffsets(baseDomain, stream) &&
+              buildBaseFaces(baseDomain, faceTopology, stream);
         })) {
       return false;
     }

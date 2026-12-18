@@ -103,4 +103,8 @@ bool buildBaseCells(
     BaseCellDomain &baseDomain,
     cudaStream_t stream);
 
+bool buildCellPlaneOffsets(
+    BaseCellDomain &baseDomain,
+    cudaStream_t stream);
+
 } // namespace voronoi

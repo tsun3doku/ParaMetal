@@ -15,6 +15,7 @@ layout(set = 0, binding = 2) uniform sampler2D infernoLut;
 layout(set = 0, binding = 3) uniform sampler2D viridisLut;
 layout(set = 0, binding = 4) uniform sampler2D inferno2Lut;
 layout(set = 0, binding = 5) uniform sampler2D parulaLut;
+layout(set = 0, binding = 6) uniform sampler2D turboLut;
 
 layout(push_constant) uniform PushConstants {
     mat4 worldToDomain;
@@ -67,6 +68,9 @@ vec3 scalarColor(float scalar) {
     }
     if (push.palette == 2u) {
         return samplePaletteLut(viridisLut, paletteCoordinate);
+    }
+    if (push.palette == 4u) {
+        return samplePaletteLut(turboLut, paletteCoordinate);
     }
     return samplePaletteLut(infernoLut, paletteCoordinate);
 }

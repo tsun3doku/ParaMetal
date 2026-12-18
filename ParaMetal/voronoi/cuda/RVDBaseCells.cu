@@ -175,8 +175,11 @@ __device__ void processBaseCell(
   }
 
   const double4 rawMoment = integrateCell(cell, seedCanonical);
-  if (!isfinite(rawMoment.w) || rawMoment.w <= 0.0) {
-    output.statuses[cellId] = RVDStatus::NonFiniteGeometry;
+
+  if (cell.status != RVDStatus::Success ||
+      !isfinite(rawMoment.w) ||
+      !(rawMoment.w > 0.0)) {
+    failWith(RVDStatus::NonFiniteGeometry);
     return;
   }
 
@@ -472,6 +475,8 @@ bool reportBaseFailures(const std::vector<RVDStatus> &statuses) {
   return success;
 }
 
+} // namespace
+
 bool buildCellPlaneOffsets(BaseCellDomain &baseDomain, cudaStream_t stream) {
   cudaUtils::CudaBuffer<uint32_t> cellPlaneCounts;
   if (!cellPlaneCounts.allocate(size_t(baseDomain.count) + 1) || !baseDomain.devCellPlaneOffsets.allocate(size_t(baseDomain.count) + 1)) {
@@ -499,8 +504,6 @@ bool buildCellPlaneOffsets(BaseCellDomain &baseDomain, cudaStream_t stream) {
       stream,
       "read total base cell planes");
 }
-
-} // namespace
 
 bool prepareBaseDomain(const RVDInput &input, BaseCellDomain &baseDomain) {
   if (!input.seedSpatialIndex || input.seedSpatialIndex->seedCount() == 0 ||
@@ -536,7 +539,11 @@ bool prepareBaseDomain(const RVDInput &input, BaseCellDomain &baseDomain) {
   return true;
 }
 
-bool buildBaseCells(const RVDInput &input, const RVDConfig &config, BaseCellDomain &baseDomain, cudaStream_t stream) {
+bool buildBaseCells(
+    const RVDInput &input,
+    const RVDConfig &config,
+    BaseCellDomain &baseDomain,
+    cudaStream_t stream) {
   cudaUtils::CudaBuffer<RVDStatus> deviceStatuses;
   cudaUtils::CudaBuffer<double4> deviceMoments;
   if (!deviceMoments.allocate(baseDomain.count) ||
@@ -572,8 +579,6 @@ bool buildBaseCells(const RVDInput &input, const RVDConfig &config, BaseCellDoma
       return false;
     }
   }
-
-  if (!buildCellPlaneOffsets(baseDomain, stream)) return false;
 
   baseDomain.devBaseMoments = std::move(deviceMoments);
   return true;

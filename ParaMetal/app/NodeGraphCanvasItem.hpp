@@ -33,6 +33,7 @@ signals:
     void modelChanged();
     void createMenuRequested(qreal graphX, qreal graphY);
     void nodeMenuRequested(int nodeId);
+    void nodeClickedByUser(int nodeId);
 
 protected:
     void paint(QPainter* painter) override;

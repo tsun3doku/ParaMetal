@@ -420,11 +420,20 @@ void RuntimeController::setSelectedNodes(
     }
 }
 
-void RuntimeController::invalidateSelection() {
-    lastInspectedNodeId = 0;
+void RuntimeController::resetInspectionCache() {
     lastInspectionGraphRevision = UINT64_MAX;
     lastInspectionEvaluationRevision = UINT64_MAX;
     lastInspectionModelRevision = UINT64_MAX;
+}
+
+void RuntimeController::setInspectionTarget(int nodeId) {
+    inspectorTargetNodeId = nodeId;
+    resetInspectionCache();
+}
+
+void RuntimeController::invalidateSelection() {
+    inspectorTargetNodeId = 0;
+    resetInspectionCache();
     if (viewportEdits) {
         viewportEdits->invalidateSelection();
     }
@@ -450,6 +459,10 @@ bool RuntimeController::beginViewportSelection() {
 
 bool RuntimeController::selectionCommitRequired() const {
     return viewportEdits && viewportEdits->selectionCommitRequired();
+}
+
+int RuntimeController::interactionSessionNodeId() const {
+    return viewportEdits ? viewportEdits->interactionSessionNodeId() : 0;
 }
 
 void RuntimeController::completeNodeAction() {
@@ -518,32 +531,30 @@ void RuntimeController::collectRuntimeEvents() {
         return;
     }
 
-    const int selectedNodeId = viewportEdits->selectedNode();
+    const int inspectedNodeId = inspectorTargetNodeId;
     const uint64_t graphRevision = graphController->graphState().revision;
     const uint64_t evaluationRevision = graphController->evaluationRevision();
     const uint64_t modelRevision = graphController->runtimeModelRevision();
-    if (selectedNodeId == lastInspectedNodeId &&
-        graphRevision == lastInspectionGraphRevision &&
+    if (graphRevision == lastInspectionGraphRevision &&
         evaluationRevision == lastInspectionEvaluationRevision &&
         modelRevision == lastInspectionModelRevision) {
         return;
     }
 
-    lastInspectedNodeId = selectedNodeId;
     lastInspectionGraphRevision = graphRevision;
     lastInspectionEvaluationRevision = evaluationRevision;
     lastInspectionModelRevision = modelRevision;
-    if (selectedNodeId <= 0) {
+    if (inspectedNodeId <= 0) {
         return;
     }
 
     NodeInspection inspection;
     if (graphController->inspect(
-            NodeGraphNodeId{static_cast<uint32_t>(selectedNodeId)},
+            NodeGraphNodeId{static_cast<uint32_t>(inspectedNodeId)},
             inspection)) {
         pendingRuntimeEvents.push_back(NodeInspectionChanged{
             graphController->graphState().instanceId,
-            NodeGraphNodeId{static_cast<uint32_t>(selectedNodeId)},
+            NodeGraphNodeId{static_cast<uint32_t>(inspectedNodeId)},
             std::move(inspection),
         });
     }

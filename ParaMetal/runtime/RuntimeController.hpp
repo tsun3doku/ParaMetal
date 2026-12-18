@@ -47,6 +47,7 @@ public:
     void setSelectedNodes(
         const std::vector<NodeGraphNodeId>& nodeIds,
         int primaryNodeId);
+    void setInspectionTarget(int nodeId);
     void invalidateSelection();
     void reconcileSelection();
     bool beginNodeAction(
@@ -55,6 +56,7 @@ public:
         uint32_t actionId);
     bool beginViewportSelection();
     bool selectionCommitRequired() const;
+    int interactionSessionNodeId() const;
     void completeNodeAction();
     void cancelNodeAction();
     void clearNodeActionSelection();
@@ -87,7 +89,8 @@ private:
     RawMouseInput* rawMouseInput = nullptr;
     bool rawDragActive = false;
     bool initialized = false;
-    int lastInspectedNodeId = 0;
+    void resetInspectionCache();
+    int inspectorTargetNodeId = 0;
     uint64_t lastInspectionGraphRevision = UINT64_MAX;
     uint64_t lastInspectionEvaluationRevision = UINT64_MAX;
     uint64_t lastInspectionModelRevision = UINT64_MAX;

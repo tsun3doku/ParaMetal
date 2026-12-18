@@ -17,6 +17,7 @@ enum class RVDStatus : uint32_t {
   InvalidIndex,
   NegativeVolume,
   SegmentOverflow,
+  ExcessVolume,
   Count
 };
 
@@ -32,6 +33,7 @@ inline const char *rvdStatusName(RVDStatus status) {
   case RVDStatus::InvalidIndex: return "InvalidIndex";
   case RVDStatus::NegativeVolume: return "NegativeVolume";
   case RVDStatus::SegmentOverflow: return "SegmentOverflow";
+  case RVDStatus::ExcessVolume: return "ExcessVolume";
   default: return "Unknown";
   }
 }

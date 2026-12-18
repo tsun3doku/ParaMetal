@@ -4,7 +4,7 @@
 #include <cmath>
 
 void HeatPaletteUiModel::setPaletteId(int value) {
-    value = std::clamp(value, 0, 3);
+    value = std::clamp(value, 0, 4);
     if (state.paletteId == value) return;
     state.paletteId = value;
     emit stateChanged();
