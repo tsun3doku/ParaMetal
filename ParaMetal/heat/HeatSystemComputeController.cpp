@@ -11,9 +11,38 @@
 #include "vulkan/MemoryAllocator.hpp"
 #include "vulkan/VulkanBuffer.hpp"
 #include "vulkan/VulkanDevice.hpp"
+#include "cuda/CudaVulkanDevice.hpp"
+#include <cuda_runtime.h>
 
 #include <cassert>
 #include <unordered_set>
+
+namespace {
+
+bool copyDeviceArray(void* destination, const void* source, size_t bytes) {
+    if (bytes == 0) return true;
+    return cudaMemcpy(destination, source, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+}
+
+template <class T>
+bool copyDeviceVector(
+    std::vector<T>& destination,
+    const void* source,
+    uint32_t count) {
+    destination.resize(count);
+    return copyDeviceArray(destination.data(), source, size_t(count) * sizeof(T));
+}
+
+bool copyDeviceDVec3(
+    std::vector<glm::dvec3>& destination,
+    const glm::dvec3* source,
+    uint32_t count) {
+    destination.resize(count);
+    return copyDeviceArray(
+        destination.data(), source, size_t(count) * sizeof(glm::dvec3));
+}
+
+} // namespace
 
 static HeatSystemComputeController::Config makeRetainedConfig(
     const HeatSystemComputeController::Config& config) {
@@ -96,33 +125,90 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
     } else {
         system.clearAdvectionInput();
     }
-    if (!config.fragmentInstanceIds.empty()) {
+    if (config.inFragmentCount != 0) {
+        const int cudaDevice = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
+        if (cudaDevice < 0 || cudaSetDevice(cudaDevice) != cudaSuccess) {
+            std::cerr << "[HeatSystemComputeController] Failed to select CUDA device\n";
+            return false;
+        }
+
+        std::vector<uint32_t> fragmentInstanceIds;
+        std::vector<uint32_t> fragmentSeedIds;
+        std::vector<glm::dvec3> fragmentCentroids;
+        std::vector<double> fragmentVolumes;
+        std::vector<uint32_t> faceFragmentA;
+        std::vector<uint32_t> faceFragmentB;
+        std::vector<double> faceAreasA;
+        std::vector<double> faceAreasB;
+        std::vector<glm::dvec3> faceAreaVectorsA;
+        std::vector<glm::dvec3> faceAreaVectorsB;
+        std::vector<glm::dvec3> faceMomentsA;
+        std::vector<glm::dvec3> faceMomentsB;
+        std::vector<uint8_t> faceTypes;
+        std::vector<uint32_t> faceDomainFaces;
+        std::vector<uint32_t> boundaryFaceIndices;
+        std::vector<uint32_t> contactCouplingFaceA;
+        std::vector<uint32_t> contactCouplingFragmentA;
+        std::vector<uint32_t> contactCouplingFaceB;
+        std::vector<uint32_t> contactCouplingFragmentB;
+        std::vector<double> contactCouplingAreas;
+        std::vector<uint32_t> seedToSpaceIndex;
+        std::vector<uint32_t> spaceToFragmentIndex;
+
+        static_assert(sizeof(glm::dvec3) == sizeof(double3), "glm::dvec3 must pack as double3");
+
+        if (!copyDeviceVector(fragmentInstanceIds, config.inFragmentOwnerModelIds, config.inFragmentCount) ||
+            !copyDeviceVector(fragmentSeedIds, config.inFragmentCellIds, config.inFragmentCount) ||
+            !copyDeviceDVec3(fragmentCentroids, config.inFragmentCentroids, config.inFragmentCount) ||
+            !copyDeviceVector(fragmentVolumes, config.inFragmentVolumes, config.inFragmentCount) ||
+            !copyDeviceVector(faceFragmentA, config.inFaceFragmentA, config.inFaceCount) ||
+            !copyDeviceVector(faceFragmentB, config.inFaceFragmentB, config.inFaceCount) ||
+            !copyDeviceVector(faceAreasA, config.inFaceAreasA, config.inFaceCount) ||
+            !copyDeviceVector(faceAreasB, config.inFaceAreasB, config.inFaceCount) ||
+            !copyDeviceDVec3(faceAreaVectorsA, config.inFaceAreaVectorsA, config.inFaceCount) ||
+            !copyDeviceDVec3(faceAreaVectorsB, config.inFaceAreaVectorsB, config.inFaceCount) ||
+            !copyDeviceDVec3(faceMomentsA, config.inFaceMomentsA, config.inFaceCount) ||
+            !copyDeviceDVec3(faceMomentsB, config.inFaceMomentsB, config.inFaceCount) ||
+            !copyDeviceVector(faceTypes, config.inFaceTypes, config.inFaceCount) ||
+            !copyDeviceVector(faceDomainFaces, config.inFaceDomainFaces, config.inFaceCount) ||
+            !copyDeviceVector(boundaryFaceIndices, config.inBoundaryFaceIndices, config.inBoundaryFaceCount) ||
+            !copyDeviceVector(contactCouplingFaceA, config.inContactCouplingFaceA, config.inContactCouplingCount) ||
+            !copyDeviceVector(contactCouplingFragmentA, config.inContactCouplingFragmentA, config.inContactCouplingCount) ||
+            !copyDeviceVector(contactCouplingFaceB, config.inContactCouplingFaceB, config.inContactCouplingCount) ||
+            !copyDeviceVector(contactCouplingFragmentB, config.inContactCouplingFragmentB, config.inContactCouplingCount) ||
+            !copyDeviceVector(contactCouplingAreas, config.inContactCouplingAreas, config.inContactCouplingCount) ||
+            !copyDeviceVector(seedToSpaceIndex, config.inSeedToSpaceIndex, config.inSeedCount) ||
+            !copyDeviceVector(spaceToFragmentIndex, config.inSpaceToFragmentIndex, config.inSpaceFragmentCount)) {
+            std::cerr << "[HeatSystemComputeController] Failed to read published domain topology\n";
+            return false;
+        }
+
         if (!system.setGlobalVoronoiInput(
-                config.fragmentInstanceIds,
-                config.fragmentSeedIds,
-                config.fragmentCentroids,
-                config.fragmentVolumes,
-                config.faceFragmentA,
-                config.faceFragmentB,
-                config.faceAreasA,
-                config.faceAreasB,
-                config.faceAreaVectorsA,
-                config.faceAreaVectorsB,
-                config.faceMomentsA,
-                config.faceMomentsB,
-                config.faceTypes,
-                config.faceDomainFaces,
-                config.boundaryFaceIndices,
-                config.contactCouplingFaceA,
-                config.contactCouplingFragmentA,
-                config.contactCouplingFaceB,
-                config.contactCouplingFragmentB,
-                config.contactCouplingAreas,
+                fragmentInstanceIds,
+                fragmentSeedIds,
+                fragmentCentroids,
+                fragmentVolumes,
+                faceFragmentA,
+                faceFragmentB,
+                faceAreasA,
+                faceAreasB,
+                faceAreaVectorsA,
+                faceAreaVectorsB,
+                faceMomentsA,
+                faceMomentsB,
+                faceTypes,
+                faceDomainFaces,
+                boundaryFaceIndices,
+                contactCouplingFaceA,
+                contactCouplingFragmentA,
+                contactCouplingFaceB,
+                contactCouplingFragmentB,
+                contactCouplingAreas,
                 config.modelLocalToWorldByModelId,
                 config.seedIdGridBuffer,
                 config.seedIdGridBufferOffset,
-                config.seedToSpaceIndex,
-                config.spaceToFragmentIndex,
+                seedToSpaceIndex,
+                spaceToFragmentIndex,
                 config.hasUniqueSeedToSpaceMapping,
                 config.volumeGridDim)) {
             return false;

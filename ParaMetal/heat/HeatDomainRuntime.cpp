@@ -1,4 +1,4 @@
-﻿#include "HeatDomainRuntime.hpp"
+#include "HeatDomainRuntime.hpp"
 
 #include "heat/HeatGlobalSolver.hpp"
 #include "heat/HeatModelRuntime.hpp"

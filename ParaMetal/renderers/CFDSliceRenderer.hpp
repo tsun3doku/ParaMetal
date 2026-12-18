@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "cfd/CFDSliceGeometry.hpp"
+#include "cuda/CudaExternalBuffer.hpp"
+#include "vulkan/VulkanExternalBuffer.hpp"
 
 class VulkanDevice;
 class MemoryAllocator;
@@ -35,7 +37,20 @@ public:
         uint32_t planeAxis = 0;
         float planeFraction = 0.5f;
         bool showWireframe = false;
-        std::shared_ptr<const cfd::CFDSliceGeometrySource> sliceGeometry;
+
+        const uint32_t* faceFragmentACuda = nullptr;
+        const uint32_t* faceFragmentBCuda = nullptr;
+        const glm::dvec3* faceAreaVectorACuda = nullptr;
+        const glm::dvec3* faceAreaVectorBCuda = nullptr;
+        const uint32_t* faceLoopOffsetsCuda = nullptr;
+        const uint32_t* loopVertexOffsetsCuda = nullptr;
+        const glm::dvec3* loopVerticesCuda = nullptr;
+        const uint32_t* fragmentToSpaceIndexCuda = nullptr;
+        uint32_t fragmentCount = 0;
+        uint32_t faceCount = 0;
+        uint32_t loopCount = 0;
+        uint32_t loopVertexCount = 0;
+        uint64_t sliceGeometryHash = 0;
     };
 
     CFDSliceRenderer(
@@ -84,18 +99,19 @@ private:
     VkPipeline wireframePipeline = VK_NULL_HANDLE;
 
     struct GeometryBuffers {
-        VkBuffer triangleBuffer = VK_NULL_HANDLE;
-        VkDeviceSize triangleOffset = 0;
+        VulkanExternalBuffer triangleBuffer;
+        CudaExternalBuffer triangleMapping;
         uint32_t triangleVertexCount = 0;
-        VkBuffer lineBuffer = VK_NULL_HANDLE;
-        VkDeviceSize lineOffset = 0;
+        VulkanExternalBuffer lineBuffer;
+        CudaExternalBuffer lineMapping;
         uint32_t lineVertexCount = 0;
         uint64_t sourceHash = 0;
         uint32_t axis = UINT32_MAX;
         double coordinate = 0.0;
+        uint32_t loopVertexCount = 0;
         bool failed = false;
     };
-    std::unordered_map<uint64_t, std::vector<GeometryBuffers>> geometryByBinding;
+    std::unordered_map<uint64_t, std::vector<std::unique_ptr<GeometryBuffers>>> geometryByBinding;
 
     VkImage infernoImage = VK_NULL_HANDLE;
     VkDeviceMemory infernoMemory = VK_NULL_HANDLE;
@@ -111,6 +127,7 @@ private:
     VkImageView parulaView = VK_NULL_HANDLE;
     VkSampler paletteSampler = VK_NULL_HANDLE;
 
+    int cudaDevice = -1;
     bool initialized = false;
 };
 

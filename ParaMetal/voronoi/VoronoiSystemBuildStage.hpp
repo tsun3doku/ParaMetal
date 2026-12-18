@@ -61,8 +61,6 @@ class VoronoiSystemBuildStage {
     VkBuffer outCandidatePointVertexBuffer = VK_NULL_HANDLE;
     VkDeviceSize outCandidatePointVertexBufferOffset = 0;
 
-
-
     VkBuffer outGlobalSeedIdGridBuffer = VK_NULL_HANDLE;
     VkDeviceSize outGlobalSeedIdGridBufferOffset = 0;
     VulkanExternalBuffer outGlobalSeedIdGridExternal;

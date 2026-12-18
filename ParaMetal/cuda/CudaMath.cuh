@@ -1,8 +1,13 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include <glm/glm.hpp>
 
 namespace cudaMath {
+
+__host__ __device__ inline double3 zero3() {
+    return make_double3(0.0, 0.0, 0.0);
+}
 
 __host__ __device__ inline double3 add3(double3 a, double3 b) {
     return make_double3(a.x + b.x, a.y + b.y, a.z + b.z);
@@ -49,6 +54,22 @@ __host__ __device__ inline float3 max3(float3 a, float3 b) {
 
 __host__ __device__ inline double3 toDouble3(float4 v) {
     return make_double3(double(v.x), double(v.y), double(v.z));
+}
+
+__host__ __device__ inline double3 toDouble3(const glm::vec3& v) {
+    return make_double3(double(v.x), double(v.y), double(v.z));
+}
+
+__host__ __device__ inline double3 toDouble3(const glm::dvec3& v) {
+    return make_double3(v.x, v.y, v.z);
+}
+
+__host__ __device__ inline glm::dvec3 toDvec(const double3& v) {
+    return glm::dvec3(v.x, v.y, v.z);
+}
+
+__host__ __device__ inline glm::dvec3 toDvec(const glm::vec3& v) {
+    return glm::dvec3(double(v.x), double(v.y), double(v.z));
 }
 
 __host__ __device__ inline bool finite3(float3 value) {

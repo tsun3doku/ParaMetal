@@ -178,7 +178,8 @@ __device__ inline bool faceSetupPolygon(
   extent = hypot(bboxMax.x - bboxMin.x, hypot(bboxMax.y - bboxMin.y, bboxMax.z - bboxMin.z));
   if (!isfinite(extent) || !(extent > 0.0)) return false;
 
-  const double vertexTolerance = 128.0 * DBL_EPSILON * extent;
+  const double vertexTolerance =
+      1024.0 * DBL_EPSILON * fmax(extent, 1.0);
   uint32_t uniqueCount = 0;
   for (uint32_t i = 0; i < count; ++i) {
     const FacePoint2 p = polygon.vertices[i];
@@ -401,8 +402,7 @@ __device__ inline int faceSegmentIntersection(const Segment &s0, const Segment &
       (sideB0.sign < 0 && sideB1.sign > 0) ||
       (sideB0.sign > 0 && sideB1.sign < 0);
 
-  // Endpoint touches and collinear overlaps are split by the endpoint pass
-  // below; only a strict crossing needs a constructed intersection point.
+  // Endpoint touches and collinear overlaps are handled below, leaving strict crossings to construct an intersection.
   if (!crossesA || !crossesB) return 0;
 
   const auto denom = orient2dFilteredDouble(
@@ -1434,19 +1434,37 @@ struct FacePartitionBuffers {
   cudaUtils::CudaBuffer<uint32_t> cutLoopBase;
   cudaUtils::CudaBuffer<uint32_t> cutLoopVertexCounts;
   cudaUtils::CudaBuffer<double3> cutVertices;
+  cudaUtils::CudaBuffer<uint32_t> globalCutRegionLoopCounts;
+  cudaUtils::CudaBuffer<uint32_t> globalCutLoopVertexCounts;
+  cudaUtils::CudaBuffer<double3> globalCutVertices;
   std::vector<uint32_t> hostCutVertexCounts;
   std::vector<uint32_t> hostCutRegionLoopCounts;
-  std::vector<uint32_t> hostCutLoopVertexCounts;
-  std::vector<double3> hostCutVertices;
 };
 
 struct FaceLoopHostExport {
   std::vector<uint32_t> cutVertexBase;
   std::vector<uint32_t> cutLoopBase;
-  std::vector<uint32_t> cutRegionLoopCounts;
-  std::vector<uint32_t> cutLoopVertexCounts;
-  std::vector<double3> cutVertices;
 };
+
+template <class T>
+bool growPreserving(
+    cudaUtils::CudaBuffer<T> &buffer,
+    size_t needed,
+    cudaStream_t stream) {
+  if (buffer.size() >= needed) return true;
+  cudaUtils::CudaBuffer<T> grown;
+  if (!grown.allocate(needed)) return false;
+  if (buffer.size() > 0 &&
+      !cudaUtils::cudaCheck(
+          cudaMemcpyAsync(
+              grown.get(), buffer.get(), buffer.size() * sizeof(T),
+              cudaMemcpyDeviceToDevice, stream),
+          "grow device buffer")) {
+    return false;
+  }
+  buffer = std::move(grown);
+  return true;
+}
 
 bool finishPartitionPass(const cudaUtils::CudaBuffer<RvdPackedError> &packedError, cudaStream_t stream) {
   RvdPackedError hostError = 0;
@@ -1464,10 +1482,11 @@ bool runArrangementPass(
     FacePartitionBuffers &buffers, FaceLoopHostExport &loops, cudaStream_t stream) {
   loops.cutVertexBase.assign(size_t(cutFaceCount) + 1, 0u);
   loops.cutLoopBase.assign(size_t(cutFaceCount) + 1, 0u);
-  loops.cutRegionLoopCounts.assign(size_t(cutFaceCount) * MaxRegionsPerCutFace, 0u);
-  loops.cutLoopVertexCounts.clear();
-  loops.cutVertices.clear();
   if (cutFaceCount == 0) return true;
+  if (!buffers.globalCutRegionLoopCounts.allocate(
+          size_t(cutFaceCount) * MaxRegionsPerCutFace)) {
+    return false;
+  }
 
   const uint32_t batchSize = std::min(cutFaceCount, OverlayBatchSize);
   for (uint32_t start = 0; start < cutFaceCount; start += batchSize) {
@@ -1535,10 +1554,8 @@ bool runArrangementPass(
       hostLoopBase[i] = batchLoopTotal;
       uint32_t faceLoops = 0;
       for (uint32_t region = 0; region < MaxRegionsPerCutFace; ++region) {
-        const uint32_t regionLoops =
+        faceLoops +=
             buffers.hostCutRegionLoopCounts[size_t(i) * MaxRegionsPerCutFace + region];
-        loops.cutRegionLoopCounts[size_t(face) * MaxRegionsPerCutFace + region] = regionLoops;
-        faceLoops += regionLoops;
       }
       if (buffers.hostCutVertexCounts[i] == 0 || faceLoops == 0) {
         uint32_t failingFace = InvalidId;
@@ -1593,17 +1610,41 @@ bool runArrangementPass(
         buffers.workspaces.get(), loopExport, buffers.packedError.get());
     if (!rvdHost::checkLaunch("launch emitCutFaceLoopsKernel")) return false;
 
-    buffers.hostCutVertices.resize(batchVertexTotal);
-    buffers.hostCutLoopVertexCounts.resize(batchLoopTotal);
+    const uint32_t globalVertexBase = loops.cutVertexBase[start];
+    const uint32_t globalLoopBase = loops.cutLoopBase[start];
     hostError = 0;
-    if ((batchVertexTotal > 0 &&
-         !buffers.cutVertices.downloadAsync(
-             buffers.hostCutVertices.data(), batchVertexTotal, stream)) ||
+    if (!growPreserving(
+            buffers.globalCutVertices,
+            size_t(globalVertexBase) + batchVertexTotal, stream) ||
+        !growPreserving(
+            buffers.globalCutLoopVertexCounts,
+            size_t(globalLoopBase) + batchLoopTotal, stream) ||
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(
+                buffers.globalCutRegionLoopCounts.get() +
+                    size_t(start) * MaxRegionsPerCutFace,
+                buffers.cutRegionLoopCounts.get(),
+                size_t(count) * MaxRegionsPerCutFace * sizeof(uint32_t),
+                cudaMemcpyDeviceToDevice, stream),
+            "retain cut region loops") ||
+        (batchVertexTotal > 0 &&
+         !cudaUtils::cudaCheck(
+             cudaMemcpyAsync(
+                 buffers.globalCutVertices.get() + globalVertexBase,
+                 buffers.cutVertices.get(),
+                 size_t(batchVertexTotal) * sizeof(double3),
+                 cudaMemcpyDeviceToDevice, stream),
+             "retain cut vertices")) ||
         (batchLoopTotal > 0 &&
-         !buffers.cutLoopVertexCounts.downloadAsync(
-             buffers.hostCutLoopVertexCounts.data(), batchLoopTotal, stream)) ||
+         !cudaUtils::cudaCheck(
+             cudaMemcpyAsync(
+                 buffers.globalCutLoopVertexCounts.get() + globalLoopBase,
+                 buffers.cutLoopVertexCounts.get(),
+                 size_t(batchLoopTotal) * sizeof(uint32_t),
+                 cudaMemcpyDeviceToDevice, stream),
+             "retain cut loops")) ||
         !buffers.packedError.downloadAsync(&hostError, 1, stream) ||
-        !rvdHost::synchronize(stream, "download cut face loops")) {
+        !rvdHost::synchronize(stream, "sync cut face loops")) {
       return false;
     }
     if (hostError != 0) {
@@ -1612,14 +1653,6 @@ bool runArrangementPass(
                 << " face=" << rvdErrorId(hostError) << std::endl;
       return false;
     }
-    loops.cutVertices.insert(
-        loops.cutVertices.end(),
-        buffers.hostCutVertices.begin(),
-        buffers.hostCutVertices.begin() + batchVertexTotal);
-    loops.cutLoopVertexCounts.insert(
-        loops.cutLoopVertexCounts.end(),
-        buffers.hostCutLoopVertexCounts.begin(),
-        buffers.hostCutLoopVertexCounts.begin() + batchLoopTotal);
   }
 
   return finishPartitionPass(buffers.packedError, stream);
@@ -1687,6 +1720,105 @@ bool allocatePartitionBuffers(
 
 } // namespace
 
+__global__ void buildFaceCutIndexKernel(
+    uint32_t cutFaceCount,
+    const uint32_t *cutFaceIndices,
+    uint32_t *faceCutIndex) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= cutFaceCount) return;
+  faceCutIndex[cutFaceIndices[index]] = index;
+}
+
+__global__ void countRegionLoopsKernel(
+    uint32_t faceCount,
+    const uint32_t *regionOffsets,
+    const uint32_t *faceCutIndex,
+    const uint32_t *globalCutRegionLoopCounts,
+    uint32_t *regionFace,
+    uint32_t *regionLoopCount) {
+  const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
+  if (face >= faceCount) return;
+  const uint32_t cutIndex = faceCutIndex[face];
+  for (uint32_t region = regionOffsets[face]; region < regionOffsets[face + 1u]; ++region) {
+    regionFace[region] = face;
+    const uint32_t localRegion = region - regionOffsets[face];
+    regionLoopCount[region] = cutIndex == InvalidId
+        ? 1u
+        : globalCutRegionLoopCounts[
+              size_t(cutIndex) * MaxRegionsPerCutFace + localRegion];
+  }
+}
+
+__global__ void countLoopVerticesKernel(
+    uint32_t totalRegions,
+    const uint32_t *regionOffsets,
+    const uint32_t *regionFace,
+    const uint32_t *faceCutIndex,
+    const uint32_t *faceLoopOffsets,
+    const uint32_t *uncutLoopVertexCounts,
+    const uint32_t *cutLoopBase,
+    const uint32_t *globalCutLoopVertexCounts,
+    uint32_t *loopVertexCount) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= totalRegions) return;
+  const uint32_t face = regionFace[region];
+  const uint32_t cutIndex = faceCutIndex[face];
+  const uint32_t loopBase = faceLoopOffsets[region];
+  if (cutIndex == InvalidId) {
+    loopVertexCount[loopBase] = uncutLoopVertexCounts[face];
+    return;
+  }
+  const uint32_t loopCount = faceLoopOffsets[region + 1u] - loopBase;
+  const uint32_t faceLoopBase = faceLoopOffsets[regionOffsets[face]];
+  const uint32_t cutBase = cutLoopBase[cutIndex] + (loopBase - faceLoopBase);
+  for (uint32_t l = 0u; l < loopCount; ++l) {
+    loopVertexCount[loopBase + l] = globalCutLoopVertexCounts[cutBase + l];
+  }
+}
+
+__global__ void scatterLoopVerticesKernel(
+    uint32_t totalRegions,
+    const uint32_t *regionOffsets,
+    const uint32_t *regionFace,
+    const uint32_t *faceCutIndex,
+    const uint32_t *faceLoopOffsets,
+    const uint32_t *loopVertexOffsets,
+    const uint32_t *uncutVertexBase,
+    const uint32_t *uncutLoopVertexCounts,
+    const double3 *uncutVertices,
+    const uint32_t *cutVertexBase,
+    const uint32_t *cutLoopBase,
+    const double3 *globalCutVertices,
+    double3 *outVertices) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= totalRegions) return;
+  const uint32_t face = regionFace[region];
+  const uint32_t cutIndex = faceCutIndex[face];
+  const uint32_t loopBase = faceLoopOffsets[region];
+  if (cutIndex == InvalidId) {
+    const uint32_t count = uncutLoopVertexCounts[face];
+    const uint32_t source = uncutVertexBase[face];
+    const uint32_t destination = loopVertexOffsets[loopBase];
+    for (uint32_t v = 0u; v < count; ++v) {
+      outVertices[destination + v] = uncutVertices[source + v];
+    }
+    return;
+  }
+  const uint32_t loopCount = faceLoopOffsets[region + 1u] - loopBase;
+  const uint32_t cutFaceBase = cutVertexBase[cutIndex];
+  const uint32_t faceLoopBase = faceLoopOffsets[regionOffsets[face]];
+  for (uint32_t l = 0u; l < loopCount; ++l) {
+    const uint32_t loop = loopBase + l;
+    const uint32_t destination = loopVertexOffsets[loop];
+    const uint32_t count = loopVertexOffsets[loop + 1u] - destination;
+    const uint32_t source = cutFaceBase +
+        (loopVertexOffsets[loop] - loopVertexOffsets[faceLoopBase]);
+    for (uint32_t v = 0u; v < count; ++v) {
+      outVertices[destination + v] = globalCutVertices[source + v];
+    }
+  }
+}
+
 bool buildFacePartitionsGPU(
     const BaseCellDomain &baseDomain, BaseFaceTopology &faceTopology,
     const std::vector<cudaGeometry::DeviceModelGeometryView> &modelViews,
@@ -1697,9 +1829,7 @@ bool buildFacePartitionsGPU(
   if (faceCount == 0) {
     faceTopology.devRegionOffsets.reset();
     faceTopology.devRegions.reset();
-    faceTopology.hostFaceLoopOffsets.assign(1, 0u);
-    faceTopology.hostLoopVertexOffsets.assign(1, 0u);
-    faceTopology.hostLoopVertices.clear();
+
     return true;
   }
 
@@ -1833,93 +1963,106 @@ bool buildFacePartitionsGPU(
   }
   if (!finishPartitionPass(buffers.packedError, stream)) return false;
 
-  std::vector<uint32_t> hostRegionOffsets(size_t(faceCount) + 1);
-  std::vector<uint32_t> hostUncutVertexBase(faceCount);
-  std::vector<uint32_t> hostCutFaceIndices(cutFaceCount);
-  buffers.hostUncutLoopCounts.resize(faceCount);
-  buffers.hostUncutVertices.resize(uncutVertexCount);
-  if (!faceTopology.devRegionOffsets.downloadAsync(hostRegionOffsets.data(), faceCount + 1, stream) ||
-      !buffers.uncutLoopVertexCounts.downloadAsync(
-          buffers.hostUncutLoopCounts.data(), faceCount, stream) ||
-      !buffers.uncutVertexBase.downloadAsync(hostUncutVertexBase.data(), faceCount, stream) ||
-      (uncutVertexCount > 0 &&
-       !buffers.uncutVertices.downloadAsync(
-           buffers.hostUncutVertices.data(), uncutVertexCount, stream)) ||
-      (cutFaceCount > 0 &&
-       !buffers.cutFaceIndices.downloadAsync(
-           hostCutFaceIndices.data(), cutFaceCount, stream)) ||
+  cudaUtils::CudaBuffer<uint32_t> faceCutIndex;
+  cudaUtils::CudaBuffer<uint32_t> regionLoopCount;
+  cudaUtils::CudaBuffer<uint32_t> loopVertexCounts;
+  cudaUtils::CudaBuffer<uint32_t> deviceCutVertexBase;
+  cudaUtils::CudaBuffer<uint32_t> deviceCutLoopBase;
+  if (!faceCutIndex.allocate(faceCount) ||
+      !faceTopology.devRegionFace.allocate(totalRegions) ||
+      !regionLoopCount.allocate(totalRegions) ||
+      !faceTopology.devFaceLoopOffsets.allocate(size_t(totalRegions) + 1u) ||
+      !deviceCutVertexBase.allocate(size_t(cutFaceCount) + 1u) ||
+      !deviceCutLoopBase.allocate(size_t(cutFaceCount) + 1u)) {
+    return false;
+  }
+  if (cutFaceCount > 0u &&
+      (!deviceCutVertexBase.uploadAsync(
+           cutLoops.cutVertexBase.data(), size_t(cutFaceCount) + 1u, stream) ||
+       !deviceCutLoopBase.uploadAsync(
+           cutLoops.cutLoopBase.data(), size_t(cutFaceCount) + 1u, stream))) {
+    return false;
+  }
+
+  const uint32_t faceBlocks = rvdHost::blockCount(faceCount, BlockSize);
+  const uint32_t regionBlocks = totalRegions > 0u
+      ? rvdHost::blockCount(totalRegions, BlockSize) : 0u;
+  if (!cudaUtils::cudaCheck(
+          cudaMemsetAsync(faceCutIndex.get(), 0xFF, size_t(faceCount) * sizeof(uint32_t), stream),
+          "initialize face cut index")) {
+    return false;
+  }
+  if (cutFaceCount > 0u) {
+    buildFaceCutIndexKernel<<<
+        rvdHost::blockCount(cutFaceCount, BlockSize), BlockSize, 0, stream>>>(
+        cutFaceCount, buffers.cutFaceIndices.get(), faceCutIndex.get());
+  }
+  if (totalRegions > 0u) {
+    countRegionLoopsKernel<<<faceBlocks, BlockSize, 0, stream>>>(
+        faceCount, faceTopology.devRegionOffsets.get(), faceCutIndex.get(),
+        buffers.globalCutRegionLoopCounts.get(), faceTopology.devRegionFace.get(),
+        regionLoopCount.get());
+  }
+  if (!rvdHost::checkLaunch("launch region loop export")) return false;
+
+  if (!cudaUtils::cudaCheck(
+          cudaMemsetAsync(faceTopology.devFaceLoopOffsets.get(), 0,
+                          sizeof(uint32_t), stream),
+          "initialize face loop offset head") ||
+      !rvdHost::inclusiveSum(
+          regionLoopCount.get(), faceTopology.devFaceLoopOffsets.get() + 1u,
+          int(totalRegions), scanScratch, stream)) {
+    return false;
+  }
+  uint32_t loopTotal = 0;
+  if (!rvdHost::readAt(
+          loopTotal, faceTopology.devFaceLoopOffsets.get(), totalRegions, stream,
+          "read face loop count") ||
+      !loopVertexCounts.allocate(loopTotal) ||
+      !faceTopology.devLoopVertexOffsets.allocate(size_t(loopTotal) + 1u)) {
+    return false;
+  }
+  if (totalRegions > 0u) {
+    countLoopVerticesKernel<<<regionBlocks, BlockSize, 0, stream>>>(
+        totalRegions, faceTopology.devRegionOffsets.get(),
+        faceTopology.devRegionFace.get(), faceCutIndex.get(),
+        faceTopology.devFaceLoopOffsets.get(), buffers.uncutLoopVertexCounts.get(),
+        deviceCutLoopBase.get(), buffers.globalCutLoopVertexCounts.get(),
+        loopVertexCounts.get());
+  }
+  if (!rvdHost::checkLaunch("launch loop vertex counts") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(faceTopology.devLoopVertexOffsets.get(), 0,
+                          sizeof(uint32_t), stream),
+          "initialize loop vertex offset head") ||
+      !rvdHost::inclusiveSum(
+          loopVertexCounts.get(), faceTopology.devLoopVertexOffsets.get() + 1u,
+          int(loopTotal), scanScratch, stream)) {
+    return false;
+  }
+  uint32_t loopVertexTotal = 0;
+  if (!rvdHost::readAt(
+          loopVertexTotal, faceTopology.devLoopVertexOffsets.get(), loopTotal, stream,
+          "read loop vertex count") ||
+      !faceTopology.devLoopVertices.allocate(loopVertexTotal)) {
+    return false;
+  }
+  if (totalRegions > 0u) {
+    scatterLoopVerticesKernel<<<regionBlocks, BlockSize, 0, stream>>>(
+        totalRegions, faceTopology.devRegionOffsets.get(),
+        faceTopology.devRegionFace.get(), faceCutIndex.get(),
+        faceTopology.devFaceLoopOffsets.get(), faceTopology.devLoopVertexOffsets.get(),
+        buffers.uncutVertexBase.get(), buffers.uncutLoopVertexCounts.get(),
+        buffers.uncutVertices.get(), deviceCutVertexBase.get(),
+        deviceCutLoopBase.get(), buffers.globalCutVertices.get(),
+        faceTopology.devLoopVertices.get());
+  }
+  if (!rvdHost::checkLaunch("launch loop vertex scatter") ||
       !rvdHost::synchronize(stream, "synchronize face loop export")) {
     return false;
   }
-  if (hostRegionOffsets[faceCount] != totalRegions) return false;
-
-  std::vector<uint32_t> hostCutIndexOfFace(faceCount, InvalidId);
-  for (uint32_t idx = 0; idx < cutFaceCount; ++idx) {
-    hostCutIndexOfFace[hostCutFaceIndices[idx]] = idx;
-  }
-
-  uint64_t loopTotal = 0, loopVertexTotal = 0;
-  for (uint32_t face = 0; face < faceCount; ++face) {
-    const uint32_t idx = hostCutIndexOfFace[face];
-    if (idx == InvalidId) {
-      ++loopTotal;
-      loopVertexTotal += buffers.hostUncutLoopCounts[face];
-      continue;
-    }
-    for (uint32_t region = hostRegionOffsets[face]; region < hostRegionOffsets[face + 1]; ++region) {
-      loopTotal += cutLoops.cutRegionLoopCounts[
-          size_t(idx) * MaxRegionsPerCutFace + (region - hostRegionOffsets[face])];
-    }
-    loopVertexTotal += cutLoops.cutVertexBase[idx + 1] - cutLoops.cutVertexBase[idx];
-  }
-  if (loopTotal > std::numeric_limits<uint32_t>::max() ||
-      loopVertexTotal > std::numeric_limits<uint32_t>::max()) {
-    std::cerr << "[RVD-FacePartition] face loop export exceeds 32-bit indexing" << std::endl;
-    return false;
-  }
-
-  std::vector<uint32_t> hostFaceLoopOffsets(size_t(totalRegions) + 1, 0);
-  std::vector<uint32_t> hostLoopVertexOffsets(size_t(loopTotal) + 1, 0);
-  std::vector<glm::dvec3> hostLoopVertices;
-  hostLoopVertices.reserve(size_t(loopVertexTotal));
-
-  uint32_t loopCursor = 0, vertexCursor = 0;
-  for (uint32_t face = 0; face < faceCount; ++face) {
-    const uint32_t regionBegin = hostRegionOffsets[face];
-    const uint32_t regionEnd = hostRegionOffsets[face + 1];
-    const uint32_t idx = hostCutIndexOfFace[face];
-    uint32_t faceLoop = 0, faceVertexCursor = 0;
-    for (uint32_t region = regionBegin; region < regionEnd; ++region) {
-      hostFaceLoopOffsets[region] = loopCursor;
-      const uint32_t loopCount = idx == InvalidId
-          ? 1u
-          : cutLoops.cutRegionLoopCounts[
-                size_t(idx) * MaxRegionsPerCutFace + (region - regionBegin)];
-      for (uint32_t l = 0; l < loopCount; ++l, ++loopCursor) {
-        uint32_t count = 0;
-        const double3 *source = nullptr;
-        if (idx == InvalidId) {
-          count = buffers.hostUncutLoopCounts[face];
-          source = buffers.hostUncutVertices.data() + hostUncutVertexBase[face];
-        } else {
-          count = cutLoops.cutLoopVertexCounts[cutLoops.cutLoopBase[idx] + faceLoop];
-          source = cutLoops.cutVertices.data() + cutLoops.cutVertexBase[idx] + faceVertexCursor;
-          faceVertexCursor += count;
-          ++faceLoop;
-        }
-        hostLoopVertexOffsets[loopCursor + 1] = vertexCursor + count;
-        for (uint32_t vertex = 0; vertex < count; ++vertex) {
-          hostLoopVertices.emplace_back(source[vertex].x, source[vertex].y, source[vertex].z);
-        }
-        vertexCursor += count;
-      }
-    }
-  }
-  hostFaceLoopOffsets[totalRegions] = loopCursor;
-
-  faceTopology.hostFaceLoopOffsets = std::move(hostFaceLoopOffsets);
-  faceTopology.hostLoopVertexOffsets = std::move(hostLoopVertexOffsets);
-  faceTopology.hostLoopVertices = std::move(hostLoopVertices);
+  faceTopology.loopCount = loopTotal;
+  faceTopology.loopVertexCount = loopVertexTotal;
   return true;
 }
 

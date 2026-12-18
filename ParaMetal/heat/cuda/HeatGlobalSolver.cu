@@ -1,11 +1,10 @@
-#define NOMINMAX
-#include <Windows.h>
 #include "../HeatGlobalSolver.hpp"
 #include "HeatGlobalSolverKernels.cuh"
 #include "../../cuda/CudaBuffer.cuh"
 #include "../../cuda/CudaCheck.cuh"
 #include "../../cuda/GpuTimer.cuh"
-#include "../../cuda/CudaPcg.cuh"
+#include "../../cuda/amg/CudaAmgSolver.cuh"
+#include "../../cuda/amg/CudaAmgHierarchy.cuh"
 #include "../../cuda/CudaGraphBuilder.cuh"
 #include "../../cuda/CudaExternalBuffer.hpp"
 #include "../../cuda/CudaVulkanDevice.hpp"
@@ -13,7 +12,6 @@
 #include "../../vulkan/VulkanExternalBuffer.hpp"
 
 #include <cuda_runtime.h>
-#include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +55,8 @@ public:
         cellCount = traceSystem.cellCount;
         traceCount = traceSystem.traceCount;
         matrixValueCount = static_cast<uint32_t>(traceSystem.values.size());
+        csrRowOffsetsPattern = traceSystem.rowOffsets;
+        csrColumnIndicesPattern = traceSystem.columnIndices;
 
         cudaDevice = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
         if (cudaDevice < 0 || !cudaUtils::cudaCheck(cudaSetDevice(cudaDevice), "cudaSetDevice")) return false;
@@ -73,10 +73,12 @@ public:
             return false;
         }
 
-        if (!createTimelineSemaphore(cudaReadyVkSemaphore) ||
-            !importTimelineSemaphore(cudaReadyVkSemaphore, cudaReadySemaphore) ||
-            !createTimelineSemaphore(vulkanReleaseVkSemaphore) ||
-            !importTimelineSemaphore(vulkanReleaseVkSemaphore, vulkanReleaseSemaphore)) {
+        if (!cudaVulkan::createTimelineSemaphore(device, cudaReadyVkSemaphore) ||
+            !cudaVulkan::importTimelineSemaphoreToCuda(
+                device, cudaReadyVkSemaphore, cudaReadySemaphore) ||
+            !cudaVulkan::createTimelineSemaphore(device, vulkanReleaseVkSemaphore) ||
+            !cudaVulkan::importTimelineSemaphoreToCuda(
+                device, vulkanReleaseVkSemaphore, vulkanReleaseSemaphore)) {
             cleanup();
             return false;
         }
@@ -130,12 +132,10 @@ public:
             }
         }
 
-            if (!d_rowOffsets.allocate(static_cast<uint32_t>(traceSystem.rowOffsets.size())) ||
-            !d_columnIndices.allocate(matrixValueCount) ||
-            !d_values.allocate(matrixValueCount) ||
-            !d_invDiag.allocate(traceCount) ||
-            !d_traceRhs.allocate(traceCount) ||
+            if (!d_traceRhs.allocate(traceCount) ||
+            !d_traceRhsSolver.allocate(traceCount) ||
             !d_traceSolution.allocate(traceCount) ||
+            !d_traceSolutionPhysical.allocate(traceCount) ||
             !d_r.allocate(traceCount) ||
             !d_z.allocate(traceCount) ||
             !d_p.allocate(traceCount) ||
@@ -149,7 +149,8 @@ public:
             return false;
         }
 
-            if (!cudaUtils::cudaCheck(cudaMemset(d_traceSolution.get(), 0, traceCount * sizeof(float)), "zero d_traceSolution")) {
+            if (!cudaUtils::cudaCheck(cudaMemset(d_traceSolution.get(), 0, traceCount * sizeof(float)), "zero d_traceSolution") ||
+            !cudaUtils::cudaCheck(cudaMemset(d_traceSolutionPhysical.get(), 0, traceCount * sizeof(float)), "zero d_traceSolutionPhysical")) {
             cleanup();
             return false;
         }
@@ -173,13 +174,6 @@ public:
             !d_traceScatterCells.allocate(totalScatterEntries) ||
             !d_traceScatterWeights.allocate(totalScatterEntries) ||
             !d_traceBoundaryRhs.allocate(traceCount)) {
-            cleanup();
-            return false;
-        }
-
-            if (!d_rowOffsets.upload(traceSystem.rowOffsets.data(), static_cast<uint32_t>(traceSystem.rowOffsets.size())) ||
-            !d_columnIndices.upload(traceSystem.columnIndices.data(), matrixValueCount) ||
-            !d_values.upload(traceSystem.values.data(), matrixValueCount)) {
             cleanup();
             return false;
         }
@@ -232,13 +226,30 @@ public:
             heat::globalsolver::fillNaNKernel<<<cellBlocks, heat::globalsolver::BlockSize, 0, solveStream>>>(cellCount, d_fixedCellTemperatures.get());
         }
 
-            const uint32_t gridTraces = (traceCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
-        heat::globalsolver::computeInvDiagKernel<<<gridTraces, heat::globalsolver::BlockSize, 0, solveStream>>>(
-            traceCount, d_rowOffsets.get(), d_columnIndices.get(), d_values.get(), d_invDiag.get());
-        if (!cudaUtils::cudaCheck(cudaStreamSynchronize(solveStream), "computeInvDiagKernel")) {
+        cudaUtils::CudaBuffer<int> buildRowOffsets;
+        cudaUtils::CudaBuffer<int> buildColumns;
+        cudaUtils::CudaBuffer<float> buildValues;
+        if (!buildRowOffsets.allocate(static_cast<uint32_t>(traceSystem.rowOffsets.size())) ||
+            !buildColumns.allocate(matrixValueCount) ||
+            !buildValues.allocate(matrixValueCount) ||
+            !buildRowOffsets.uploadAsync(traceSystem.rowOffsets.data(), static_cast<uint32_t>(traceSystem.rowOffsets.size()), solveStream) ||
+            !buildColumns.uploadAsync(traceSystem.columnIndices.data(), matrixValueCount, solveStream) ||
+            !buildValues.uploadAsync(traceSystem.values.data(), matrixValueCount, solveStream)) {
             cleanup();
             return false;
         }
+        if (!amg.build(
+                traceCount, matrixValueCount,
+                buildRowOffsets, buildColumns, buildValues, solveStream)) {
+            std::cerr << "[HeatGlobalSolver] AMG hierarchy build failed\n";
+            cleanup();
+            return false;
+        }
+        std::cerr << "[HeatGlobalSolver] AMG levels=" << amg.levelCount()
+                  << " gridComplexity=" << amg.gridComplexity()
+                  << " operatorComplexity=" << amg.operatorComplexity()
+                  << " transferComplexity=" << amg.transferComplexity()
+                  << std::endl;
 
             cudaPcg::PcgConfig initialConfig{ solverMaxIterations, solverConvergenceTolerance };
         if (!d_config.upload(&initialConfig, 1)) {
@@ -267,11 +278,24 @@ public:
         cudaSetDevice(cudaDevice);
 
         if (traceSystem.traceCount != traceCount || traceSystem.cellCount != cellCount ||
-            traceSystem.values.size() != matrixValueCount || cellCapacityOverDt.size() != cellCount) {
+            traceSystem.values.size() != matrixValueCount ||
+            traceSystem.rowOffsets != csrRowOffsetsPattern ||
+            traceSystem.columnIndices != csrColumnIndicesPattern ||
+            cellCapacityOverDt.size() != cellCount) {
             return false;
         }
+        destroyGraphs();
+        amg.reset();
 
-        if (!d_values.uploadAsync(traceSystem.values.data(), matrixValueCount, solveStream)) {
+        cudaUtils::CudaBuffer<int> buildRowOffsets;
+        cudaUtils::CudaBuffer<int> buildColumns;
+        cudaUtils::CudaBuffer<float> buildValues;
+        if (!buildRowOffsets.allocate(static_cast<uint32_t>(traceSystem.rowOffsets.size())) ||
+            !buildColumns.allocate(matrixValueCount) ||
+            !buildValues.allocate(matrixValueCount) ||
+            !buildRowOffsets.uploadAsync(traceSystem.rowOffsets.data(), static_cast<uint32_t>(traceSystem.rowOffsets.size()), solveStream) ||
+            !buildColumns.uploadAsync(traceSystem.columnIndices.data(), matrixValueCount, solveStream) ||
+            !buildValues.uploadAsync(traceSystem.values.data(), matrixValueCount, solveStream)) {
             return false;
         }
 
@@ -317,11 +341,18 @@ public:
             heat::globalsolver::fillNaNKernel<<<cellBlocks, heat::globalsolver::BlockSize, 0, solveStream>>>(cellCount, d_fixedCellTemperatures.get());
         }
 
-        const uint32_t gridTraces = (traceCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
-        heat::globalsolver::computeInvDiagKernel<<<gridTraces, heat::globalsolver::BlockSize, 0, solveStream>>>(
-            traceCount, d_rowOffsets.get(), d_columnIndices.get(), d_values.get(), d_invDiag.get());
-
-        return cudaUtils::cudaCheck(cudaStreamSynchronize(solveStream), "sync updateValues");
+        if (!amg.build(
+                traceCount, matrixValueCount,
+                buildRowOffsets, buildColumns, buildValues, solveStream)) {
+            std::cerr << "[HeatGlobalSolver] AMG hierarchy rebuild failed\n";
+            return false;
+        }
+        if (!cudaAmg::launchGatherPermute(
+                d_traceSolution.get(), d_traceSolutionPhysical.get(),
+                amg.solverToPhysicalCuda(), traceCount, solveStream)) {
+            return false;
+        }
+        return buildGraphs();
     }
 
     bool configureAdvectionTopology(
@@ -534,20 +565,32 @@ public:
 
         if (!d_status.get() || !pinnedPcgStatus) return false;
         const cudaPcg::PcgStatus& hostStatus = *pinnedPcgStatus;
+        const float solveRelResidual = hostStatus.rhsNorm > 0.0f
+            ? hostStatus.residual / hostStatus.rhsNorm
+            : hostStatus.residual;
+        std::cerr << "[HeatSolve] iterations=" << hostStatus.iterationCount
+                  << " vCycleCount=" << hostStatus.vCycleCount
+                  << " trueResidual=" << hostStatus.residual
+                  << " rhsNorm=" << hostStatus.rhsNorm
+                  << " relResidual=" << solveRelResidual
+                  << " solveMs=" << lastSolveMs
+                  << " restarts=" << hostStatus.restartCount
+                  << " verify=" << hostStatus.verifyResidual << std::endl;
 
         const bool breakdown = hostStatus.failed != 0;
         const bool nonConverged = hostStatus.converged == 0 &&
                                   hostStatus.iterationCount >= int(solverMaxIterations);
         if (!breakdown && !nonConverged) return false;
 
-        const float relRes = hostStatus.residual0 > 1e-12f
-            ? hostStatus.residual / hostStatus.residual0
+        const float relRes = hostStatus.rhsNorm > 0.0f
+            ? hostStatus.residual / hostStatus.rhsNorm
             : hostStatus.residual;
         std::cerr << "[HeatGlobalSolver] solve did not succeed: "
                   << (breakdown ? "numerical breakdown (pAp non-finite or <= 0)"
                                 : "no convergence at max iterations")
                   << ", iterations=" << hostStatus.iterationCount
                   << ", residual0=" << hostStatus.residual0
+                  << ", rhsNorm=" << hostStatus.rhsNorm
                   << ", relResidual=" << relRes
                   << ", pAp=" << hostStatus.pAp
                   << ", alpha=" << hostStatus.alpha
@@ -576,7 +619,6 @@ public:
         if (preExec) { cudaGraphExecDestroy(preExec); preExec = nullptr; }
         if (postExecAToB) { cudaGraphExecDestroy(postExecAToB); postExecAToB = nullptr; }
         if (postExecBToA) { cudaGraphExecDestroy(postExecBToA); postExecBToA = nullptr; }
-        disableAdvection();
     }
 
     void cleanup() {
@@ -585,17 +627,17 @@ public:
         }
         waitIdle();
         destroyGraphs();
+        disableAdvection();
+        amg.reset();
         solveTimer.reset();
         if (pinnedPcgStatus) { cudaFreeHost(pinnedPcgStatus); pinnedPcgStatus = nullptr; }
         if (pinnedAdvectionTimestep) { cudaFreeHost(pinnedAdvectionTimestep); pinnedAdvectionTimestep = nullptr; }
         if (solveStream) { cudaStreamDestroy(solveStream); solveStream = nullptr; }
 
-        d_rowOffsets.reset();
-        d_columnIndices.reset();
-        d_values.reset();
-        d_invDiag.reset();
         d_traceRhs.reset();
+        d_traceRhsSolver.reset();
         d_traceSolution.reset();
+        d_traceSolutionPhysical.reset();
         d_r.reset();
         d_z.reset();
         d_p.reset();
@@ -658,11 +700,13 @@ public:
         cellCount = 0;
         traceCount = 0;
         matrixValueCount = 0;
+        csrRowOffsetsPattern.clear();
+        csrColumnIndicesPattern.clear();
         initialized = false;
     }
 
 private:
-    void recordPrePcgSequence(cudaStream_t stream) {
+    bool recordPrePcgSequence(cudaStream_t stream) {
         const uint32_t cellBlocks = (cellCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
         const uint32_t traceBlocks = (traceCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
 
@@ -686,11 +730,23 @@ private:
             d_traceIsDirichlet.get(),
             d_traceDirichletValue.get(),
             d_traceRhs.get());
+        if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch heat pre-PCG sequence")) {
+            return false;
+        }
+        return cudaAmg::launchGatherPermute(
+            d_traceRhsSolver.get(), d_traceRhs.get(),
+            amg.solverToPhysicalCuda(), traceCount, stream);
     }
 
     // recovery and scatter destination
-    void recordPostPcgSequence(bool sourceIsA, cudaStream_t stream) {
+    bool recordPostPcgSequence(bool sourceIsA, cudaStream_t stream) {
         const uint32_t cellBlocks = (cellCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
+
+        if (!cudaAmg::launchGatherPermute(
+                d_traceSolutionPhysical.get(), d_traceSolution.get(),
+                amg.physicalToSolverCuda(), traceCount, stream)) {
+            return false;
+        }
 
         // cell temperature recovery: u_E = (1 / d_E) * (sum_f w_Ef * lambda_f + S_E)
         heat::globalsolver::recoverCellTemperaturesKernel<<<cellBlocks, heat::globalsolver::BlockSize, 0, stream>>>(
@@ -699,7 +755,7 @@ private:
             d_cellTraceOffsets.get(),
             d_cellTraceIndices.get(),
             d_cellTraceWeights.get(),
-            d_traceSolution.get(),
+            d_traceSolutionPhysical.get(),
             d_cellSource.get(),
             d_fixedCellTemperatures.get(),
             d_cellState.get());
@@ -714,59 +770,70 @@ private:
                 node.scatterCount,
                 sourceIsA ? node.d_temperatureB : node.d_temperatureA);
         }
+        return cudaUtils::cudaCheck(
+            cudaGetLastError(), "launch heat post-PCG sequence");
     }
 
     bool buildPcgGraph() {
+        if (pcgExec) {
+            cudaGraphExecDestroy(pcgExec);
+            pcgExec = nullptr;
+        }
         pcgExec = cudaPcg::buildPcgGraphExec(
             traceCount,
-            d_rowOffsets.get(),
-            d_columnIndices.get(),
-            d_values.get(),
-            d_invDiag.get(),
             d_traceSolution.get(),
-            d_traceRhs.get(),
+            d_traceRhsSolver.get(),
             d_Ap.get(),
             d_r.get(),
             d_z.get(),
             d_p.get(),
+            cudaSpmv::FactorizedOperator{},
             d_status.get(),
-            d_config.get());
+            d_config.get(),
+            amg.levelsCuda(),
+            amg.levelCount());
         return pcgExec != nullptr;
     }
 
     bool buildGraphs() {
         if (!solveStream) return false;
+        if (!buildPcgGraph()) return false;
 
-            if (!buildPcgGraph()) return false;
-
-            {
+        auto capture = [&](auto&& record, cudaGraphExec_t& exec,
+                           const char* operation) -> bool {
+            if (exec) {
+                cudaGraphExecDestroy(exec);
+                exec = nullptr;
+            }
             cudaGraph_t graph = nullptr;
-            if (!cudaUtils::cudaCheck(cudaStreamBeginCapture(solveStream, cudaStreamCaptureModeGlobal), "begin capture pre")) return false;
-            recordPrePcgSequence(solveStream);
-            if (!cudaUtils::cudaCheck(cudaStreamEndCapture(solveStream, &graph), "end capture pre")) return false;
-            if (!cudaUtils::cudaCheck(cudaGraphInstantiate(&preExec, graph, nullptr, nullptr, 0), "instantiate pre")) return false;
+            if (!cudaUtils::cudaCheck(
+                    cudaStreamBeginCapture(
+                        solveStream, cudaStreamCaptureModeGlobal),
+                    operation)) {
+                return false;
+            }
+            const bool recorded = record();
+            const cudaError_t end = cudaStreamEndCapture(solveStream, &graph);
+            if (!recorded || end != cudaSuccess || graph == nullptr) {
+                if (graph != nullptr) cudaGraphDestroy(graph);
+                return false;
+            }
+            const bool instantiated = cudaUtils::cudaCheck(
+                cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0),
+                operation);
             cudaGraphDestroy(graph);
-        }
+            return instantiated;
+        };
 
-            {
-            cudaGraph_t graph = nullptr;
-            if (!cudaUtils::cudaCheck(cudaStreamBeginCapture(solveStream, cudaStreamCaptureModeGlobal), "begin capture post AB")) return false;
-            recordPostPcgSequence(true, solveStream);
-            if (!cudaUtils::cudaCheck(cudaStreamEndCapture(solveStream, &graph), "end capture post AB")) return false;
-            if (!cudaUtils::cudaCheck(cudaGraphInstantiate(&postExecAToB, graph, nullptr, nullptr, 0), "instantiate post AB")) return false;
-            cudaGraphDestroy(graph);
-        }
-
-            {
-            cudaGraph_t graph = nullptr;
-            if (!cudaUtils::cudaCheck(cudaStreamBeginCapture(solveStream, cudaStreamCaptureModeGlobal), "begin capture post BA")) return false;
-            recordPostPcgSequence(false, solveStream);
-            if (!cudaUtils::cudaCheck(cudaStreamEndCapture(solveStream, &graph), "end capture post BA")) return false;
-            if (!cudaUtils::cudaCheck(cudaGraphInstantiate(&postExecBToA, graph, nullptr, nullptr, 0), "instantiate post BA")) return false;
-            cudaGraphDestroy(graph);
-        }
-
-        return true;
+        return capture(
+                   [&] { return recordPrePcgSequence(solveStream); },
+                   preExec, "capture heat pre-PCG graph") &&
+               capture(
+                   [&] { return recordPostPcgSequence(true, solveStream); },
+                   postExecAToB, "capture heat post-PCG A->B graph") &&
+               capture(
+                   [&] { return recordPostPcgSequence(false, solveStream); },
+                   postExecBToA, "capture heat post-PCG B->A graph");
     }
 
     void disableAdvection() {
@@ -859,39 +926,6 @@ private:
         return true;
     }
 
-    bool createTimelineSemaphore(VkSemaphore& sem) {
-        VkExportSemaphoreCreateInfo exportInfo{};
-        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
-        exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-        VkSemaphoreTypeCreateInfo typeInfo{};
-        typeInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
-        typeInfo.pNext = &exportInfo;
-        typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        typeInfo.initialValue = 0;
-        VkSemaphoreCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        createInfo.pNext = &typeInfo;
-        return vkCreateSemaphore(device, &createInfo, nullptr, &sem) == VK_SUCCESS;
-    }
-
-    bool importTimelineSemaphore(VkSemaphore vkSem, cudaExternalSemaphore_t& cudaSem) {
-        const auto getHandle = reinterpret_cast<PFN_vkGetSemaphoreWin32HandleKHR>(
-            vkGetDeviceProcAddr(device, "vkGetSemaphoreWin32HandleKHR"));
-        if (!getHandle) return false;
-        VkSemaphoreGetWin32HandleInfoKHR handleInfo{};
-        handleInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR;
-        handleInfo.semaphore = vkSem;
-        handleInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-        HANDLE handle = nullptr;
-        if (getHandle(device, &handleInfo, &handle) != VK_SUCCESS) return false;
-        cudaExternalSemaphoreHandleDesc descriptor{};
-        descriptor.type = cudaExternalSemaphoreHandleTypeTimelineSemaphoreWin32;
-        descriptor.handle.win32.handle = handle;
-        const cudaError_t result = cudaImportExternalSemaphore(&cudaSem, &descriptor);
-        if (handle) CloseHandle(handle);
-        return cudaUtils::cudaCheck(result, "import timeline semaphore");
-    }
-
     VkDevice device = VK_NULL_HANDLE;
     int cudaDevice = -1;
     cudaStream_t solveStream = nullptr;
@@ -915,18 +949,17 @@ private:
     cudaGraphExec_t advectionExec = nullptr;
     bool lastSolveRanAdvection = false;
 
-    cudaUtils::CudaBuffer<int> d_rowOffsets;
-    cudaUtils::CudaBuffer<int> d_columnIndices;
-    cudaUtils::CudaBuffer<float> d_values;
-    cudaUtils::CudaBuffer<float> d_invDiag;
     cudaUtils::CudaBuffer<float> d_traceRhs;
+    cudaUtils::CudaBuffer<float> d_traceRhsSolver;
     cudaUtils::CudaBuffer<float> d_traceSolution;
+    cudaUtils::CudaBuffer<float> d_traceSolutionPhysical;
     cudaUtils::CudaBuffer<float> d_r;
     cudaUtils::CudaBuffer<float> d_z;
     cudaUtils::CudaBuffer<float> d_p;
     cudaUtils::CudaBuffer<float> d_Ap;
     cudaUtils::CudaBuffer<cudaPcg::PcgStatus> d_status;
     cudaUtils::CudaBuffer<cudaPcg::PcgConfig> d_config;
+    cudaAmg::AmgHierarchy amg;
 
     cudaUtils::CudaBuffer<float> d_cellState;
     cudaUtils::CudaBuffer<float> d_cellCapacityOverDt;
@@ -969,6 +1002,8 @@ private:
     uint32_t cellCount = 0;
     uint32_t traceCount = 0;
     uint32_t matrixValueCount = 0;
+    std::vector<int> csrRowOffsetsPattern;
+    std::vector<int> csrColumnIndicesPattern;
     bool initialized = false;
 
     uint32_t solverMaxIterations = 200;

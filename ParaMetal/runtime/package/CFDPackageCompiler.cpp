@@ -16,6 +16,16 @@
 
 namespace runtimepackage {
 
+static_assert(static_cast<uint8_t>(CFDTimeScheme::SSPRK3) == 0u);
+static_assert(static_cast<uint8_t>(CFDTimeScheme::AB2) == 1u);
+static_assert(static_cast<uint8_t>(CFDTimeScheme::RDPK35) == 2u);
+static_assert(static_cast<uint8_t>(CFDTimeScheme::SSPRK43) == 3u);
+static_assert(static_cast<uint8_t>(CFDMomentumFlux::Upwind) == 0u);
+static_assert(static_cast<uint8_t>(CFDMomentumFlux::Central) == 1u);
+static_assert(static_cast<uint8_t>(CFDViscosityModel::ExplicitConstant) == 0u);
+static_assert(static_cast<uint8_t>(CFDReconstructionScheme::CWENOZ3) == 0u);
+static_assert(static_cast<uint8_t>(CFDReconstructionScheme::CTENOZ3) == 1u);
+
 static void sealCFDPackage(CFDPackage& package, const HashValues& authoredHashes) {
     uint64_t simulationHash = HashBuilder::start();
     HashBuilder::combine(simulationHash, authoredHashes.simulation);
@@ -27,6 +37,11 @@ static void sealCFDPackage(CFDPackage& package, const HashValues& authoredHashes
     HashBuilder::combineFloat(simulationHash, package.initialVelocity.z);
     HashBuilder::combineFloat(simulationHash, package.fixedTimeStep);
     HashBuilder::combineFloat(simulationHash, package.targetCourant);
+    HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.timeScheme));
+    HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.momentumFlux));
+    HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.viscosityModel));
+    HashBuilder::combine(
+        simulationHash, static_cast<uint64_t>(package.reconstructionScheme));
     HashBuilder::combine(simulationHash, package.active ? 1u : 0u);
 
     uint64_t displayHash = HashBuilder::start();
@@ -66,6 +81,10 @@ bool compileCFDPackage(const PackageCompileContext& context) {
     package.pressureIterations = cfd->pressureIterations;
     package.pressureTolerance = cfd->pressureTolerance;
     package.simulationDuration = cfd->simulationDuration;
+    package.timeScheme = static_cast<uint8_t>(cfd->timeScheme);
+    package.momentumFlux = static_cast<uint8_t>(cfd->momentumFlux);
+    package.viscosityModel = static_cast<uint8_t>(cfd->viscosityModel);
+    package.reconstructionScheme = static_cast<uint8_t>(cfd->reconstructionScheme);
     package.active = cfd->active;
     package.canonicalToWorldScale = units::canonicalToWorldScale(context.worldUnit);
     package.display.showStreamlines = params.preview.showStreamlines;

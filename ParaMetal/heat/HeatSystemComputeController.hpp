@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vulkan/vulkan.h>
+#include <vector_types.h>
 
 #include <cstdint>
 #include <limits>
@@ -78,32 +79,39 @@ public:
         std::unordered_map<uint64_t, std::string> serialPortNamesBySourceKey;
         std::unordered_map<uint64_t, uint32_t> serialBaudRatesBySourceKey;
         std::unordered_map<uint64_t, HeatProbeConfig> heatProbesBySourceKey;
-        std::vector<uint32_t> fragmentInstanceIds;
-        std::vector<uint32_t> fragmentSeedIds;
-        std::vector<glm::dvec3> fragmentCentroids;
-        std::vector<double> fragmentVolumes;
+        const uint32_t* inFragmentOwnerModelIds = nullptr;
+        const uint32_t* inFragmentCellIds = nullptr;
+        const glm::dvec3* inFragmentCentroids = nullptr;
+        const double* inFragmentVolumes = nullptr;
 
-        std::vector<uint32_t> faceFragmentA;
-        std::vector<uint32_t> faceFragmentB;
-        std::vector<double> faceAreasA;
-        std::vector<double> faceAreasB;
-        std::vector<glm::dvec3> faceAreaVectorsA;
-        std::vector<glm::dvec3> faceAreaVectorsB;
-        std::vector<glm::dvec3> faceMomentsA;
-        std::vector<glm::dvec3> faceMomentsB;
-        std::vector<uint8_t> faceTypes;
-        std::vector<uint32_t> faceDomainFaces;
+        const uint32_t* inFaceFragmentA = nullptr;
+        const uint32_t* inFaceFragmentB = nullptr;
+        const double* inFaceAreasA = nullptr;
+        const double* inFaceAreasB = nullptr;
+        const glm::dvec3* inFaceAreaVectorsA = nullptr;
+        const glm::dvec3* inFaceAreaVectorsB = nullptr;
+        const glm::dvec3* inFaceMomentsA = nullptr;
+        const glm::dvec3* inFaceMomentsB = nullptr;
+        const uint8_t* inFaceTypes = nullptr;
+        const uint32_t* inFaceDomainFaces = nullptr;
 
-        std::vector<uint32_t> boundaryFaceIndices;
-        std::vector<uint32_t> faceLoopOffsets;
-        std::vector<uint32_t> loopVertexOffsets;
-        std::vector<glm::dvec3> loopVertices;
+        const uint32_t* inBoundaryFaceIndices = nullptr;
 
-        std::vector<uint32_t> contactCouplingFaceA;
-        std::vector<uint32_t> contactCouplingFragmentA;
-        std::vector<uint32_t> contactCouplingFaceB;
-        std::vector<uint32_t> contactCouplingFragmentB;
-        std::vector<double> contactCouplingAreas;
+        const uint32_t* inContactCouplingFaceA = nullptr;
+        const uint32_t* inContactCouplingFragmentA = nullptr;
+        const uint32_t* inContactCouplingFaceB = nullptr;
+        const uint32_t* inContactCouplingFragmentB = nullptr;
+        const double* inContactCouplingAreas = nullptr;
+
+        const uint32_t* inSeedToSpaceIndex = nullptr;
+        const uint32_t* inSpaceToFragmentIndex = nullptr;
+
+        uint32_t inFragmentCount = 0;
+        uint32_t inFaceCount = 0;
+        uint32_t inBoundaryFaceCount = 0;
+        uint32_t inContactCouplingCount = 0;
+        uint32_t inSeedCount = 0;
+        uint32_t inSpaceFragmentCount = 0;
 
         glm::vec3 domainMin{0.0f};
         glm::vec3 domainMax{0.0f};
@@ -113,8 +121,6 @@ public:
 
         VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
         VkDeviceSize seedIdGridBufferOffset = 0;
-        std::vector<uint32_t> seedToSpaceIndex;
-        std::vector<uint32_t> spaceToFragmentIndex;
         bool hasUniqueSeedToSpaceMapping = false;
         std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
         std::unordered_map<uint32_t, bool> modelPrescribedTemperatureEnabledByRuntimeId;

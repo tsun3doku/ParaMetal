@@ -261,13 +261,10 @@ void HeatProbeRuntime::cleanup() {
 }
 
 bool HeatProbeRuntime::rebuildWeights(
-    const std::vector<FragmentCentroid>& domainCentroids,
-    const std::unordered_map<uint32_t, std::array<float, 16>>& modelLocalToWorld) {
+    const std::vector<FragmentCentroid>& domainCentroids) {
     if (domainCentroids.empty() || channels.empty()) {
         return false;
     }
-
-    (void)modelLocalToWorld;
 
     bool anyRebuilt = false;
 
@@ -356,7 +353,7 @@ bool HeatProbeRuntime::rebuildWeights(
             }
         }
 
-        std::cerr << "[HeatProbeRuntime-Diag] GMLS stencil failed for probe '" << ch.name
+        std::cerr << "[HeatProbeRuntime] GMLS stencil failed for probe '" << ch.name
                   << "' (id=" << ch.id << ") at position ("
                   << ch.worldPosition.x << ", " << ch.worldPosition.y << ", " << ch.worldPosition.z
                   << ") with support k=" << k << std::endl;

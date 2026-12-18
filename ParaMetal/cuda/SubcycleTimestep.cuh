@@ -54,7 +54,8 @@ static __global__ void finalizeSubcycleTimestepKernel(
         return;
     }
 
-    const double required = ceil(static_cast<double>(rate) * static_cast<double>(dtMacro));
+    const double required = ceil(
+        static_cast<double>(rate) * static_cast<double>(dtMacro));
     if (!isfinite(required) || required > static_cast<double>(maxCount)) {
         ts.status = SubcycleStatus::CflOverflow;
         *out = ts;
@@ -66,6 +67,114 @@ static __global__ void finalizeSubcycleTimestepKernel(
     ts.dt = dtMacro / static_cast<float>(requiredCount);
     ts.status = SubcycleStatus::Ok;
     *out = ts;
+}
+
+// Adaptive planner for device-controlled subcycling. Rates are already
+// normalized by the advective and viscous CFL limits.
+static __global__ void adaptiveSubcyclePlannerKernel(
+    const float* __restrict__ maxRate,
+    const uint32_t* __restrict__ invalidFlag,
+    const float* __restrict__ remaining,
+    const uint32_t* __restrict__ iteration,
+    uint32_t maxSubsteps,
+    float stabilityFactor,
+    SubcycleTimestep* __restrict__ out) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+
+    SubcycleTimestep ts{};
+    ts.status = SubcycleStatus::InvalidInput;
+
+    const float rate = *maxRate;
+    const float timeLeft = *remaining;
+    if (!isfinite(rate) || rate < 0.0f ||
+        !(timeLeft > 0.0f) || !isfinite(timeLeft) ||
+        maxSubsteps == 0u || iteration == nullptr ||
+        !(stabilityFactor > 0.0f) || !isfinite(stabilityFactor)) {
+        *out = ts;
+        return;
+    }
+    if (invalidFlag != nullptr && *invalidFlag != 0u) {
+        *out = ts;
+        return;
+    }
+
+    const uint32_t used = *iteration;
+    const uint32_t available = used < maxSubsteps ? maxSubsteps - used : 0u;
+    const double required = ceil(
+        double(rate) * double(timeLeft) / double(stabilityFactor));
+    if (!isfinite(required) || available == 0u ||
+        required > static_cast<double>(available)) {
+        ts.status = SubcycleStatus::CflOverflow;
+        *out = ts;
+        return;
+    }
+
+    const uint32_t count = required >= 1.0
+        ? static_cast<uint32_t>(required)
+        : 1u;
+    ts.count = count;
+    ts.dt = timeLeft / static_cast<float>(count);
+    ts.status = ts.dt > 0.0f && isfinite(ts.dt)
+        ? SubcycleStatus::Ok
+        : SubcycleStatus::InvalidInput;
+    *out = ts;
+}
+
+static __global__ void plannerGateKernel(
+    cudaGraphConditionalHandle handle,
+    const SubcycleTimestep* __restrict__ timestep,
+    const uint32_t* __restrict__ invalidFlag) {
+    if (threadIdx.x != 0) return;
+    const bool ok =
+        timestep != nullptr && timestep->status == SubcycleStatus::Ok &&
+        (invalidFlag == nullptr || *invalidFlag == 0u);
+    cudaGraphSetConditional(handle, ok ? 1u : 0u);
+}
+
+static __global__ void substepSuccessGateKernel(
+    cudaGraphConditionalHandle handle,
+    const SubcycleTimestep* __restrict__ timestep,
+    const int* __restrict__ successFlag,
+    const uint32_t* __restrict__ pressureError,
+    const uint32_t* __restrict__ momentumError) {
+    if (threadIdx.x != 0) return;
+    const bool ok =
+        timestep != nullptr && timestep->status == SubcycleStatus::Ok &&
+        successFlag != nullptr && *successFlag != 0 &&
+        pressureError != nullptr && pressureError[0] == 0u &&
+        momentumError != nullptr && momentumError[0] == 0u;
+    cudaGraphSetConditional(handle, ok ? 1u : 0u);
+}
+
+static __global__ void advanceSubcycleStateKernel(
+    float* __restrict__ remaining,
+    uint32_t* __restrict__ iteration,
+    const SubcycleTimestep* __restrict__ timestep) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    float left = *remaining - timestep->dt;
+    if (!(left > 1.0e-9f) || !isfinite(left)) left = 0.0f;
+    *remaining = left;
+    *iteration += 1u;
+}
+
+static __global__ void continueSubcycleKernel(
+    cudaGraphConditionalHandle handle,
+    const float* __restrict__ remaining,
+    const uint32_t* __restrict__ iteration,
+    uint32_t maxSubsteps,
+    const SubcycleTimestep* __restrict__ timestep,
+    const int* __restrict__ successFlag,
+    const uint32_t* __restrict__ pressureError,
+    const uint32_t* __restrict__ momentumError) {
+    if (threadIdx.x != 0) return;
+    const bool ok =
+        remaining != nullptr && *remaining > 0.0f &&
+        iteration != nullptr && *iteration < maxSubsteps &&
+        timestep != nullptr && timestep->status == SubcycleStatus::Ok &&
+        successFlag != nullptr && *successFlag != 0 &&
+        pressureError != nullptr && pressureError[0] == 0u &&
+        momentumError != nullptr && momentumError[0] == 0u;
+    cudaGraphSetConditional(handle, ok ? 1u : 0u);
 }
 
 // Block max reduction over non-negative rates with invalid-entry flagging

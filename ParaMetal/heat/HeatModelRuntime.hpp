@@ -92,10 +92,9 @@ public:
     const std::vector<glm::vec3>& getSurfacePositions() const { return surfacePositions; }
     const std::vector<glm::vec3>& getSurfaceNormals() const { return surfaceNormals; }
     const std::vector<uint32_t>& getSurfaceTriangleIndices() const { return surfaceTriangleIndices; }
-    void setHistoryBuffer(VkBuffer buffer, VkDeviceSize offset, uint32_t frameCapacity);
 
-    void initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
-    HeatSystemPlayback* getPlayback() const { return playback.get(); }
+    bool initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
+    void cleanupPlayback();    HeatSystemPlayback* getPlayback() const { return playback.get(); }
 
     bool ensureSimulationBuffers(uint32_t nodeCount);
     void cleanupSimulationBuffers();
@@ -113,7 +112,7 @@ public:
     VkDeviceSize getSurfaceGradientBufferOffset() const { return surfaceGradientBufferOffset; }
 
     bool setVolumetricPowerDensity(float powerDensity);
-    void updateHistoryDescriptorOffset(uint32_t displayFrame, VkDeviceSize frameStride, uint32_t currentFrame);
+    void updateHistoryDescriptorOffset(uint32_t displayFrame, uint32_t currentFrame);
 
 private:
     void releaseSurfaceBuffers();
@@ -152,9 +151,6 @@ private:
     VulkanExternalBuffer tempBufferB;
     CudaExternalBuffer cudaTempBufferA;
     CudaExternalBuffer cudaTempBufferB;
-    VkBuffer historyBuffer = VK_NULL_HANDLE;
-    VkDeviceSize historyBufferOffset = 0;
-    uint32_t historyBufferFrameCapacity = 0;
     uint32_t simNodeCount = 0;
     VkBuffer surfaceBuffer = VK_NULL_HANDLE;
     VkDeviceSize surfaceBufferOffset = 0;

@@ -277,6 +277,7 @@ SimTickResult SimGraphRuntime::recordAndSubmit(uint32_t renderFrameSlot) {
         return result;
     }
 
+
     // Total GPU compute work performed by this frame's nodes, each from its own
     // stream events. Nodes may overlap, so this is work done, not wall time.
     float computeMs = 0.0f;
@@ -326,6 +327,13 @@ SimTickResult SimGraphRuntime::recordAndSubmit(uint32_t renderFrameSlot) {
     std::vector<PendingRelease> pendingReleases;
     std::vector<std::vector<std::pair<VkSemaphore, uint64_t>>> addedWaits(activeNodes.size());
     std::vector<size_t> lastConsumingSubmissionByNode(nodes.size(), SIZE_MAX);
+    for (size_t nodeIndex : activeNodes) {
+        const SimNode* node = nodes[nodeIndex].node;
+        if (node->publicationReleaseSemaphore() != VK_NULL_HANDLE) {
+            lastConsumingSubmissionByNode[nodeIndex] =
+                submissionIndexByNode[nodeIndex];
+        }
+    }
 
     for (size_t connectionIndex = 0; connectionIndex < connections.size(); ++connectionIndex) {
         const SimConnection& connection = connections[connectionIndex];
@@ -375,7 +383,7 @@ SimTickResult SimGraphRuntime::recordAndSubmit(uint32_t renderFrameSlot) {
         }
 
         SimNode* producer = nodes[producerIndex].node;
-        if (!hasPublication(*producer)) {
+        if (producer->publicationReleaseSemaphore() == VK_NULL_HANDLE) {
             continue;
         }
 
@@ -400,6 +408,9 @@ SimTickResult SimGraphRuntime::recordAndSubmit(uint32_t renderFrameSlot) {
     for (const PendingRelease& release : pendingReleases) {
         release.producer->commitPublicationRelease(release.value);
         release.producer->setPublicationReleaseWait(release.value);
+    }
+    for (size_t nodeIndex : activeNodes) {
+        nodes[nodeIndex].node->onComputeSubmitted();
     }
 
     result.status = SimStatus::Ok;

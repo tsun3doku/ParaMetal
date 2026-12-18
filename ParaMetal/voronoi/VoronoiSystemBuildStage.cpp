@@ -141,9 +141,7 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
         result.seedPositions = seeds;
     }
     const std::vector<glm::vec4> resolvedSeeds = result.seedPositions;
-    if (!runtime.materializeTopology(
-            std::move(result),
-            runtimeModelIds,
+    if (!runtime.setDomainMetadata(
             boundsMin,
             boundsMax,
             gridMin,
@@ -334,6 +332,46 @@ void VoronoiSystemBuildStage::copyGpu(VoronoiProduct& product) const {
     product.globalSeedIdGridBuffer = outGlobalSeedIdGridBuffer;
     product.globalSeedIdGridBufferOffset = outGlobalSeedIdGridBufferOffset;
 
+    if (rvd) {
+        product.fragmentCellIdsCuda = rvd->fragmentCellIdsCuda();
+        product.fragmentOwnerModelIdsCuda = rvd->fragmentOwnerModelIdsCuda();
+        product.fragmentCentroidsCuda = rvd->fragmentCentroidsCuda();
+        product.fragmentVolumesCuda = rvd->fragmentVolumesCuda();
+        product.faceFragmentACuda = rvd->faceFragmentACuda();
+        product.faceFragmentBCuda = rvd->faceFragmentBCuda();
+        product.faceAreasACuda = rvd->faceAreasACuda();
+        product.faceAreasBCuda = rvd->faceAreasBCuda();
+        product.faceAreaVectorsACuda = rvd->faceAreaVectorsACuda();
+        product.faceAreaVectorsBCuda = rvd->faceAreaVectorsBCuda();
+        product.faceMomentsACuda = rvd->faceMomentsACuda();
+        product.faceMomentsBCuda = rvd->faceMomentsBCuda();
+        product.faceTypesCuda = rvd->faceTypesCuda();
+        product.faceDomainFacesCuda = rvd->faceDomainFacesCuda();
+        product.faceLoopOffsetsCuda = rvd->faceLoopOffsetsCuda();
+        product.loopVertexOffsetsCuda = rvd->loopVertexOffsetsCuda();
+        product.loopVerticesCuda = rvd->loopVerticesCuda();
+        product.cellFragmentOffsetsCuda = rvd->cellFragmentOffsetsCuda();
+        product.cellFragmentsCuda = rvd->cellFragmentsCuda();
+        product.boundaryFaceIndicesCuda = rvd->boundaryFaceIndicesCuda();
+        product.contactCouplingFaceACuda = rvd->contactCouplingFaceACuda();
+        product.contactCouplingFragmentACuda = rvd->contactCouplingFragmentACuda();
+        product.contactCouplingFaceBCuda = rvd->contactCouplingFaceBCuda();
+        product.contactCouplingFragmentBCuda = rvd->contactCouplingFragmentBCuda();
+        product.contactCouplingAreasCuda = rvd->contactCouplingAreasCuda();
+        product.fragmentToSpaceIndexCuda = rvd->fragmentToSpaceIndexCuda();
+        product.spaceToFragmentIndexCuda = rvd->spaceToFragmentIndexCuda();
+        product.seedToSpaceIndexCuda = rvd->seedToSpaceIndexCuda();
+        product.deviceFragmentCount = rvd->fragmentCountCuda();
+        product.deviceFaceCount = rvd->faceCountCuda();
+        product.deviceLoopCount = rvd->loopCountCuda();
+        product.deviceLoopVertexCount = rvd->loopVertexCountCuda();
+        product.deviceBoundaryFaceCount = rvd->boundaryFaceCountCuda();
+        product.deviceContactCouplingCount = rvd->contactCouplingCountCuda();
+        product.deviceSpaceFragmentCount = rvd->spaceFragmentCountCuda();
+        product.deviceSeedCount = rvd->seedCountCuda();
+        product.hasUniqueSeedToSpaceMapping = rvd->hasUniqueSeedToSpaceMapping();
+    }
+
     if (candidate) {
         candidate->copyGpu(product);
     }
@@ -369,6 +407,3 @@ void VoronoiSystemBuildStage::cleanup() {
 
     outCandidateNodeCount = 0;
 }
-
-
-

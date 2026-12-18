@@ -1,4 +1,4 @@
-﻿#include "VEMMeshBuilder.hpp"
+#include "VEMMeshBuilder.hpp"
 
 #include <cmath>
 #include <iostream>

@@ -2,6 +2,7 @@
 
 #include "../VoronoiConfig.hpp"
 #include "../VoronoiGpuStructs.hpp"
+#include "RVDGpuStructs.cuh"
 
 #include <array>
 #include <cstdint>
@@ -21,7 +22,6 @@ constexpr uint32_t RVDRetryPlaneCount = 128;
 constexpr uint32_t RVDRetryVertexCount = 128;
 constexpr uint32_t RVDRetryTriangleCount = 768;
 
-// overflow tier re-run at full capacity
 constexpr uint32_t RVDOverflowPlaneCount = 512;
 constexpr uint32_t RVDOverflowVertexCount = 512;
 
@@ -31,7 +31,7 @@ struct RVDConfig {
   uint32_t lloydIterations = DefaultLloydIterations;
   float lloydDamping = DefaultLloydDamping;
   float lloydVolumeThresholdFraction = DefaultLloydVolumeThresholdFraction;
-  float contactRange = DefaultContactRange; // maximum accepted physical contact gap
+  float contactRange = DefaultContactRange;
 };
 
 struct ModelGeometry {
@@ -82,16 +82,7 @@ struct FragmentFace {
 };
 
 struct RVDResult {
-  std::vector<Fragment> fragments;
-  std::vector<FragmentFace> fragmentFaces;
-  std::vector<uint32_t> faceLoopOffsets;
-  std::vector<uint32_t> loopVertexOffsets;
-  std::vector<glm::dvec3> loopVertices;
-  std::vector<ContactCoupling> contactCouplings;
-
   std::vector<glm::vec4> seedPositions;
-  std::vector<uint32_t> cellFragmentOffsets;
-  std::vector<uint32_t> cellFragments;
 };
 
 class RVD {
@@ -105,6 +96,47 @@ public:
   bool initialize(VulkanDevice &vulkanDevice);
   bool build(const RVDInput &input, const RVDConfig &config, RVDResult &result);
   void cleanup();
+
+  const uint32_t *fragmentCellIdsCuda() const;
+  const uint32_t *fragmentOwnerModelIdsCuda() const;
+  const glm::dvec3 *fragmentCentroidsCuda() const;
+  const double *fragmentVolumesCuda() const;
+  const uint32_t *faceFragmentACuda() const;
+  const uint32_t *faceFragmentBCuda() const;
+  const double *faceAreasACuda() const;
+  const double *faceAreasBCuda() const;
+  const glm::dvec3 *faceAreaVectorsACuda() const;
+  const glm::dvec3 *faceAreaVectorsBCuda() const;
+  const glm::dvec3 *faceMomentsACuda() const;
+  const glm::dvec3 *faceMomentsBCuda() const;
+  const uint8_t *faceTypesCuda() const;
+  const uint32_t *faceDomainFacesCuda() const;
+  const uint32_t *faceLoopOffsetsCuda() const;
+  const uint32_t *loopVertexOffsetsCuda() const;
+  const glm::dvec3 *loopVerticesCuda() const;
+  const uint32_t *cellFragmentOffsetsCuda() const;
+  const uint32_t *cellFragmentsCuda() const;
+  const uint32_t *boundaryFaceIndicesCuda() const;
+
+  const uint32_t *contactCouplingFaceACuda() const;
+  const uint32_t *contactCouplingFragmentACuda() const;
+  const uint32_t *contactCouplingFaceBCuda() const;
+  const uint32_t *contactCouplingFragmentBCuda() const;
+  const double *contactCouplingAreasCuda() const;
+
+  const uint32_t *fragmentToSpaceIndexCuda() const;
+  const uint32_t *spaceToFragmentIndexCuda() const;
+  const uint32_t *seedToSpaceIndexCuda() const;
+
+  uint32_t fragmentCountCuda() const;
+  uint32_t faceCountCuda() const;
+  uint32_t loopCountCuda() const;
+  uint32_t loopVertexCountCuda() const;
+  uint32_t boundaryFaceCountCuda() const;
+  uint32_t contactCouplingCountCuda() const;
+  uint32_t spaceFragmentCountCuda() const;
+  uint32_t seedCountCuda() const;
+  bool hasUniqueSeedToSpaceMapping() const;
 
 private:
   class Implementation;

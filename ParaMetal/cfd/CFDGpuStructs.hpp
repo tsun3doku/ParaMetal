@@ -2,37 +2,58 @@
 
 #include <cstdint>
 
+#include <cuda_runtime.h>
 #include <glm/glm.hpp>
 
 namespace cfd {
 
-struct FaceTopology {
-    uint32_t cellA = 0;
-    uint32_t cellB = 0;
-    float projectionWeight = 0.0f;
-    uint32_t pad = 0;
-};
-static_assert(sizeof(FaceTopology) == 16, "FaceTopology must match GPU stride");
+constexpr uint32_t IncidenceNegativeBit = 0x80000000u;
+constexpr uint32_t IncidenceFaceMask = 0x7fffffffu;
 
-struct FaceFluxVectors {
-    glm::vec3 fluxVectorA{0.0f};
-    glm::vec3 fluxVectorB{0.0f};
-};
-static_assert(sizeof(FaceFluxVectors) == 24, "FaceFluxVectors must match GPU stride");
+constexpr uint32_t ErrorInvalidBoundary = 1u << 0;
+constexpr uint32_t ErrorInvalidVolume = 1u << 1;
+constexpr uint32_t ErrorInvalidCoefficient = 1u << 2;
+constexpr uint32_t ErrorInvalidFace = 1u << 3;
+constexpr uint32_t ErrorIncompatiblePressure = 1u << 4;
+constexpr uint32_t ErrorInvalidOperator = 1u << 5;
+constexpr uint32_t ErrorInvalidBoundaryState = 1u << 6;
+constexpr uint32_t ErrorBoundaryFlux = 1u << 7;
+constexpr uint32_t ErrorInvalidCellState = 1u << 8;
+constexpr uint32_t ErrorCellContinuity = 1u << 9;
+
+#if defined(__CUDACC__)
+#define CFD_INCIDENCE_HD __host__ __device__
+#else
+#define CFD_INCIDENCE_HD
+#endif
+
+CFD_INCIDENCE_HD inline uint32_t incidenceFaceIndex(uint32_t entry) {
+    return entry & IncidenceFaceMask;
+}
+
+CFD_INCIDENCE_HD inline bool incidenceIsNegative(uint32_t entry) {
+    return (entry & IncidenceNegativeBit) != 0u;
+}
+
+#undef CFD_INCIDENCE_HD
 
 struct CFDBoundaryFaceGpu {
     uint32_t cell = 0;
     uint32_t boundaryCondition = UINT32_MAX;
     glm::vec3 areaVector{0.0f};
-    float projectionWeight = 0.0f;
+    glm::vec3 centroid{0.0f};
+    float area = 0.0f;
+    float centerDistance = 0.0f;
 };
-static_assert(sizeof(CFDBoundaryFaceGpu) == 24, "CFDBoundaryFaceGpu must match GPU stride");
+static_assert(sizeof(CFDBoundaryFaceGpu) == 40, "CFDBoundaryFaceGpu must match GPU stride");
 
 struct BoundaryConditionGpu {
     uint32_t type = 0;
     glm::vec3 velocity{0.0f};
+    float pressureReference = 0.0f;
+    uint32_t pad[3] = {};
 };
-static_assert(sizeof(BoundaryConditionGpu) == 16, "BoundaryConditionGpu must match GPU stride");
+static_assert(sizeof(BoundaryConditionGpu) == 32, "BoundaryConditionGpu must match GPU stride");
 
 struct StreamlinePushConstants {
     glm::vec4 gridMinCellSize{0.0f};

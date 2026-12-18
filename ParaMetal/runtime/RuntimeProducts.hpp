@@ -39,8 +39,6 @@ struct ModelProduct {
 
 };
 
-// Runtime view owned by RemeshSystem. GPU buffers are borrowed; CPU geometry
-// arrays are generation-owned output and remain valid while this product is published.
 struct RemeshProduct {
     uint32_t runtimeModelId = 0;
     std::vector<glm::vec3> geometryPositions;
@@ -115,15 +113,12 @@ struct RemeshProduct {
             surfaceFaceIds.size() == surfaceTriangleIndices.size() / 3u &&
             surfaceVertexIds.size() == surfacePositions.size() &&
             std::is_sorted(surfaceFaceIds.begin(), surfaceFaceIds.end()) &&
-            std::adjacent_find(surfaceFaceIds.begin(), surfaceFaceIds.end()) ==
-                surfaceFaceIds.end() &&
+            std::adjacent_find(surfaceFaceIds.begin(), surfaceFaceIds.end()) == surfaceFaceIds.end() &&
             std::is_sorted(surfaceVertexIds.begin(), surfaceVertexIds.end()) &&
-            std::adjacent_find(surfaceVertexIds.begin(), surfaceVertexIds.end()) ==
-                surfaceVertexIds.end() &&
+            std::adjacent_find(surfaceVertexIds.begin(), surfaceVertexIds.end()) == surfaceVertexIds.end() &&
             !surfaceEdgeIds.empty() &&
             std::is_sorted(surfaceEdgeIds.begin(), surfaceEdgeIds.end()) &&
-            std::adjacent_find(surfaceEdgeIds.begin(), surfaceEdgeIds.end()) ==
-                surfaceEdgeIds.end() &&
+            std::adjacent_find(surfaceEdgeIds.begin(), surfaceEdgeIds.end()) == surfaceEdgeIds.end() &&
             intrinsicTriangleBuffer != VK_NULL_HANDLE &&
             intrinsicVertexBuffer != VK_NULL_HANDLE &&
             faceIdBuffer != VK_NULL_HANDLE &&
@@ -152,8 +147,6 @@ struct RemeshProduct {
 
 };
 
-// Runtime view owned by VoronoiSystem. GPU buffers are borrowed; CPU topology
-// arrays are generation-owned output and remain valid while this product is published.
 struct VoronoiProduct {
     uint32_t candidateNodeCount = 0;
     VkBuffer candidateNeighborIndicesBuffer = VK_NULL_HANDLE;
@@ -166,43 +159,46 @@ struct VoronoiProduct {
     VkBuffer globalSeedIdGridBuffer = VK_NULL_HANDLE;
     VkDeviceSize globalSeedIdGridBufferOffset = 0;
 
-    // Generation-owned flat topology published as borrowed views.
-    const std::vector<uint32_t>* fragmentInstanceIds = nullptr;
-    const std::vector<uint32_t>* fragmentSeedIds = nullptr;
-    const std::vector<glm::dvec3>* fragmentCentroids = nullptr;
-    const std::vector<double>* fragmentVolumes = nullptr;
+    const uint32_t* fragmentCellIdsCuda = nullptr;
+    const uint32_t* fragmentOwnerModelIdsCuda = nullptr;
+    const glm::dvec3* fragmentCentroidsCuda = nullptr;
+    const double* fragmentVolumesCuda = nullptr;
+    const uint32_t* faceFragmentACuda = nullptr;
+    const uint32_t* faceFragmentBCuda = nullptr;
+    const double* faceAreasACuda = nullptr;
+    const double* faceAreasBCuda = nullptr;
+    const glm::dvec3* faceAreaVectorsACuda = nullptr;
+    const glm::dvec3* faceAreaVectorsBCuda = nullptr;
+    const glm::dvec3* faceMomentsACuda = nullptr;
+    const glm::dvec3* faceMomentsBCuda = nullptr;
+    const uint8_t* faceTypesCuda = nullptr;
+    const uint32_t* faceDomainFacesCuda = nullptr;
+    const uint32_t* faceLoopOffsetsCuda = nullptr;
+    const uint32_t* loopVertexOffsetsCuda = nullptr;
+    const glm::dvec3* loopVerticesCuda = nullptr;
+    const uint32_t* cellFragmentOffsetsCuda = nullptr;
+    const uint32_t* cellFragmentsCuda = nullptr;
+    uint32_t deviceFragmentCount = 0;
+    uint32_t deviceFaceCount = 0;
+    uint32_t deviceLoopCount = 0;
+    uint32_t deviceLoopVertexCount = 0;
+    uint32_t deviceBoundaryFaceCount = 0;
+    uint32_t deviceContactCouplingCount = 0;
+    uint32_t deviceSpaceFragmentCount = 0;
+    uint32_t deviceSeedCount = 0;
 
-    const std::vector<uint32_t>* faceFragmentA = nullptr;
-    const std::vector<uint32_t>* faceFragmentB = nullptr;
-    const std::vector<double>* faceAreasA = nullptr;
-    const std::vector<double>* faceAreasB = nullptr;
-    const std::vector<glm::dvec3>* faceAreaVectorsA = nullptr;
-    const std::vector<glm::dvec3>* faceAreaVectorsB = nullptr;
-    const std::vector<glm::dvec3>* faceMomentsA = nullptr;
-    const std::vector<glm::dvec3>* faceMomentsB = nullptr;
-    const std::vector<uint8_t>* faceTypes = nullptr;
-    const std::vector<uint32_t>* faceDomainFaces = nullptr;
+    const uint32_t* boundaryFaceIndicesCuda = nullptr;
 
-    const std::vector<uint32_t>* boundaryFaceIndices = nullptr;
-    const std::vector<uint32_t>* faceLoopOffsets = nullptr;
-    const std::vector<uint32_t>* loopVertexOffsets = nullptr;
-    const std::vector<glm::dvec3>* loopVertices = nullptr;
+    const uint32_t* contactCouplingFaceACuda = nullptr;
+    const uint32_t* contactCouplingFragmentACuda = nullptr;
+    const uint32_t* contactCouplingFaceBCuda = nullptr;
+    const uint32_t* contactCouplingFragmentBCuda = nullptr;
+    const double* contactCouplingAreasCuda = nullptr;
 
-    const std::vector<uint32_t>* contactCouplingFaceA = nullptr;
-    const std::vector<uint32_t>* contactCouplingFragmentA = nullptr;
-    const std::vector<uint32_t>* contactCouplingFaceB = nullptr;
-    const std::vector<uint32_t>* contactCouplingFragmentB = nullptr;
-    const std::vector<double>* contactCouplingAreas = nullptr;
+    const uint32_t* fragmentToSpaceIndexCuda = nullptr;
+    const uint32_t* spaceToFragmentIndexCuda = nullptr;
+    const uint32_t* seedToSpaceIndexCuda = nullptr;
 
-    const std::vector<glm::vec3>* seedPositions = nullptr;
-    const std::vector<uint32_t>* cellFragmentOffsets = nullptr;
-    const std::vector<uint32_t>* cellFragments = nullptr;
-    const std::vector<uint32_t>* instanceFragmentCounts = nullptr;
-
-    uint32_t spaceFragmentCount = 0;
-    const std::vector<uint32_t>* fragmentToSpaceIndex = nullptr;
-    const std::vector<uint32_t>* spaceToFragmentIndex = nullptr;
-    const std::vector<uint32_t>* seedToSpaceIndex = nullptr;
     bool hasUniqueSeedToSpaceMapping = false;
 
     glm::vec3 domainMin{0.0f};
@@ -223,65 +219,41 @@ struct VoronoiProduct {
     HashValues hashes{};
 
     bool isValid() const {
-        if (fragmentInstanceIds == nullptr || fragmentSeedIds == nullptr ||
-            fragmentCentroids == nullptr || fragmentVolumes == nullptr ||
-            faceFragmentA == nullptr || faceFragmentB == nullptr ||
-            faceAreasA == nullptr || faceAreasB == nullptr ||
-            faceAreaVectorsA == nullptr || faceAreaVectorsB == nullptr ||
-            faceMomentsA == nullptr || faceMomentsB == nullptr ||
-            faceTypes == nullptr || faceDomainFaces == nullptr ||
-            boundaryFaceIndices == nullptr || faceLoopOffsets == nullptr ||
-            loopVertexOffsets == nullptr || loopVertices == nullptr ||
-            contactCouplingFaceA == nullptr || contactCouplingFragmentA == nullptr ||
-            contactCouplingFaceB == nullptr || contactCouplingFragmentB == nullptr ||
-            contactCouplingAreas == nullptr || seedPositions == nullptr ||
-            cellFragmentOffsets == nullptr || cellFragments == nullptr ||
-            instanceFragmentCounts == nullptr) {
+        if (deviceFragmentCount == 0 || deviceFaceCount == 0 ||
+            deviceSeedCount == 0 || deviceSpaceFragmentCount == 0 ||
+            deviceLoopCount == 0 || deviceLoopVertexCount == 0) {
             return false;
         }
-        const size_t fragmentCount = fragmentInstanceIds->size();
-        const size_t faceCount = faceFragmentA->size();
-        if (fragmentCount == 0 || faceCount == 0 ||
-            fragmentSeedIds->size() != fragmentCount ||
-            fragmentCentroids->size() != fragmentCount ||
-            fragmentVolumes->size() != fragmentCount ||
-            faceFragmentB->size() != faceCount ||
-            faceAreasA->size() != faceCount || faceAreasB->size() != faceCount ||
-            faceAreaVectorsA->size() != faceCount || faceAreaVectorsB->size() != faceCount ||
-            faceMomentsA->size() != faceCount || faceMomentsB->size() != faceCount ||
-            faceTypes->size() != faceCount || faceDomainFaces->size() != faceCount) {
+        if (fragmentCellIdsCuda == nullptr || fragmentOwnerModelIdsCuda == nullptr ||
+            fragmentCentroidsCuda == nullptr || fragmentVolumesCuda == nullptr ||
+            faceFragmentACuda == nullptr || faceFragmentBCuda == nullptr ||
+            faceAreasACuda == nullptr || faceAreasBCuda == nullptr ||
+            faceAreaVectorsACuda == nullptr || faceAreaVectorsBCuda == nullptr ||
+            faceMomentsACuda == nullptr || faceMomentsBCuda == nullptr ||
+            faceTypesCuda == nullptr || faceDomainFacesCuda == nullptr ||
+            faceLoopOffsetsCuda == nullptr || loopVertexOffsetsCuda == nullptr ||
+            loopVerticesCuda == nullptr || cellFragmentOffsetsCuda == nullptr ||
+            cellFragmentsCuda == nullptr || fragmentToSpaceIndexCuda == nullptr ||
+            spaceToFragmentIndexCuda == nullptr || seedToSpaceIndexCuda == nullptr) {
             return false;
         }
-        if (instanceFragmentCounts->size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayVertexBuffers.size() != globalDisplayRuntimeModelIds.size() ||
+        if (deviceBoundaryFaceCount > 0 && boundaryFaceIndicesCuda == nullptr) {
+            return false;
+        }
+        if (deviceContactCouplingCount > 0 &&
+            (contactCouplingFaceACuda == nullptr ||
+             contactCouplingFragmentACuda == nullptr ||
+             contactCouplingFaceBCuda == nullptr ||
+             contactCouplingFragmentBCuda == nullptr ||
+             contactCouplingAreasCuda == nullptr)) {
+            return false;
+        }
+        if (globalDisplayVertexBuffers.size() != globalDisplayRuntimeModelIds.size() ||
             globalDisplayVertexBufferOffsets.size() != globalDisplayRuntimeModelIds.size() ||
             globalDisplayFaceIndexBuffers.size() != globalDisplayRuntimeModelIds.size() ||
             globalDisplayFaceIndexBufferOffsets.size() != globalDisplayRuntimeModelIds.size() ||
             globalDisplayCandidateBuffers.size() != globalDisplayRuntimeModelIds.size() ||
             globalDisplayCandidateBufferOffsets.size() != globalDisplayRuntimeModelIds.size()) {
-            return false;
-        }
-        if (faceLoopOffsets->size() != faceCount + 1u ||
-            loopVertexOffsets->empty() ||
-            loopVertexOffsets->size() != size_t(faceLoopOffsets->back()) + 1u ||
-            loopVertices->size() != loopVertexOffsets->back()) {
-            return false;
-        }
-        if (cellFragmentOffsets->size() != seedPositions->size() + 1u ||
-            cellFragmentOffsets->back() != cellFragments->size()) {
-            return false;
-        }
-        if (fragmentToSpaceIndex == nullptr || spaceToFragmentIndex == nullptr ||
-            fragmentToSpaceIndex->size() != fragmentCount ||
-            spaceToFragmentIndex->size() != spaceFragmentCount) {
-            return false;
-        }
-        if (hasUniqueSeedToSpaceMapping) {
-            if (seedToSpaceIndex == nullptr ||
-                seedToSpaceIndex->size() != seedPositions->size()) {
-                return false;
-            }
-        } else if (seedToSpaceIndex != nullptr) {
             return false;
         }
         if (!(volumeGridDim.x >= 2 && volumeGridDim.y >= 2 && volumeGridDim.z >= 2) ||
@@ -333,8 +305,6 @@ struct HeatProduct {
 // Borrowed view, owned by CFDSystem
 struct CFDProduct {
     uint32_t fluidNodeCount = 0;
-    std::vector<uint32_t> globalFragmentToFluidNode;
-
     VkBuffer faceFluxBuffer = VK_NULL_HANDLE;
     VkDeviceSize faceFluxBufferSize = 0;
     VkDeviceSize faceFluxBufferOffset = 0;

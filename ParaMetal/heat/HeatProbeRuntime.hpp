@@ -46,8 +46,7 @@ public:
         const std::vector<HeatProbeConfigItem>& items);
 
     bool rebuildWeights(
-        const std::vector<FragmentCentroid>& domainCentroids,
-        const std::unordered_map<uint32_t, std::array<float, 16>>& modelLocalToWorld);
+        const std::vector<FragmentCentroid>& domainCentroids);
 
     void sample(const std::unordered_map<uint32_t, std::vector<float>>& temperaturesByModel);
     void updateServer();

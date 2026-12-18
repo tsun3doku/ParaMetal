@@ -1,4 +1,4 @@
-﻿#include "ViewportMailbox.hpp"
+#include "ViewportMailbox.hpp"
 
 #include <QtCore/QtGlobal>
 

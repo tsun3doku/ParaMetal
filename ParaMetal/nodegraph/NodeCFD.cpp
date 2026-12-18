@@ -36,8 +36,10 @@ static NodeTypeDefinition buildCFDNode() {
             {nodegraphparams::cfd::VelocityY, "Initial Velocity Y (m/s)", NodeGraphParamType::Float, 0.0, 0, false, "", false},
             {nodegraphparams::cfd::VelocityZ, "Initial Velocity Z (m/s)", NodeGraphParamType::Float, 0.0, 0, false, "", false},
             {nodegraphparams::cfd::PressureIterations, "Pressure Iterations", NodeGraphParamType::Int, 200.0, 200, false, "", false},
-            {nodegraphparams::cfd::PressureTolerance, "Pressure Tolerance", NodeGraphParamType::Float, 1e-4, 0, false, "", false},
+            {nodegraphparams::cfd::PressureTolerance, "Pressure Tolerance", NodeGraphParamType::Float, CFDNodeParams::DefaultPressureTolerance, 0, false, "", false},
             {nodegraphparams::cfd::Duration, "Simulation Duration (s)", NodeGraphParamType::Float, 10.0, 0, false, "", false},
+            makeEnumParamDefinition(nodegraphparams::cfd::TimeScheme, "Time Scheme", "SSPRK43", {"RK35", "SSPRK33", "SSPRK43"}),
+            makeEnumParamDefinition(nodegraphparams::cfd::ReconstructionScheme, "Reconstruction Scheme", "CWENOZ3", {"CWENOZ3", "CTENOZ3"}),
 
             {nodegraphparams::cfd::ShowStreamlines, "Show Streamlines", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
             {nodegraphparams::cfd::ShowDomainBox, "Show Domain Box", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
@@ -122,6 +124,8 @@ void NodeCFD::execute(NodeKernelEval& eval) const {
     cfdData.pressureIterations = static_cast<int>(params.pressureIterations);
     cfdData.pressureTolerance = static_cast<float>(params.pressureTolerance);
     cfdData.simulationDuration = static_cast<float>(params.simulationDuration);
+    cfdData.timeScheme = params.timeScheme;
+    cfdData.reconstructionScheme = params.reconstructionScheme;
     cfdData.initialVelocity = params.initialVelocity;
 
     for (std::size_t outputIndex = 0; outputIndex < eval.outputs.size() && outputIndex < eval.node.outputs.size(); ++outputIndex) {
@@ -156,6 +160,9 @@ HashValues NodeCFD::computeOutputHashes(const NodeKernelHash& hash) const {
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.pressureIterations));
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.pressureTolerance));
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.simulationDuration));
+    HashBuilder::combine(simulationHash, static_cast<uint64_t>(params.timeScheme));
+    HashBuilder::combine(
+        simulationHash, static_cast<uint64_t>(params.reconstructionScheme));
     HashBuilder::combinePod(simulationHash, params.initialVelocity);
     HashBuilder::combine(simulationHash, static_cast<uint64_t>(params.enabled ? 1u : 0u));
 

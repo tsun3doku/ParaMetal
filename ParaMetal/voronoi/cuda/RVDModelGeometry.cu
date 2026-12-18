@@ -505,8 +505,7 @@ bool buildWindingSolidMask(
     return false;
   }
 
-  // The mask means "inside or touching a solid", so a displayed slice never
-  // fills a wall's cross-section.
+  // The mask means "inside or touching a solid" so slices never fill a wall's cross-section.
   DeviceVoxelGrid occupancyGrid{};
   occupancyGrid.gridMin = gridMin;
   occupancyGrid.scale = 1.0f;

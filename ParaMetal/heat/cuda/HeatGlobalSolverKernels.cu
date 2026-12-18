@@ -26,28 +26,6 @@ __global__ void gatherTemperaturesKernel(
 }
 
 
-__global__ void computeInvDiagKernel(
-    uint32_t totalNodes,
-    const int* __restrict__ rowOffsets,
-    const int* __restrict__ columnIndices,
-    const float* __restrict__ values,
-    float* __restrict__ invDiag) {
-    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= totalNodes) return;
-    float diag = 1.0f;
-    const int rowStart = rowOffsets[i];
-    const int rowEnd = rowOffsets[i + 1];
-    for (int j = rowStart; j < rowEnd; ++j) {
-        if (columnIndices[j] == int(i)) {
-            diag = values[j];
-            break;
-        }
-    }
-    invDiag[i] = (fabsf(diag) > 1e-12f) ? (1.0f / diag) : 1.0f;
-}
-
-
-
 __global__ void scatterTemperaturesKernel(
     const float* __restrict__ cellState,
     const uint32_t* __restrict__ scatterSolverNodeIds,

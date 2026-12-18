@@ -1,20 +1,17 @@
 #pragma once
 
 #include <cstdint>
-#include <vector>
 
 #include <cuda_runtime.h>
 #include <glm/glm.hpp>
 
 #include "../cuda/CudaBuffer.cuh"
-#include "CFDGpuStructs.hpp"
 #include "CFDRuntime.hpp"
 
 namespace cfd {
 
 constexpr uint32_t ReconCentralNeighborLimit = 20u;
 constexpr uint32_t ReconDirectionalCandidateLimit = 8u;
-constexpr uint32_t ReconDirectionalNeighborLimit = 12u;
 constexpr uint32_t ReconQuadraticUnknownCount = 9u;
 constexpr uint32_t ReconLinearUnknownCount = 3u;
 
@@ -22,102 +19,68 @@ struct ReconCellGeometry {
     double3 centroid{0.0, 0.0, 0.0};
     double volume = 0.0;
     double h = 0.0;
-    double s[6] = {};  // unnormalized second moments about the centroid
-    double m2[6] = {}; // s / volume
-    double q[6] = {};  // m2 / (h * h)
+    double m2[6] = {};
 };
 
-struct ReconFaceGeometry {
-    double3 centroid{0.0, 0.0, 0.0};
-    double area = 0.0;
-    double m2[6] = {}; // area-averaged second moments about the centroid
-};
-
-struct ReconFinalCoefficients {
-    float c[3][ReconQuadraticUnknownCount] = {};
-    uint32_t valid = 0u;
-    uint32_t pad[3] = {};
+enum class ReconstructionScheme : uint32_t {
+    Cwenoz3 = 0u,
+    Ctenoz3 = 1u,
 };
 
 class CFDReconstruction {
 public:
+    void setScheme(ReconstructionScheme scheme) { reconstructionScheme = scheme; }
+    ReconstructionScheme scheme() const { return reconstructionScheme; }
+
     bool build(
         const CFDRuntime& runtime,
-        const std::vector<glm::dvec3>& fragmentCentroids,
-        const std::vector<double>& fragmentVolumes,
-        const std::vector<uint32_t>& faceFragmentA,
-        const std::vector<uint32_t>& faceFragmentB,
-        const std::vector<double>& faceAreasA,
-        const std::vector<double>& faceAreasB,
-        const std::vector<glm::dvec3>& faceAreaVectorsA,
-        const std::vector<glm::dvec3>& faceAreaVectorsB,
-        const std::vector<uint32_t>& faceLoopOffsets,
-        const std::vector<uint32_t>& loopVertexOffsets,
-        const std::vector<glm::dvec3>& loopVertices,
-        const std::vector<uint32_t>& globalFragmentToFluidNode,
-        const std::vector<uint32_t>& fluidNodeToGlobalFragment,
+        const glm::dvec3* fragmentCentroids,
+        const double* fragmentVolumes,
+        const uint32_t* faceFragmentA,
+        const double* faceAreasA,
+        const double* faceAreasB,
+        const glm::dvec3* faceAreaVectorsA,
+        const glm::dvec3* faceAreaVectorsB,
+        const glm::dvec3* faceMomentsA,
+        const glm::dvec3* faceMomentsB,
+        const uint32_t* faceLoopOffsets,
+        const uint32_t* loopVertexOffsets,
+        const glm::dvec3* loopVertices,
+        uint32_t domainFaceCount,
+        uint32_t loopCount,
+        uint32_t loopVertexCount,
         cudaStream_t stream = nullptr);
 
-    bool computeCoefficients(
-        const glm::vec4* cellAverages,
-        const double* referenceVelocity,
+    bool reconstruct(
+        const glm::vec4* velocity,
+        float* outCoefficients,
+        uint32_t* error,
         cudaStream_t stream = nullptr);
-
-    cudaError_t appendCoefficientsNode(
-        cudaGraph_t graph,
-        cudaGraphNode_t& prev,
-        const glm::vec4* cellAverages,
-        const double* referenceVelocity);
 
     void reset();
 
-    bool ready() const { return cellCount_ > 0u; }
-    uint32_t cellCount() const { return cellCount_; }
-    uint32_t faceCount() const { return faceCount_; }
+    bool ready() const { return builtCellCount > 0u; }
 
     const cudaUtils::CudaBuffer<ReconCellGeometry>& cellGeometry() const {
-        return d_cellGeometry_;
+        return d_cellGeometry;
     }
-    const cudaUtils::CudaBuffer<ReconFaceGeometry>& faceGeometry() const {
-        return d_faceGeometry_;
+    const cudaUtils::CudaBuffer<float>& faceConvectiveMoments() const {
+        return d_faceConvectiveMoments;
     }
-    const cudaUtils::CudaBuffer<ReconFinalCoefficients>& coefficients() const {
-        return d_coefficients_;
-    }
-
-    bool downloadInvalidCoefficientCount(uint32_t& count, cudaStream_t stream) const;
 
 private:
-    bool verifyReconstruction(
-        const std::vector<double>& faceAreasA,
-        const std::vector<double>& faceAreasB,
-        const std::vector<glm::dvec3>& faceAreaVectorsA,
-        const std::vector<glm::dvec3>& faceAreaVectorsB,
-        const std::vector<uint32_t>& faceLoopOffsets,
-        const std::vector<uint32_t>& loopVertexOffsets,
-        const std::vector<double3>& cellCentroids,
-        const std::vector<uint32_t>& faceNodeA,
-        const std::vector<uint32_t>& faceNodeB,
-        const std::vector<double3>& faceNormals,
-        const std::vector<uint32_t>& fineFaceGlobal,
-        const std::vector<double3>& loopVertices,
-        cudaStream_t stream);
+    ReconstructionScheme reconstructionScheme = ReconstructionScheme::Cwenoz3;
+    uint32_t builtCellCount = 0u;
 
-    uint32_t cellCount_ = 0u;
-    uint32_t faceCount_ = 0u;
-    uint32_t domainFaceCount_ = 0u;
-
-    cudaUtils::CudaBuffer<uint32_t> d_centralCount_;
-    cudaUtils::CudaBuffer<uint32_t> d_centralNeighbor_;
-    cudaUtils::CudaBuffer<float> d_centralOp_;
-    cudaUtils::CudaBuffer<uint32_t> d_directionalCount_;
-    cudaUtils::CudaBuffer<uint32_t> d_directionalNeighborCount_;
-    cudaUtils::CudaBuffer<uint32_t> d_directionalNeighbor_;
-    cudaUtils::CudaBuffer<float> d_directionalOp_;
-    cudaUtils::CudaBuffer<ReconCellGeometry> d_cellGeometry_;
-    cudaUtils::CudaBuffer<ReconFaceGeometry> d_faceGeometry_;
-    cudaUtils::CudaBuffer<ReconFinalCoefficients> d_coefficients_;
-    cudaUtils::CudaBuffer<uint32_t> d_diagnostics_;
+    cudaUtils::CudaBuffer<uint32_t> d_centralCount;
+    cudaUtils::CudaBuffer<uint32_t> d_centralNeighbor;
+    cudaUtils::CudaBuffer<float> d_centralOp;
+    cudaUtils::CudaBuffer<uint32_t> d_directionalCount;
+    cudaUtils::CudaBuffer<uint32_t> d_directionalNeighbor;
+    cudaUtils::CudaBuffer<float> d_directionalOp;
+    cudaUtils::CudaBuffer<float> d_runtimeMoments;
+    cudaUtils::CudaBuffer<ReconCellGeometry> d_cellGeometry;
+    cudaUtils::CudaBuffer<float> d_faceConvectiveMoments;
 };
 
 } // namespace cfd

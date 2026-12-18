@@ -27,10 +27,18 @@ MemoryPool::MemoryPool(VulkanDevice& vulkanDevice, VkDeviceSize size, VkBufferUs
     VkMemoryRequirements memReqs;
     vkGetBufferMemoryRequirements(vulkanDevice.getDevice(), buffer, &memReqs);
 
+    uint32_t memoryTypeIndex = 0;
+    if (!vulkanDevice.findMemoryType(memReqs.memoryTypeBits, memProps, memoryTypeIndex)) {
+        std::cerr << "[MemoryPool] Failed to find memory type" << std::endl;
+        vkDestroyBuffer(vulkanDevice.getDevice(), buffer, nullptr);
+        buffer = VK_NULL_HANDLE;
+        return;
+    }
+
     VkMemoryAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocInfo.allocationSize = memReqs.size;
-    allocInfo.memoryTypeIndex = vulkanDevice.findMemoryType(memReqs.memoryTypeBits, memProps);
+    allocInfo.memoryTypeIndex = memoryTypeIndex;
 
     result = vkAllocateMemory(vulkanDevice.getDevice(), &allocInfo, nullptr, &memory);
     if (result != VK_SUCCESS) {
@@ -41,10 +49,27 @@ MemoryPool::MemoryPool(VulkanDevice& vulkanDevice, VkDeviceSize size, VkBufferUs
         return;
     }
 
-    vkBindBufferMemory(vulkanDevice.getDevice(), buffer, memory, 0);
+    result = vkBindBufferMemory(vulkanDevice.getDevice(), buffer, memory, 0);
+    if (result != VK_SUCCESS) {
+        std::cerr << "[MemoryPool] Failed to bind buffer memory" << std::endl;
+        vkFreeMemory(vulkanDevice.getDevice(), memory, nullptr);
+        vkDestroyBuffer(vulkanDevice.getDevice(), buffer, nullptr);
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        return;
+    }
 
     if (memProps & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
-        vkMapMemory(vulkanDevice.getDevice(), memory, 0, poolSize, 0, &mappedPtr);
+        result = vkMapMemory(vulkanDevice.getDevice(), memory, 0, poolSize, 0, &mappedPtr);
+        if (result != VK_SUCCESS) {
+            std::cerr << "[MemoryPool] Failed to map memory" << std::endl;
+            mappedPtr = nullptr;
+            vkFreeMemory(vulkanDevice.getDevice(), memory, nullptr);
+            vkDestroyBuffer(vulkanDevice.getDevice(), buffer, nullptr);
+            buffer = VK_NULL_HANDLE;
+            memory = VK_NULL_HANDLE;
+                return;
+        }
     }
 
     // Initialize buddy free lists: one big free block at maxOrder

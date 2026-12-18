@@ -71,7 +71,8 @@ Item {
             minimum: root.minimum
             maximum: root.maximum
             hasRange: root.hasRange
-            decimals: root.decimals
+            stepDecimals: root.decimals
+            integerValue: root.decimals === 0
             step: root.step
             onValueEdited: val => root.valueEdited(val)
         }

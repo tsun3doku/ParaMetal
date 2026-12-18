@@ -76,7 +76,8 @@ void CFDOverlayRenderer::rebuildBindings() {
             config.velocityBuffer != VK_NULL_HANDLE &&
             config.gradientBuffer != VK_NULL_HANDLE &&
             config.centroidBuffer != VK_NULL_HANDLE &&
-            config.sliceGeometry != nullptr) {
+            config.sliceFaceFragmentACuda != nullptr &&
+            config.sliceFragmentToSpaceIndexCuda != nullptr) {
             CFDSliceRenderer::RenderBinding binding{};
             binding.bindingKey = socketKey;
             binding.velocityBuffer = config.velocityBuffer;
@@ -95,7 +96,19 @@ void CFDOverlayRenderer::rebuildBindings() {
             binding.planeAxis = static_cast<uint32_t>(std::clamp(config.sliceAxis, 0, 2));
             binding.planeFraction = std::clamp(config.slicePosition, 0.0f, 1.0f);
             binding.showWireframe = config.showSliceWireframe;
-            binding.sliceGeometry = config.sliceGeometry;
+            binding.faceFragmentACuda = config.sliceFaceFragmentACuda;
+            binding.faceFragmentBCuda = config.sliceFaceFragmentBCuda;
+            binding.faceAreaVectorACuda = config.sliceFaceAreaVectorACuda;
+            binding.faceAreaVectorBCuda = config.sliceFaceAreaVectorBCuda;
+            binding.faceLoopOffsetsCuda = config.sliceFaceLoopOffsetsCuda;
+            binding.loopVertexOffsetsCuda = config.sliceLoopVertexOffsetsCuda;
+            binding.loopVerticesCuda = config.sliceLoopVerticesCuda;
+            binding.fragmentToSpaceIndexCuda = config.sliceFragmentToSpaceIndexCuda;
+            binding.fragmentCount = config.sliceFragmentCount;
+            binding.faceCount = config.sliceFaceCount;
+            binding.loopCount = config.sliceLoopCount;
+            binding.loopVertexCount = config.sliceLoopVertexCount;
+            binding.sliceGeometryHash = config.sliceGeometryHash;
 
             sliceBindings.push_back(binding);
         }

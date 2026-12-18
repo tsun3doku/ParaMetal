@@ -1,7 +1,6 @@
 #pragma once
 
 #include "hash/HashBuilder.hpp"
-#include "cfd/CFDSliceGeometry.hpp"
 
 #include <array>
 #include <cstdint>
@@ -25,7 +24,19 @@ public:
         int sliceAxis = 0;
         float slicePosition = 0.5f;
         bool showSliceWireframe = false;
-        std::shared_ptr<const cfd::CFDSliceGeometrySource> sliceGeometry;
+        const uint32_t* sliceFaceFragmentACuda = nullptr;
+        const uint32_t* sliceFaceFragmentBCuda = nullptr;
+        const glm::dvec3* sliceFaceAreaVectorACuda = nullptr;
+        const glm::dvec3* sliceFaceAreaVectorBCuda = nullptr;
+        const uint32_t* sliceFaceLoopOffsetsCuda = nullptr;
+        const uint32_t* sliceLoopVertexOffsetsCuda = nullptr;
+        const glm::dvec3* sliceLoopVerticesCuda = nullptr;
+        const uint32_t* sliceFragmentToSpaceIndexCuda = nullptr;
+        uint32_t sliceFragmentCount = 0;
+        uint32_t sliceFaceCount = 0;
+        uint32_t sliceLoopCount = 0;
+        uint32_t sliceLoopVertexCount = 0;
+        uint64_t sliceGeometryHash = 0;
         bool authoredActive = false;
         bool active = false;
         float canonicalToWorldScale = 1.0f;

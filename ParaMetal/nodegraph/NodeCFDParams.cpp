@@ -11,8 +11,28 @@ CFDNodeParams readCFDNodeParams(const NodeGraphNode& node) {
     params.initialVelocity.y = static_cast<float>(NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::VelocityY, 0.0));
     params.initialVelocity.z = static_cast<float>(NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::VelocityZ, 0.0));
     params.pressureIterations = NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::PressureIterations, 200.0);
-    params.pressureTolerance = NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::PressureTolerance, 1e-4);
+    params.pressureTolerance = NodeParamUtils::readFloatParam(
+        node, nodegraphparams::cfd::PressureTolerance,
+        CFDNodeParams::DefaultPressureTolerance);
     params.simulationDuration = NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::Duration, 10.0);
+    const int timeScheme = NodeParamUtils::readEnumParam(node, nodegraphparams::cfd::TimeScheme, 2);
+    switch (timeScheme) {
+    case 0:
+        params.timeScheme = CFDTimeScheme::RDPK35;
+        break;
+    case 2:
+        params.timeScheme = CFDTimeScheme::SSPRK43;
+        break;
+    case 1:
+    default:
+        params.timeScheme = CFDTimeScheme::SSPRK3;
+        break;
+    }
+    params.reconstructionScheme =
+        NodeParamUtils::readEnumParam(
+            node, nodegraphparams::cfd::ReconstructionScheme, 0) == 1
+            ? CFDReconstructionScheme::CTENOZ3
+            : CFDReconstructionScheme::CWENOZ3;
     params.preview.showStreamlines = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowStreamlines, false);
     params.preview.showDomainBox = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowDomainBox, false);
     params.preview.showVelocityPalette = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowVelocityPalette, false);

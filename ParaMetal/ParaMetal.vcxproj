@@ -25,7 +25,7 @@
     <RootNamespace>ParaMetal</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <Keyword>QtVS_v304</Keyword>
-    <CudaToolkitDir>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\</CudaToolkitDir>
+    <CudaToolkitDir>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\</CudaToolkitDir>
     <QtMsBuild Condition="'$(QtMsBuild)'=='' OR !Exists('$(QtMsBuild)\qt.targets')">$(MSBuildProjectDirectory)\QtMsBuild</QtMsBuild>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
@@ -35,7 +35,7 @@
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
-    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir>$(SolutionDir)$(Platform)\$(Configuration)\obj\$(ProjectName)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
@@ -43,14 +43,14 @@
     <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
-    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir>$(SolutionDir)$(Platform)\$(Configuration)\obj\$(ProjectName)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
-    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir>$(SolutionDir)$(Platform)\$(Configuration)\obj\$(ProjectName)\</IntDir>
     <VCToolsVersion>14.38.33130</VCToolsVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
@@ -59,7 +59,7 @@
     <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
-    <IntDir>$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir>$(SolutionDir)$(Platform)\$(Configuration)\obj\$(ProjectName)\</IntDir>
     <VCToolsVersion>14.38.33130</VCToolsVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -90,7 +90,7 @@
     <Exec Command="xcopy /y /e /i &quot;$(ProjectDir)resources&quot; &quot;$(OutDir)resources&quot;" />
   </Target>
   <ImportGroup Label="ExtensionSettings">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.3.props" />
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.9.props" />
   </ImportGroup>
   <ImportGroup Label="Shared">
   </ImportGroup>
@@ -113,9 +113,11 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <IncludePath>$(SolutionDir)ParaMetal\libs;$(IncludePath)</IncludePath>
+    <LocalDebuggerEnvironment>PATH=$(CudaToolkitDir)bin;$(PATH)</LocalDebuggerEnvironment>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <IncludePath>$(SolutionDir)ParaMetal\libs;$(IncludePath)</IncludePath>
+    <LocalDebuggerEnvironment>PATH=$(CudaToolkitDir)bin;$(PATH)</LocalDebuggerEnvironment>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -154,7 +156,7 @@
       <PreprocessorDefinitions>
       </PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/nanoflann;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/nanoflann;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -165,7 +167,7 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\lib\x64;$(ProjectDir)libs/glfw-3.4.bin.WIN64/lib-vc2022;$(VULKAN_SDK)/Lib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\lib\x64;$(ProjectDir)libs/glfw-3.4.bin.WIN64/lib-vc2022;$(VULKAN_SDK)/Lib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>cudart.lib;vulkan-1.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
@@ -204,7 +206,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <OpenMPSupport>true</OpenMPSupport>
@@ -218,8 +220,8 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
       <SubSystem>Console</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <GenerateDebugInformation>false</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\lib\x64;$(ProjectDir)libs/glfw-3.4.bin.WIN64/lib-vc2022;$(VULKAN_SDK)/Lib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <GenerateDebugInformation>DebugFull</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\lib\x64;$(ProjectDir)libs/glfw-3.4.bin.WIN64/lib-vc2022;$(VULKAN_SDK)/Lib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>cudart.lib;vulkan-1.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
@@ -258,6 +260,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
       <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>-std=c++17 --expt-relaxed-constexpr %(AdditionalOptions)</AdditionalOptions>
       <GPUDebugInfo Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</GPUDebugInfo>
+      <GenerateLineInfo Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</GenerateLineInfo>
     </CudaCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -324,9 +327,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="scene\SceneController.cpp" />
     <ClCompile Include="vulkan\MemoryPool.cpp" />
     <ClCompile Include="mesh\\remesher\\CommonSubdivision.cpp" />
-    <ClCompile Include="cfd\CFDTopology.cpp" />
     <ClCompile Include="cfd\CFDRuntime.cpp" />
-    <ClCompile Include="cfd\CFDProjectionSolver.cpp" />
     <ClCompile Include="cfd\CFDSystem.cpp" />
     <ClCompile Include="cfd\CFDStreamlineStage.cpp" />
     <ClCompile Include="cfd\CFDSystemComputeController.cpp" />
@@ -334,10 +335,26 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="heat\cuda\HeatGlobalSolverKernels.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolver.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolverKernels.cu" />
-    <CudaCompile Include="cfd\cuda\CFDReconstruction.cu" />
+    <CudaCompile Include="cfd\cuda\momentum\CFDMomentum.cu" />
+    <CudaCompile Include="cfd\cuda\pressure\CFDProjection.cu" />
+    <CudaCompile Include="cfd\cuda\pressure\CFDPressure.cu" />
+    <CudaCompile Include="cfd\cuda\time\CFDTimeIntegration.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\Rk35.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\SspRk33.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\SspRk43.cu" />
+    <CudaCompile Include="cfd\cuda\time\CFDSubcycleRates.cu" />
+    <CudaCompile Include="cfd\cuda\momentum\schemes\MomentumFlux.cu" />
+    <CudaCompile Include="cfd\cuda\viscosity\CFDViscosity.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\CFDReconstruction.cu" />
+    <CudaCompile Include="cfd\cuda\CFDTopology.cu" />
+    <CudaCompile Include="cfd\cuda\CFDSliceGeometry.cu" />
+    <CudaCompile Include="cuda\SpatialHash.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\schemes\CWENOZ3.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\schemes\CTENOZ3.cu" />
     <CudaCompile Include="cuda\CudaExternalBuffer.cu" />
     <CudaCompile Include="cuda\CudaVulkanDevice.cu" />
-    <CudaCompile Include="cuda\CudaPcg.cu" />
+    <CudaCompile Include="cuda\amg\CudaAmgSolver.cu" />
+    <CudaCompile Include="cuda\amg\CudaAmgSetup.cu" />
     <CudaCompile Include="cuda\VoxelGrid.cu" />
     <CudaCompile Include="cuda\DomainMoments.cu" />
     <CudaCompile Include="voronoi\cuda\RVD.cu">
@@ -352,7 +369,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="voronoi\cuda\RVDSurfacePartition.cu" />
     <CudaCompile Include="voronoi\cuda\RVDModelGeometry.cu" />
     <CudaCompile Include="voronoi\cuda\RVDLloyd.cu" />
-    <CudaCompile Include="voronoi\cuda\RVDValidation.cu" />
     <CudaCompile Include="voronoi\cuda\RVDFragments.cu" />
     <CudaCompile Include="voronoi\cuda\RVDAgglomeration.cu" />
     <CudaCompile Include="voronoi\cuda\KNNNeighbors.cu">
@@ -403,7 +419,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="renderers\SurfaceVectorRenderer.cpp" />
     <ClCompile Include="renderers\StreamlineRenderer.cpp" />
     <ClCompile Include="renderers\CFDSliceRenderer.cpp" />
-    <ClCompile Include="cfd\CFDSliceGeometry.cpp" />
     <ClCompile Include="renderers\HeatBoxRenderer.cpp" />
     <ClCompile Include="renderers\ProbeMarkerRenderer.cpp" />
     <ClCompile Include="heat\HeatModelRuntime.cpp" />
@@ -672,10 +687,21 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="heat\HeatBoundaryConditions.hpp" />
     <ClInclude Include="heat\cuda\HeatGlobalSolverKernels.cuh" />
     <ClInclude Include="cfd\cuda\CFDSolverKernels.cuh" />
+    <ClInclude Include="cfd\cuda\momentum\CFDMomentumKernels.cuh" />
+    <ClInclude Include="cfd\cuda\viscosity\CFDViscosity.cuh" />
+    <ClInclude Include="cfd\cuda\reconstruction\CFDReconstructionKernels.cuh" />
+    <ClInclude Include="cfd\cuda\time\CFDTimeIntegration.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\Rk35.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\SspRk33.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\SspRk43.cuh" />
+    <ClInclude Include="cfd\cuda\time\CFDSubcycleRates.cuh" />
     <ClInclude Include="cfd\CFDBoundaryConditions.hpp" />
     <ClInclude Include="cfd\CFDGpuStructs.hpp" />
     <ClInclude Include="cuda\CudaExternalBuffer.hpp" />
-    <ClInclude Include="cuda\CudaPcg.cuh" />
+    <ClInclude Include="cuda\amg\CudaAmgSolver.cuh" />
+    <ClInclude Include="cuda\amg\CudaAmgSpmv.cuh" />
+    <ClInclude Include="cuda\amg\CudaAmgHierarchy.cuh" />
+    <ClInclude Include="cuda\amg\CudaAmgCycle.cuh" />
     <ClInclude Include="domain\GeometryData.hpp" />
     <ClInclude Include="domain\GroupData.hpp" />
     <ClInclude Include="domain\HeatData.hpp" />
@@ -843,7 +869,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="cfd\CFDSliceGeometry.hpp" />
     <ClInclude Include="cfd\CFDReconstruction.hpp" />
     <ClInclude Include="cfd\CFDSolver.hpp" />
-    <ClInclude Include="cfd\CFDProjectionSolver.hpp" />
     <ClInclude Include="cfd\CFDRuntime.hpp" />
     <ClInclude Include="cfd\CFDSystem.hpp" />
     <ClInclude Include="cfd\CFDStreamlineStage.hpp" />
@@ -928,6 +953,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="cuda\CudaCheck.cuh" />
     <ClInclude Include="cuda\CudaBuffer.cuh" />
     <ClInclude Include="cuda\CudaMath.cuh" />
+    <ClInclude Include="cuda\SpatialHash.cuh" />
     <ClInclude Include="cuda\GeometryMoments.cuh" />
     <ClInclude Include="cuda\DomainMoments.cuh" />
     <ClInclude Include="cuda\CudaEvent.cuh" />
@@ -941,6 +967,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="voronoi\cuda\RVDFaceCut.cuh" />
     <ClInclude Include="voronoi\cuda\RVDContact.cuh" />
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.hpp" />
+    <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
     <ClInclude Include="voronoi\cuda\RVDFragments.cuh" />
     <ClInclude Include="voronoi\cuda\RVDAgglomeration.cuh" />
     <ClInclude Include="voronoi\cuda\RVDBaseFacePartition.cuh" />
@@ -949,7 +976,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="voronoi\cuda\RVDLloyd.cuh" />
     <ClInclude Include="voronoi\cuda\RVDStatus.cuh" />
     <ClInclude Include="voronoi\cuda\RVDHostUtils.cuh" />
-    <ClInclude Include="voronoi\cuda\RVDValidation.hpp" />
     <ClInclude Include="voronoi\cuda\ConvexCell.cuh" />
     <ClInclude Include="voronoi\cuda\KNNNeighbors.hpp" />
     <ClInclude Include="voronoi\cuda\KNNNeighbors.cuh" />
@@ -1009,14 +1035,12 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(QtMsBuild)\qt.targets" Condition="Exists('$(QtMsBuild)\qt.targets')" />
   <ImportGroup Label="ExtensionTargets">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.3.targets" />
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.9.targets" />
   </ImportGroup>
   <Target Name="CopyCudaRuntime" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
     <ItemGroup>
-      <CudaRuntime Include="C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.3\bin\cudart64_12.dll" />
+      <CudaRuntime Include="C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin\cudart64_12.dll" />
     </ItemGroup>
     <Copy SourceFiles="@(CudaRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 </Project>
-
-

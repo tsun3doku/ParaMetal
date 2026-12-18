@@ -58,6 +58,21 @@ inline bool ensureCapacity(cudaUtils::CudaBuffer<T> &buffer, size_t needed) {
   return buffer.size() >= needed || buffer.allocate(needed);
 }
 
+inline bool inclusiveSum(
+    const uint32_t *input,
+    uint32_t *output,
+    int count,
+    cudaUtils::CudaBuffer<uint8_t> &scratch,
+    cudaStream_t stream) {
+  if (count <= 0) return true;
+  size_t bytes = 0;
+  if (cub::DeviceScan::InclusiveSum(nullptr, bytes, input, output, count, stream) != cudaSuccess) {
+    return false;
+  }
+  if (!ensureCapacity(scratch, bytes)) return false;
+  return cub::DeviceScan::InclusiveSum(scratch.get(), bytes, input, output, count, stream) == cudaSuccess;
+}
+
 inline bool exclusiveSum(
     const uint32_t *input,
     uint32_t *output,

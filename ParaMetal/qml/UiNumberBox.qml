@@ -12,7 +12,9 @@ Rectangle {
     property var maximum: null
     property bool hasRange: minimum !== null && maximum !== null
     property real step: 0
-    property int decimals: 3
+    property int stepDecimals: 3
+    property int significantDigits: 6
+    property bool integerValue: false
     property bool compact: false
     property bool readOnly: false
     signal valueEdited(var value)
@@ -38,27 +40,37 @@ Rectangle {
     readonly property bool isModifying: numberField.activeFocus || scrubArea.dragging || leftArrowMouse.pressed || rightArrowMouse.pressed
     readonly property bool showArrows: isHovered || isModifying
 
+    function trimNumberText(text) {
+        if (text.indexOf("e") >= 0 || text.indexOf("E") >= 0) {
+            const parts = text.split(/[eE]/)
+            let mantissa = parts[0].replace(/(\.\d*?)0+$/, "$1")
+            mantissa = mantissa.replace(/\.$/, "")
+            return mantissa + "e" + parts[1]
+        }
+        if (text.indexOf(".") < 0) return text
+        return text.replace(/0+$/, "").replace(/\.$/, "")
+    }
+
     function formattedText() {
         if (!isFinite(root.value)) return ""
-        if (root.decimals === 0) return String(Math.round(root.value))
-        let formatted = root.value.toFixed(root.decimals)
-        formatted = formatted.replace(/0+$/, "")
-        if (formatted.endsWith(".")) formatted += "0"
-        return formatted
+        if (root.integerValue) return String(Math.round(root.value))
+        if (root.value === 0) return "0"
+        return trimNumberText(
+            Number(root.value).toPrecision(root.significantDigits))
     }
 
     function getStep() {
         if (root.step > 0) return root.step
         if (hasRange && isFinite(rangeMax) && isFinite(rangeMin)) {
             const span = rangeMax - rangeMin
-            if (span > 5000 && root.decimals === 0) return Math.max(1, Math.round(span / 1000))
-            if (span >= 50 && root.decimals <= 1) return 1
+            if (span > 5000 && root.stepDecimals === 0) return Math.max(1, Math.round(span / 1000))
+            if (span >= 50 && root.stepDecimals <= 1) return 1
         }
-        if (root.decimals === 0) return 1
-        if (root.decimals === 1) return 0.1
-        if (root.decimals === 2) return 0.01
-        if (root.decimals === 3) return 0.001
-        return Math.pow(10, -Math.min(root.decimals, 6))
+        if (root.stepDecimals === 0) return 1
+        if (root.stepDecimals === 1) return 0.1
+        if (root.stepDecimals === 2) return 0.01
+        if (root.stepDecimals === 3) return 0.001
+        return Math.pow(10, -Math.min(root.stepDecimals, 6))
     }
 
     function clampValue(val) {
@@ -68,9 +80,9 @@ Rectangle {
         return val
     }
 
-    function roundToDecimals(val) {
-        if (root.decimals === 0) return Math.round(val)
-        const factor = Math.pow(10, root.decimals)
+    function roundToStep(val) {
+        if (root.stepDecimals === 0) return Math.round(val)
+        const factor = Math.pow(10, root.stepDecimals)
         return Math.round(val * factor) / factor
     }
 
@@ -80,7 +92,7 @@ Rectangle {
         if (!isFinite(current)) return
         const mult = (multiplier !== undefined && multiplier > 0) ? multiplier : 1.0
         const stp = getStep() * mult
-        const nextVal = roundToDecimals(clampValue(current + direction * stp))
+        const nextVal = roundToStep(clampValue(current + direction * stp))
         root.valueEdited(nextVal)
     }
 
@@ -334,8 +346,8 @@ Rectangle {
                 const parsed = Number(raw)
                 if (!isNaN(parsed) && raw.length > 0) {
                     const clamped = root.clampValue(parsed)
-                    const rounded = root.roundToDecimals(clamped)
-                    root.valueEdited(rounded)
+                    root.valueEdited(
+                        root.integerValue ? Math.round(clamped) : clamped)
                 }
                 focus = false
                 text = Qt.binding(function() { return root.formattedText() })
@@ -394,7 +406,7 @@ Rectangle {
                     } else if (mouse.modifiers & Qt.ControlModifier) {
                         sens *= 5.0
                     }
-                    const newVal = root.roundToDecimals(root.clampValue(startVal + diff * sens))
+                    const newVal = root.roundToStep(root.clampValue(startVal + diff * sens))
                     root.valueEdited(newVal)
                 }
             }

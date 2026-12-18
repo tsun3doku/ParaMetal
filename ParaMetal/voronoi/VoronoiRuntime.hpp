@@ -16,10 +16,7 @@ struct RVDResult;
 class VoronoiRuntime {
 public:
     bool isReady() const { return voronoiReady; }
-    bool validateTopology() const;
-    bool materializeTopology(
-        voronoi::RVDResult&& result,
-        const std::vector<uint32_t>& runtimeModelIds,
+    bool setDomainMetadata(
         const glm::vec3& domainMin,
         const glm::vec3& domainMax,
         const glm::vec3& gridMin,
@@ -65,45 +62,7 @@ public:
 private:
     void invalidateMaterialization();
     void clearMaterializedTopology();
-    bool buildSpacePartition(size_t seedCount);
 
-    std::vector<uint32_t> outFragmentInstanceIds;
-    std::vector<uint32_t> outFragmentSeedIds;
-    std::vector<glm::dvec3> outFragmentCentroids;
-    std::vector<double> outFragmentVolumes;
-
-    std::vector<uint32_t> outFaceFragmentA;
-    std::vector<uint32_t> outFaceFragmentB;
-    std::vector<double> outFaceAreasA;
-    std::vector<double> outFaceAreasB;
-    std::vector<glm::dvec3> outFaceAreaVectorsA;
-    std::vector<glm::dvec3> outFaceAreaVectorsB;
-    std::vector<glm::dvec3> outFaceMomentsA;
-    std::vector<glm::dvec3> outFaceMomentsB;
-    std::vector<uint8_t> outFaceTypes;
-    std::vector<uint32_t> outFaceDomainFaces;
-
-    std::vector<uint32_t> outBoundaryFaceIndices;
-    std::vector<uint32_t> outFaceLoopOffsets;
-    std::vector<uint32_t> outLoopVertexOffsets;
-    std::vector<glm::dvec3> outLoopVertices;
-
-    std::vector<uint32_t> outContactCouplingFaceA;
-    std::vector<uint32_t> outContactCouplingFragmentA;
-    std::vector<uint32_t> outContactCouplingFaceB;
-    std::vector<uint32_t> outContactCouplingFragmentB;
-    std::vector<double> outContactCouplingAreas;
-
-    std::vector<glm::vec3> outSeedPositions;
-    std::vector<uint32_t> outCellFragmentOffsets;
-    std::vector<uint32_t> outCellFragments;
-    std::vector<uint32_t> outInstanceFragmentCounts;
-
-    std::vector<uint32_t> outFragmentToSpaceIndex;
-    std::vector<uint32_t> outSpaceToFragmentIndex;
-    std::vector<uint32_t> outSeedToSpaceIndex;
-    uint32_t outSpaceFragmentCount = 0;
-    bool outHasUniqueSeedToSpaceMapping = false;
 
     glm::vec3 outDomainMin{0.0f};
     glm::vec3 outDomainMax{0.0f};
@@ -129,5 +88,3 @@ private:
 
     bool voronoiReady = false;
 };
-
-

@@ -5,6 +5,8 @@
 #include "runtime/package/RuntimePackageManager.hpp"
 #include "runtime/RuntimeProductManager.hpp"
 
+#include <cuda_runtime.h>
+
 #include <unordered_set>
 #include <memory>
 #include <unordered_map>
@@ -134,31 +136,33 @@ private:
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.geometry);
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.display);
                 if (outConfig.showSlice) {
-                    const uint64_t geometryKey = voronoi->hashes.geometry;
-                    std::shared_ptr<const cfd::CFDSliceGeometrySource> source;
-                    auto cached = sliceGeometryCache.find(geometryKey);
-                    if (cached != sliceGeometryCache.end()) source = cached->second.lock();
-                    if (!source) {
-                        for (auto entry = sliceGeometryCache.begin(); entry != sliceGeometryCache.end();) {
-                            if (entry->second.expired()) entry = sliceGeometryCache.erase(entry);
-                            else ++entry;
-                        }
-                        auto created = std::make_shared<cfd::CFDSliceGeometrySource>();
-                        created->faceFragmentA = *voronoi->faceFragmentA;
-                        created->faceFragmentB = *voronoi->faceFragmentB;
-                        created->faceAreaVectorA = *voronoi->faceAreaVectorsA;
-                        created->faceAreaVectorB = *voronoi->faceAreaVectorsB;
-                        created->faceLoopOffsets = *voronoi->faceLoopOffsets;
-                        created->loopVertexOffsets = *voronoi->loopVertexOffsets;
-                        created->loopVertices = *voronoi->loopVertices;
-                        created->globalFragmentToFluidNode = product->globalFragmentToFluidNode;
-                        created->fragmentCount = static_cast<uint32_t>(voronoi->fragmentInstanceIds->size());
-                        created->fluidNodeCount = product->fluidNodeCount;
-                        created->geometryHash = geometryKey;
-                        source = std::move(created);
-                        sliceGeometryCache[geometryKey] = source;
+                    outConfig.sliceFaceFragmentACuda = voronoi->faceFragmentACuda;
+                    outConfig.sliceFaceFragmentBCuda = voronoi->faceFragmentBCuda;
+                    outConfig.sliceFaceAreaVectorACuda = voronoi->faceAreaVectorsACuda;
+                    outConfig.sliceFaceAreaVectorBCuda = voronoi->faceAreaVectorsBCuda;
+                    outConfig.sliceFaceLoopOffsetsCuda = voronoi->faceLoopOffsetsCuda;
+                    outConfig.sliceLoopVertexOffsetsCuda = voronoi->loopVertexOffsetsCuda;
+                    outConfig.sliceLoopVerticesCuda = voronoi->loopVerticesCuda;
+                    outConfig.sliceFragmentToSpaceIndexCuda = voronoi->fragmentToSpaceIndexCuda;
+                    outConfig.sliceFragmentCount = voronoi->deviceFragmentCount;
+                    outConfig.sliceFaceCount = voronoi->deviceFaceCount;
+                    outConfig.sliceLoopCount = voronoi->deviceLoopCount;
+                    outConfig.sliceLoopVertexCount = voronoi->deviceLoopVertexCount;
+                    outConfig.sliceGeometryHash = voronoi->hashes.geometry;
+                    if (!outConfig.sliceFaceFragmentACuda ||
+                        !outConfig.sliceFaceFragmentBCuda ||
+                        !outConfig.sliceFaceAreaVectorACuda ||
+                        !outConfig.sliceFaceAreaVectorBCuda ||
+                        !outConfig.sliceFaceLoopOffsetsCuda ||
+                        !outConfig.sliceLoopVertexOffsetsCuda ||
+                        !outConfig.sliceLoopVerticesCuda ||
+                        !outConfig.sliceFragmentToSpaceIndexCuda ||
+                        outConfig.sliceFragmentCount == 0 ||
+                        outConfig.sliceFaceCount == 0 ||
+                        outConfig.sliceLoopCount == 0 ||
+                        outConfig.sliceLoopVertexCount == 0) {
+                        return false;
                     }
-                    outConfig.sliceGeometry = std::move(source);
                 }
             }
         }
@@ -171,5 +175,4 @@ private:
     CFDDisplayController* controller = nullptr;
     RuntimeProductManager* products = nullptr;
     std::unordered_set<uint64_t> activeSocketKeys;
-    mutable std::unordered_map<uint64_t, std::weak_ptr<const cfd::CFDSliceGeometrySource>> sliceGeometryCache;
 };

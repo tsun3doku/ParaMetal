@@ -180,6 +180,8 @@ private:
 
     uint32_t computeTimelineFrameCount() const;
     uint32_t computeHistoryFrameCapacity() const { return computeTimelineFrameCount() + 1; }
+    uint32_t playbackCapacity() const;
+    void cleanupPlayback();
     bool fluidVolumeReady() const;
     void failInitialization(const char* stage);
     bool rebuildGlobalThermalDomain();

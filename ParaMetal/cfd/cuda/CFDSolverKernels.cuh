@@ -1,180 +1,51 @@
 #pragma once
 
-#include <glm/glm.hpp>
 #include <cuda_runtime.h>
 #include <cstdint>
-#include "../CFDGpuStructs.hpp"
-#include "../CFDBoundaryConditions.hpp"
-#include "../../cuda/SubcycleTimestep.cuh"
 
-namespace cfd {
-class CFDReconstruction;
-}
+#include <glm/glm.hpp>
+
+#include "../CFDBoundaryConditions.hpp"
+#include "../CFDGpuStructs.hpp"
+#include "../CFDReconstruction.hpp"
 
 namespace cfd::fluidkernels {
 
-constexpr uint32_t BlockSize = 256;
-
-void launchAggregateViscousWeights(
-    uint32_t cellCount,
-    const float* d_cellWeights,
-    const uint32_t* d_mergeTarget,
-    float* d_mergedWeights,
-    cudaStream_t stream);
-
-void launchBuildPressureRhs(
-    uint32_t cellCount,
-    uint32_t faceCount,
-    uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const float* d_faceFlux,
-    const float* d_boundaryFlux,
-    float* d_pressureRhs,
-    cudaStream_t stream);
-
-void launchValidatePressureRhs(
-    uint32_t cellCount,
-    const float* d_pressureRhs,
-    uint32_t* d_invalid,
-    cudaStream_t stream);
-
-void launchCorrectFluxes(
-    uint32_t faceCount,
-    const FaceTopology* d_faces,
-    const float* d_psi,
-    float* d_faceFlux,
-    cudaStream_t stream);
-
-void launchCorrectBoundaryFluxes(
-    uint32_t boundaryFaceCount,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const BoundaryConditionGpu* d_boundaryConditions,
-    const float* d_psi,
-    float* d_boundaryFlux,
-    cudaStream_t stream);
-
-void launchZeroMasked(
-    uint32_t cellCount,
-    const uint8_t* d_isPinned,
-    float* d_buf,
-    cudaStream_t stream);
-
 void launchInitializeVelocity(
-    uint32_t cellCount,
-    const glm::vec3& initialVelocity,
-    glm::vec4* d_velocity,
-    glm::vec3* d_velocityStar,
+    uint32_t nodeCount,
+    const glm::vec4& value,
+    glm::vec4* velocity,
     cudaStream_t stream);
 
-void launchProvisionalFlux(
+void launchInitializeFaceFlux(
     uint32_t faceCount,
     uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const FaceFluxVectors* d_fluxVectors,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const BoundaryConditionGpu* d_boundaryConditions,
-    const glm::vec3* d_velocityStar,
-    float* d_faceFlux,
-    float* d_boundaryFlux,
+    const uint2* faceCells,
+    const float4* faceAreaVectors,
+    const CFDBoundaryFaceGpu* boundaryFaces,
+    const BoundaryConditionGpu* boundaryConditions,
+    const glm::vec4* velocity,
+    float* faceFlux,
     cudaStream_t stream);
 
-void launchCorrectVelocity(
-    uint32_t cellCount,
-    uint32_t faceCount,
-    uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const FaceFluxVectors* d_fluxVectors,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const BoundaryConditionGpu* d_boundaryConditions,
-    const float* d_cellVolumes,
-    const float* d_psi,
-    const glm::vec3* d_velocityStar,
-    glm::vec4* d_velocity,
-    glm::vec3* d_pressureImpulse,
+void publishVelocityGradients(
+    uint32_t nodeCount,
+    const ReconCellGeometry* geometry,
+    const float* coefficients,
+    float4* gradients,
     cudaStream_t stream);
 
-void publishFineFaceFluxes(
-    uint32_t faceCount,
-    const uint32_t* d_faceGlobalIndex,
-    const float* d_faceFlux,
-    float* canonicalFaceFlux,
-    const int* d_publishGate,
-    cudaStream_t stream);
-
-void publishFineBoundaryFluxes(
-    uint32_t boundaryFaceCount,
-    const uint32_t* d_boundaryGlobalIndex,
-    const float* d_boundaryFlux,
-    float* canonicalBoundaryFlux,
-    const int* d_publishGate,
+void publishFaceFluxes(
+    uint32_t count,
+    const uint32_t* globalIndex,
+    const float* source,
+    float* destination,
     cudaStream_t stream);
 
 void publishVelocity(
     uint32_t nodeCount,
-    const glm::vec4* d_source,
-    glm::vec4* d_destination,
-    const int* d_publishGate,
+    const glm::vec4* source,
+    glm::vec4* destination,
     cudaStream_t stream);
-
-void launchReconstructVelocityGradients(
-    uint32_t cellCount,
-    uint32_t faceCount,
-    uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const FaceFluxVectors* d_fluxVectors,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const BoundaryConditionGpu* d_boundaryConditions,
-    const float* d_cellVolumes,
-    const glm::vec4* d_velocity,
-    glm::vec4* d_gradients,
-    cudaStream_t stream);
-
-cudaError_t appendMomentumOutflowRate(
-    cudaGraph_t graph,
-    cudaGraphNode_t& prev,
-    uint32_t cellCount,
-    uint32_t faceCount,
-    uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const float* d_faceFlux,
-    const float* d_boundaryFlux,
-    const float* d_cellVolumes,
-    const uint32_t* d_viscousMergeTarget,
-    const float* d_viscousMergeVolume,
-    const float* d_mergedViscousWeight,
-    const float* d_kinematicViscosity,
-    float targetCfl,
-    float* d_outflowRates,
-    float* d_maxRate,
-    uint32_t* d_invalid);
-
-cudaError_t appendMomentumSubcycleBody(
-    cudaGraph_t body,
-    cudaGraphNode_t& prev,
-    uint32_t cellCount,
-    uint32_t faceCount,
-    uint32_t boundaryFaceCount,
-    const FaceTopology* d_faces,
-    const CFDBoundaryFaceGpu* d_boundaryFaces,
-    const BoundaryConditionGpu* d_boundaryConditions,
-    const float* d_faceFlux,
-    const float* d_boundaryFlux,
-    const float* d_cellVolumes,
-    const float* d_kinematicViscosity,
-    const double* d_referenceVelocity,
-    glm::vec3* d_momentumAccum,
-    glm::vec3* d_viscousAccum,
-    glm::vec3* d_mergedViscousAccum,
-    const uint32_t* d_viscousMergeTarget,
-    const float* d_viscousMergeVolume,
-    glm::vec4* d_velocity,
-    glm::vec4* d_stageA,
-    glm::vec4* d_stageB,
-    glm::vec3* d_velocityStar,
-    cudaSubcycle::SubcycleTimestep* d_timestep,
-    cfd::CFDReconstruction* d_reconstruction,
-    uint64_t* d_stageStamps);
 
 } // namespace cfd::fluidkernels

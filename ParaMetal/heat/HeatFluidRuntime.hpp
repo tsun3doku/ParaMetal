@@ -35,7 +35,8 @@ public:
     void cleanupSimulationBuffers();
     void cleanup();
 
-    void initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
+    bool initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
+    void cleanupPlayback();
     HeatSystemPlayback* getPlayback() const { return playback.get(); }
 
     VkBuffer getTempBufferA() const { return tempBufferA.getBuffer(); }

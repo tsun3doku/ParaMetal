@@ -1148,6 +1148,7 @@ Item {
                         choices: dynamicChoices
                         editable: false
                         editor: modelData.dynamicChoices ? "combo" : (modelData.type === 2 ? "bool" : (modelData.type === 4 ? "combo" : (modelData.type === 3 ? "text" : "number")))
+                        decimals: modelData.type === 1 ? 0 : 6
                         onValueEdited: value => root.setValue(modelData.id, value)
                     }
                 }

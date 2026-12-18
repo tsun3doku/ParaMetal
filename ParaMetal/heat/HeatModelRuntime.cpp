@@ -76,32 +76,34 @@ void HeatModelRuntime::cleanup() {
     surfaceGradientHistorySetA = VK_NULL_HANDLE;
     surfaceGradientHistorySetB = VK_NULL_HANDLE;
 
-    historyBuffer = VK_NULL_HANDLE;
-    historyBufferOffset = 0;
-    historyBufferFrameCapacity = 0;
-
     cleanupSimulationBuffers();
     initialized = false;
 }
 
-void HeatModelRuntime::setHistoryBuffer(VkBuffer buffer, VkDeviceSize offset, uint32_t frameCapacity) {
-    historyBuffer = buffer;
-    historyBufferOffset = offset;
-    historyBufferFrameCapacity = frameCapacity;
+void HeatModelRuntime::cleanupPlayback() {
+    if (playback) {
+        playback->cleanup();
+        playback.reset();
+    }
 }
 
-void HeatModelRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity) {
-    if (simNodeCount == 0 || frameCapacity == 0) return;
-    ensureSimulationBuffers(simNodeCount);
+bool HeatModelRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity) {
+    if (simNodeCount == 0 || frameCapacity == 0) return true;
+    if (!tempBufferA.isValid() || !tempBufferB.isValid()) return false;
     if (!playback) {
         playback = std::make_unique<HeatSystemPlayback>();
     }
-    if (!playback->isValid() || playback->getFrameCapacity() != frameCapacity || playback->getNodeCount() != simNodeCount) {
-        playback->initialize(device, allocator, simNodeCount, frameCapacity);
+    if (playback->isValid() &&
+        playback->getFrameCapacity() == frameCapacity &&
+        playback->getNodeCount() == simNodeCount) {
+        return true;
     }
-    if (playback->isValid()) {
-        setHistoryBuffer(playback->getHistoryBuffer(), playback->getHistoryBufferOffset(), frameCapacity);
+    if (!playback->initialize(device, allocator, simNodeCount, frameCapacity)) {
+        playback->cleanup();
+        playback.reset();
+        return false;
     }
+    return true;
 }
 
 void HeatModelRuntime::setGMLSSurfaceWeights(
@@ -142,11 +144,9 @@ bool HeatModelRuntime::updateAllDescriptors(
         surfaceBuffer == VK_NULL_HANDLE ||
         surfaceGradientBuffer == VK_NULL_HANDLE ||
         playbackBuffer == VK_NULL_HANDLE ||
-        historyBuffer == VK_NULL_HANDLE ||
         !tempBufferA.isValid() ||
         !tempBufferB.isValid() ||
-        simNodeCount == 0 ||
-        historyBufferFrameCapacity == 0) {
+        simNodeCount == 0) {
         return false;
     }
 
@@ -232,24 +232,20 @@ bool HeatModelRuntime::updateAllDescriptors(
     }
 
     {
-        VkDescriptorBufferInfo historyFrameInfo{ historyBuffer, historyBufferOffset, static_cast<VkDeviceSize>(historyBufferFrameCapacity) * simNodeCount * sizeof(float) };
-
         const VkDescriptorSet historySets[2] = { surfaceHistoryComputeSetA, surfaceHistoryComputeSetB };
         const VkDescriptorSet gradHistorySets[2] = { surfaceGradientHistorySetA, surfaceGradientHistorySetB };
         for (uint32_t pass = 0; pass < 2; ++pass) {
-            std::array<VkWriteDescriptorSet, 4> hTempWrites{};
-            hTempWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &historyFrameInfo, nullptr};
-            hTempWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-            hTempWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-            hTempWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr};
+            std::array<VkWriteDescriptorSet, 3> hTempWrites{};
+            hTempWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
+            hTempWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
+            hTempWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr};
             vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(hTempWrites.size()), hTempWrites.data(), 0, nullptr);
 
-            std::array<VkWriteDescriptorSet, 5> hGradWrites{};
-            hGradWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &historyFrameInfo, nullptr};
-            hGradWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-            hGradWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr};
-            hGradWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-            hGradWrites[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr};
+            std::array<VkWriteDescriptorSet, 4> hGradWrites{};
+            hGradWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
+            hGradWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr};
+            hGradWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
+            hGradWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr};
             vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(hGradWrites.size()), hGradWrites.data(), 0, nullptr);
         }
     }
@@ -280,12 +276,12 @@ bool HeatModelRuntime::ensureSimulationBuffers(uint32_t nodeCount) {
         VK_BUFFER_USAGE_TRANSFER_DST_BIT |
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (!tempBufferA.initialize(vulkanDevice, byteSize, usage)) {
-        std::cerr << "[HeatSystem-Diag] ensureSimulationBuffers FAILED: tempBufferA.initialize"
+        std::cerr << "[HeatSystem] ensureSimulationBuffers FAILED: tempBufferA.initialize"
                   << " nodeCount=" << nodeCount << " byteSize=" << byteSize << std::endl;
         return false;
     }
     if (!tempBufferB.initialize(vulkanDevice, byteSize, usage)) {
-        std::cerr << "[HeatSystem-Diag] ensureSimulationBuffers FAILED: tempBufferB.initialize"
+        std::cerr << "[HeatSystem] ensureSimulationBuffers FAILED: tempBufferB.initialize"
                   << " nodeCount=" << nodeCount << " byteSize=" << byteSize << std::endl;
         return false;
     }
@@ -299,23 +295,26 @@ void HeatModelRuntime::cleanupSimulationBuffers() {
     tempBufferB.cleanup();
 }
 
-void HeatModelRuntime::updateHistoryDescriptorOffset(uint32_t displayFrame, VkDeviceSize frameStride, uint32_t currentFrame) {
+void HeatModelRuntime::updateHistoryDescriptorOffset(uint32_t displayFrame, uint32_t currentFrame) {
     const bool useB = (currentFrame % 2) == 1;
     const VkDescriptorSet historySet = useB ? surfaceHistoryComputeSetB : surfaceHistoryComputeSetA;
     const VkDescriptorSet gradientSet = useB ? surfaceGradientHistorySetB : surfaceGradientHistorySetA;
 
     if (historySet == VK_NULL_HANDLE ||
         gradientSet == VK_NULL_HANDLE ||
-        historyBuffer == VK_NULL_HANDLE ||
-        simNodeCount == 0) {
+        !playback || !playback->isValid() ||
+        simNodeCount == 0 ||
+        displayFrame >= playback->getRecordedFrameCount()) {
         return;
     }
 
-    VkDeviceSize offset = historyBufferOffset + static_cast<VkDeviceSize>(displayFrame) * frameStride;
+    VkDeviceSize offset =
+        playback->getHistoryBufferOffset() +
+        static_cast<VkDeviceSize>(displayFrame) * playback->getFrameStride();
     VkDeviceSize size = static_cast<VkDeviceSize>(simNodeCount) * sizeof(float);
 
     VkDescriptorBufferInfo bufferInfo{};
-    bufferInfo.buffer = historyBuffer;
+    bufferInfo.buffer = playback->getHistoryBuffer();
     bufferInfo.offset = offset;
     bufferInfo.range = size;
 

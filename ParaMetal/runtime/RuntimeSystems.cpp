@@ -22,6 +22,7 @@
 #include "scene/NavigationGizmoController.hpp"
 #include "scene/SubselectionInteractionController.hpp"
 #include "simgraph/SimGraphRuntime.hpp"
+#include "vulkan/MemoryAllocator.hpp"
 #include "vulkan/ModelRegistry.hpp"
 
 
@@ -166,6 +167,9 @@ void RuntimeSystems::reclaimRetiredGenerations() {
         return;
     }
     controller->clearRetiringGenerations();
+    if (MemoryAllocator* allocator = core.allocator()) {
+        allocator->trim();
+    }
 }
 
 bool RuntimeSystems::updateViewportTarget(VkImage image, VkFormat format, VkExtent2D extent) {

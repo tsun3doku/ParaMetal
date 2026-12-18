@@ -35,14 +35,14 @@ bool HeatFluidRuntime::ensureSimulationBuffers(uint32_t count, VulkanDevice& dev
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
     if (!tempBufferA.initialize(device, byteSize, usage)) {
-        std::cerr << "[HeatFluidRuntime-Diag] ensureSimulationBuffers FAILED: tempBufferA.initialize"
+        std::cerr << "[HeatFluidRuntime] ensureSimulationBuffers FAILED: tempBufferA.initialize"
                   << " nodeCount=" << count << " byteSize=" << byteSize << std::endl;
         cleanupSimulationBuffers();
         this->nodeCount = 0;
         return false;
     }
     if (!tempBufferB.initialize(device, byteSize, usage)) {
-        std::cerr << "[HeatFluidRuntime-Diag] ensureSimulationBuffers FAILED: tempBufferB.initialize"
+        std::cerr << "[HeatFluidRuntime] ensureSimulationBuffers FAILED: tempBufferB.initialize"
                   << " nodeCount=" << count << " byteSize=" << byteSize << std::endl;
         cleanupSimulationBuffers();
         this->nodeCount = 0;
@@ -52,14 +52,29 @@ bool HeatFluidRuntime::ensureSimulationBuffers(uint32_t count, VulkanDevice& dev
     return true;
 }
 
-void HeatFluidRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity) {
-    if (nodeCount == 0 || frameCapacity == 0) return;
-    ensureSimulationBuffers(nodeCount, device);
+bool HeatFluidRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity) {
+    if (nodeCount == 0 || frameCapacity == 0) return true;
+    if (!tempBufferA.isValid() || !tempBufferB.isValid()) return false;
     if (!playback) {
         playback = std::make_unique<HeatSystemPlayback>();
     }
-    if (!playback->isValid() || playback->getFrameCapacity() != frameCapacity || playback->getNodeCount() != nodeCount) {
-        playback->initialize(device, allocator, nodeCount, frameCapacity);
+    if (playback->isValid() &&
+        playback->getFrameCapacity() == frameCapacity &&
+        playback->getNodeCount() == nodeCount) {
+        return true;
+    }
+    if (!playback->initialize(device, allocator, nodeCount, frameCapacity)) {
+        playback->cleanup();
+        playback.reset();
+        return false;
+    }
+    return true;
+}
+
+void HeatFluidRuntime::cleanupPlayback() {
+    if (playback) {
+        playback->cleanup();
+        playback.reset();
     }
 }
 
@@ -71,10 +86,7 @@ void HeatFluidRuntime::cleanupSimulationBuffers() {
 }
 
 void HeatFluidRuntime::cleanup() {
-    if (playback) {
-        playback->cleanup();
-        playback.reset();
-    }
+    cleanupPlayback();
     cleanupSimulationBuffers();
     nodeCount = 0;
 }

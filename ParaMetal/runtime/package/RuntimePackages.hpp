@@ -269,6 +269,10 @@ struct CFDPackage {
     int pressureIterations = 0;
     float pressureTolerance = 0.0f;
     float simulationDuration = 10.0f;
+    uint8_t timeScheme = 3u;
+    uint8_t momentumFlux = 0u;
+    uint8_t viscosityModel = 0u;
+    uint8_t reconstructionScheme = 0u;
     bool active = true;
 
     float canonicalToWorldScale = 1.0f;

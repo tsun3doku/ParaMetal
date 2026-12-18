@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NodeGraphTypes.hpp"
+#include "domain/CFDData.hpp"
 #include <glm/glm.hpp>
 
 struct NodeGraphNode;
@@ -16,13 +17,16 @@ struct CFDPreviewSettings {
 };
 
 struct CFDNodeParams {
+    static constexpr double DefaultPressureTolerance = 3e-5;
     bool enabled = true;
     double targetCourant = 0.5;
     double timeStep = 1.0 / 60.0;
     glm::vec3 initialVelocity{0.0f};
     double pressureIterations = 200.0;
-    double pressureTolerance = 1e-4;
+    double pressureTolerance = DefaultPressureTolerance;
     double simulationDuration = 10.0;
+    CFDTimeScheme timeScheme = CFDTimeScheme::SSPRK43;
+    CFDReconstructionScheme reconstructionScheme = CFDReconstructionScheme::CWENOZ3;
     CFDPreviewSettings preview{};
 };
 
@@ -38,6 +42,8 @@ constexpr uint32_t VelocityZ = 6;
 constexpr uint32_t PressureIterations = 7;
 constexpr uint32_t PressureTolerance = 8;
 constexpr uint32_t Duration = 9;
+constexpr uint32_t TimeScheme = 36;
+constexpr uint32_t ReconstructionScheme = 37;
 constexpr uint32_t ShowDomainBox = 24;
 constexpr uint32_t ShowStreamlines = 28;
 constexpr uint32_t ShowVelocityPalette = 29;

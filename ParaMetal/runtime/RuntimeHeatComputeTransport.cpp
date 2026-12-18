@@ -130,46 +130,51 @@ bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatP
     }
     outConfig.geometryHash = voronoiProduct->hashes.geometry;
     if (!voronoiProduct->hasUniqueSeedToSpaceMapping ||
-        voronoiProduct->seedToSpaceIndex == nullptr ||
-        voronoiProduct->spaceToFragmentIndex == nullptr) {
+        voronoiProduct->seedToSpaceIndexCuda == nullptr ||
+        voronoiProduct->spaceToFragmentIndexCuda == nullptr ||
+        voronoiProduct->deviceSeedCount == 0 ||
+        voronoiProduct->deviceSpaceFragmentCount == 0) {
         std::cerr << "[RuntimeHeatComputeTransport] Heat requires a unique seed-to-Space mapping for socket "
                   << socketKey << std::endl;
         return false;
     }
 
-    outConfig.fragmentInstanceIds = *voronoiProduct->fragmentInstanceIds;
-    outConfig.fragmentSeedIds = *voronoiProduct->fragmentSeedIds;
-    outConfig.fragmentCentroids = *voronoiProduct->fragmentCentroids;
-    outConfig.fragmentVolumes = *voronoiProduct->fragmentVolumes;
-    outConfig.faceFragmentA = *voronoiProduct->faceFragmentA;
-    outConfig.faceFragmentB = *voronoiProduct->faceFragmentB;
-    outConfig.faceAreasA = *voronoiProduct->faceAreasA;
-    outConfig.faceAreasB = *voronoiProduct->faceAreasB;
-    outConfig.faceAreaVectorsA = *voronoiProduct->faceAreaVectorsA;
-    outConfig.faceAreaVectorsB = *voronoiProduct->faceAreaVectorsB;
-    outConfig.faceMomentsA = *voronoiProduct->faceMomentsA;
-    outConfig.faceMomentsB = *voronoiProduct->faceMomentsB;
-    outConfig.faceTypes = *voronoiProduct->faceTypes;
-    outConfig.faceDomainFaces = *voronoiProduct->faceDomainFaces;
-    outConfig.boundaryFaceIndices = *voronoiProduct->boundaryFaceIndices;
-    outConfig.faceLoopOffsets = *voronoiProduct->faceLoopOffsets;
-    outConfig.loopVertexOffsets = *voronoiProduct->loopVertexOffsets;
-    outConfig.loopVertices = *voronoiProduct->loopVertices;
+    outConfig.inFragmentOwnerModelIds = voronoiProduct->fragmentOwnerModelIdsCuda;
+    outConfig.inFragmentCellIds = voronoiProduct->fragmentCellIdsCuda;
+    outConfig.inFragmentCentroids = voronoiProduct->fragmentCentroidsCuda;
+    outConfig.inFragmentVolumes = voronoiProduct->fragmentVolumesCuda;
+    outConfig.inFaceFragmentA = voronoiProduct->faceFragmentACuda;
+    outConfig.inFaceFragmentB = voronoiProduct->faceFragmentBCuda;
+    outConfig.inFaceAreasA = voronoiProduct->faceAreasACuda;
+    outConfig.inFaceAreasB = voronoiProduct->faceAreasBCuda;
+    outConfig.inFaceAreaVectorsA = voronoiProduct->faceAreaVectorsACuda;
+    outConfig.inFaceAreaVectorsB = voronoiProduct->faceAreaVectorsBCuda;
+    outConfig.inFaceMomentsA = voronoiProduct->faceMomentsACuda;
+    outConfig.inFaceMomentsB = voronoiProduct->faceMomentsBCuda;
+    outConfig.inFaceTypes = voronoiProduct->faceTypesCuda;
+    outConfig.inFaceDomainFaces = voronoiProduct->faceDomainFacesCuda;
+    outConfig.inBoundaryFaceIndices = voronoiProduct->boundaryFaceIndicesCuda;
+    outConfig.inContactCouplingFaceA = voronoiProduct->contactCouplingFaceACuda;
+    outConfig.inContactCouplingFragmentA = voronoiProduct->contactCouplingFragmentACuda;
+    outConfig.inContactCouplingFaceB = voronoiProduct->contactCouplingFaceBCuda;
+    outConfig.inContactCouplingFragmentB = voronoiProduct->contactCouplingFragmentBCuda;
+    outConfig.inContactCouplingAreas = voronoiProduct->contactCouplingAreasCuda;
+    outConfig.inSeedToSpaceIndex = voronoiProduct->seedToSpaceIndexCuda;
+    outConfig.inSpaceToFragmentIndex = voronoiProduct->spaceToFragmentIndexCuda;
+    outConfig.inFragmentCount = voronoiProduct->deviceFragmentCount;
+    outConfig.inFaceCount = voronoiProduct->deviceFaceCount;
+    outConfig.inBoundaryFaceCount = voronoiProduct->deviceBoundaryFaceCount;
+    outConfig.inContactCouplingCount = voronoiProduct->deviceContactCouplingCount;
+    outConfig.inSeedCount = voronoiProduct->deviceSeedCount;
+    outConfig.inSpaceFragmentCount = voronoiProduct->deviceSpaceFragmentCount;
     outConfig.domainMin = voronoiProduct->domainMin;
     outConfig.domainMax = voronoiProduct->domainMax;
     outConfig.volumeGridMin = voronoiProduct->volumeGridMin;
     outConfig.volumeGridDim = voronoiProduct->volumeGridDim;
     outConfig.volumeGridCellSize = voronoiProduct->volumeGridCellSize;
-    outConfig.contactCouplingFaceA = *voronoiProduct->contactCouplingFaceA;
-    outConfig.contactCouplingFragmentA = *voronoiProduct->contactCouplingFragmentA;
-    outConfig.contactCouplingFaceB = *voronoiProduct->contactCouplingFaceB;
-    outConfig.contactCouplingFragmentB = *voronoiProduct->contactCouplingFragmentB;
-    outConfig.contactCouplingAreas = *voronoiProduct->contactCouplingAreas;
 
     outConfig.seedIdGridBuffer = voronoiProduct->globalSeedIdGridBuffer;
     outConfig.seedIdGridBufferOffset = voronoiProduct->globalSeedIdGridBufferOffset;
-    outConfig.seedToSpaceIndex = *voronoiProduct->seedToSpaceIndex;
-    outConfig.spaceToFragmentIndex = *voronoiProduct->spaceToFragmentIndex;
     outConfig.hasUniqueSeedToSpaceMapping = true;
 
     const size_t modelCount = package.models.size();

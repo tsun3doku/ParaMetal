@@ -54,6 +54,7 @@ public:
     virtual uint64_t peekPublicationRelease() const { return 0; }
     virtual void commitPublicationRelease(uint64_t value) { (void)value; }
     virtual void setPublicationReleaseWait(uint64_t value) { (void)value; }
+    virtual void onComputeSubmitted() {}
     virtual void bindConsumedInput(uint64_t connectionId, VkSemaphore producerReady, uint64_t producerReadyValue) {
         (void)connectionId;
         (void)producerReady;

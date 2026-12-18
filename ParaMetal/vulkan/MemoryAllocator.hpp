@@ -10,7 +10,6 @@
 #include "MemoryPool.hpp"
 
 class VulkanDevice;
-
 class MemoryAllocator {
 public:
     explicit MemoryAllocator(VulkanDevice& vulkanDevice) : vulkanDevice(vulkanDevice) {}
@@ -30,22 +29,23 @@ public:
     static uint32_t ceilLog2(VkDeviceSize value);
 
 private:
-    static uint32_t bitWidth(VkDeviceSize value);
-    static bool isPowerOfTwo(VkDeviceSize value);
     struct AllocationInfo {
         VkBuffer buffer;
         VkDeviceSize offset;
         uint32_t order;
     };
 
+    static uint32_t bitWidth(VkDeviceSize value);
+    static bool isPowerOfTwo(VkDeviceSize value);
+
     VulkanDevice& vulkanDevice;
+
     std::map<std::pair<VkBufferUsageFlags, VkMemoryPropertyFlags>, std::vector<std::unique_ptr<MemoryPool>>> pools;
     std::unordered_set<VkDeviceMemory> imageMemories;
     std::unordered_map<uint64_t, AllocationInfo> activeAllocations;
 
-    const VkDeviceSize DEFAULT_POOL_SIZE = 256 * 1024 * 1024;
+    static constexpr VkDeviceSize DEFAULT_POOL_SIZE = 64ull * 1024ull * 1024ull;
     std::mutex allocationMutex;
-
 
     static uint64_t makeAllocationKey(VkBuffer buffer, VkDeviceSize offset);
 };

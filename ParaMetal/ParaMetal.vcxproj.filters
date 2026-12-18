@@ -390,9 +390,6 @@
     <ClCompile Include="cfd\CFDRuntime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="cfd\CFDProjectionSolver.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="cfd\CFDSystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -417,16 +414,16 @@
     <CudaCompile Include="cfd\cuda\CFDSolverKernels.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
-    <CudaCompile Include="cfd\cuda\CFDReconstruction.cu">
-      <Filter>Source Files</Filter>
-    </CudaCompile>
     <CudaCompile Include="cuda\CudaExternalBuffer.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
     <CudaCompile Include="cuda\CudaVulkanDevice.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
-    <CudaCompile Include="cuda\CudaPcg.cu">
+    <CudaCompile Include="cuda\amg\CudaAmgSolver.cu">
+      <Filter>Source Files</Filter>
+    </CudaCompile>
+    <CudaCompile Include="cuda\amg\CudaAmgSetup.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
     <CudaCompile Include="cuda\VoxelGrid.cu">
@@ -442,9 +439,6 @@
       <Filter>Source Files</Filter>
     </CudaCompile>
     <CudaCompile Include="voronoi\cuda\RVDLloyd.cu">
-      <Filter>Source Files</Filter>
-    </CudaCompile>
-    <CudaCompile Include="voronoi\cuda\RVDValidation.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
     <CudaCompile Include="voronoi\cuda\RVDFragments.cu">
@@ -502,9 +496,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="renderers\CFDSliceRenderer.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="cfd\CFDSliceGeometry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="util\GlyphText.cpp">
@@ -804,9 +795,6 @@
     <ClCompile Include="app\ViewportMailbox.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="cfd\CFDTopology.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="renderers\SurfaceVectorRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -841,6 +829,24 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="vem\VEMMeshBuilder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="scene\SubselectionInteractionController.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="scene\SubselectionPickService.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="mesh\MeshSelection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="nodegraph\NodeGroupParams.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="scene\PickReadback.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="renderers\SubselectionRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
@@ -1531,9 +1537,6 @@
     <ClInclude Include="voronoi\cuda\RVDHostUtils.cuh">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="voronoi\cuda\RVDValidation.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1577,9 +1580,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="framegraph\FrameSync.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="voronoi\GlobalDomainTopology.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="util\GeometryUtils.hpp">
@@ -1813,9 +1813,6 @@
     <ClInclude Include="cfd\CFDSolver.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="cfd\CFDProjectionSolver.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="cfd\CFDRuntime.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1837,7 +1834,16 @@
     <ClInclude Include="cuda\CudaExternalBuffer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="cuda\CudaPcg.cuh">
+    <ClInclude Include="cuda\amg\CudaAmgSolver.cuh">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cuda\amg\CudaAmgSpmv.cuh">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cuda\amg\CudaAmgHierarchy.cuh">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cuda\amg\CudaAmgCycle.cuh">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="nodegraph\NodeGraphPayloadTypes.hpp">
@@ -2104,9 +2110,6 @@
     <ClInclude Include="nodegraph\NodeGraphInit.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="py\PyBridge.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="py\PyInterpreter.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2179,9 +2182,6 @@
     <ClInclude Include="renderers\SurfaceVectorRenderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="cfd\CFDTopology.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="cfd\CFDSliceGeometry.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2214,6 +2214,49 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="vem\VEMDiffusion.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cfd\cuda\momentum\CFDMomentumKernels.cuh" />
+    <ClInclude Include="cfd\cuda\viscosity\CFDViscosity.cuh" />
+    <ClInclude Include="cfd\cuda\reconstruction\CFDReconstructionKernels.cuh" />
+    <ClInclude Include="cfd\cuda\time\CFDTimeIntegration.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\Rk35.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\SspRk33.cuh" />
+    <ClInclude Include="cfd\cuda\time\schemes\SspRk43.cuh" />
+    <ClInclude Include="cfd\cuda\time\CFDSubcycleRates.cuh" />
+    <ClInclude Include="domain\GroupData.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="nodegraph\NodeGroupParams.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="mesh\MeshElementIds.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="mesh\MeshElementType.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="mesh\MeshSelection.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="mesh\SubselectionEditState.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cuda\SpatialHash.cuh" />
+    <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
+    <ClInclude Include="renderers\SubselectionRenderer.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="scene\PickReadback.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="scene\SubselectionInteractionController.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="scene\SubselectionPickService.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="scene\SubselectionPickState.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
@@ -2273,6 +2316,22 @@
     <CudaCompile Include="voronoi\cuda\RVDRestriction.cu" />
     <CudaCompile Include="voronoi\cuda\RVDBaseFacePartition.cu" />
     <CudaCompile Include="voronoi\cuda\RVDContact.cu" />
+    <CudaCompile Include="cfd\cuda\momentum\CFDMomentum.cu" />
+    <CudaCompile Include="cfd\cuda\pressure\CFDProjection.cu" />
+    <CudaCompile Include="cfd\cuda\pressure\CFDPressure.cu" />
+    <CudaCompile Include="cfd\cuda\time\CFDTimeIntegration.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\Rk35.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\SspRk33.cu" />
+    <CudaCompile Include="cfd\cuda\time\schemes\SspRk43.cu" />
+    <CudaCompile Include="cfd\cuda\time\CFDSubcycleRates.cu" />
+    <CudaCompile Include="cfd\cuda\momentum\schemes\MomentumFlux.cu" />
+    <CudaCompile Include="cfd\cuda\viscosity\CFDViscosity.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\CFDReconstruction.cu" />
+    <CudaCompile Include="cfd\cuda\CFDTopology.cu" />
+    <CudaCompile Include="cfd\cuda\CFDSliceGeometry.cu" />
+    <CudaCompile Include="cuda\SpatialHash.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\schemes\CWENOZ3.cu" />
+    <CudaCompile Include="cfd\cuda\reconstruction\schemes\CTENOZ3.cu" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="nodegraph\NodeGraphDefinitionUtils.hpp">
@@ -2283,4 +2342,3 @@
     </ClInclude>
   </ItemGroup>
 </Project>
-

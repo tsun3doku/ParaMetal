@@ -1,6 +1,8 @@
 #include "RVDFragments.cuh"
 #include "RVDBaseFacePartition.cuh"
+#include "KNNNeighbors.hpp"
 #include "RVDHostUtils.cuh"
+#include "../../cuda/CudaMath.cuh"
 
 #include <algorithm>
 #include <cmath>
@@ -11,250 +13,530 @@ namespace voronoi {
 
 namespace {
 
-glm::dvec3 seedPosition(const RVDInput &input, uint32_t cell) {
-  const glm::vec4 &seed = (*input.seeds)[cell];
-  return glm::dvec3(seed.x, seed.y, seed.z);
+__global__ void validateBaseMomentsKernel(
+    uint32_t cellCount,
+    const double4 *baseMoments,
+    RvdPackedError *packedError) {
+  const uint32_t cell = blockIdx.x * blockDim.x + threadIdx.x;
+  if (cell >= cellCount) return;
+  const double4 raw = baseMoments[cell];
+  if (!(raw.w > 0.0) || !isfinite(raw.w) ||
+      !isfinite(raw.x) || !isfinite(raw.y) || !isfinite(raw.z)) {
+    rvdReportErrorOnce(
+        packedError, uint32_t(RVDStatus::InvalidIndex), cell);
+  }
 }
 
-glm::dvec3 worldFirstMoment(const glm::dvec3 &seed, double volume, const glm::dvec3 &relativeMoment) {
-  return seed * volume + relativeMoment;
+__device__ inline bool buildSurfaceLoop(
+    const SurfaceRegionOutput &region,
+    const double3 *vertices,
+    double3 *scratch,
+    uint32_t &keptCount,
+    double &twiceArea) {
+  if (region.vertexCount < 3u) return false;
+  const uint32_t begin = region.firstVertex;
+  uint32_t end = begin + region.vertexCount;
+  double3 boundsMin = make_double3(1.0e300, 1.0e300, 1.0e300);
+  double3 boundsMax = make_double3(-1.0e300, -1.0e300, -1.0e300);
+  for (uint32_t v = begin; v < end; ++v) {
+    const double3 p = vertices[v];
+    boundsMin = make_double3(fmin(boundsMin.x, p.x), fmin(boundsMin.y, p.y), fmin(boundsMin.z, p.z));
+    boundsMax = make_double3(fmax(boundsMax.x, p.x), fmax(boundsMax.y, p.y), fmax(boundsMax.z, p.z));
+  }
+  const double extent = cudaMath::length3(cudaMath::sub3(boundsMax, boundsMin));
+  if (!(extent > 0.0) || !isfinite(extent)) return false;
+  const double tolerance = 64.0 * DBL_EPSILON * extent;
+  const double toleranceSquared = tolerance * tolerance;
+
+  const double3 first = vertices[begin];
+  while (end > begin + 1u &&
+         cudaMath::lengthSquared3(
+             cudaMath::sub3(vertices[end - 1u], first)) <= toleranceSquared) {
+    --end;
+  }
+
+  uint32_t count = 0u;
+  double twice = 0.0;
+  double3 previous = first;
+  for (uint32_t v = begin; v < end; ++v) {
+    const double3 point = vertices[v];
+    if (count > 0u &&
+        cudaMath::lengthSquared3(
+            cudaMath::sub3(point, previous)) <= toleranceSquared) {
+      continue;
+    }
+    if (count > 0u) {
+      twice += cudaMath::dot3(
+          cudaMath::cross3(
+              cudaMath::sub3(previous, first),
+              cudaMath::sub3(point, first)),
+          region.normal);
+    }
+    if (scratch) scratch[count] = point;
+    previous = point;
+    ++count;
+  }
+  keptCount = count;
+  twiceArea = twice;
+  return count >= 3u && isfinite(twice) && twice != 0.0;
 }
 
-uint32_t materialSlot(
-    uint32_t materialId,
-    const std::vector<ModelRestriction> &models) {
-  if (materialId == InvalidId) return uint32_t(models.size());
-  for (uint32_t model = 0; model < models.size(); ++model) {
-    if (models[model].runtimeModelId == materialId) return model;
+__global__ void countSurfaceLoopVerticesKernel(
+    uint32_t regionCount,
+    const SurfaceRegionOutput *regions,
+    const double3 *vertices,
+    uint32_t *counts,
+    uint32_t *error) {
+  const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (regionId >= regionCount) return;
+  uint32_t kept = 0u;
+  double area = 0.0;
+  if (!buildSurfaceLoop(regions[regionId], vertices, nullptr, kept, area)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], regionId);
+    return;
+  }
+  counts[regionId] = kept;
+}
+
+__global__ void appendSurfaceFaceLoopOffsetsKernel(
+    uint32_t surfaceFaceCount,
+    uint32_t baseFaceCount,
+    uint32_t baseLoopCount,
+    uint32_t *offsets) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index > surfaceFaceCount) return;
+  offsets[baseFaceCount + index] = baseLoopCount + index;
+}
+
+__global__ void offsetSurfaceLoopOffsetsKernel(
+    uint32_t count,
+    uint32_t base,
+    uint32_t *offsets) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= count) return;
+  offsets[index] += base;
+}
+
+__global__ void emitSurfaceLoopVerticesKernel(
+    uint32_t regionCount,
+    const SurfaceRegionOutput *regions,
+    const double3 *vertices,
+    const uint32_t *offsets,
+    double3 *scratch,
+    double3 *output,
+    uint32_t *error) {
+  const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (regionId >= regionCount) return;
+  const SurfaceRegionOutput &region = regions[regionId];
+  uint32_t kept = 0u;
+  double area = 0.0;
+  double3 *local = scratch + region.firstVertex;
+  if (!buildSurfaceLoop(region, vertices, local, kept, area)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], regionId);
+    return;
+  }
+  const uint32_t base = offsets[regionId];
+  if (area < 0.0) {
+    for (uint32_t k = 0u; k < kept; ++k) {
+      output[base + k] = local[kept - 1u - k];
+    }
+  } else {
+    for (uint32_t k = 0u; k < kept; ++k) {
+      output[base + k] = local[k];
+    }
+  }
+}
+
+__global__ void markSolidCellsKernel(
+    uint32_t cellCount,
+    uint32_t modelCount,
+    const double4 *const *moments,
+    uint8_t *hasSolid) {
+  const uint32_t cell = blockIdx.x * blockDim.x + threadIdx.x;
+  if (cell >= cellCount) return;
+  for (uint32_t model = 0u; model < modelCount; ++model) {
+    if (moments[model][cell].w > 0.0) {
+      hasSolid[cell] = 1u;
+      return;
+    }
+  }
+}
+
+__global__ void countFluidBoundariesBaseKernel(
+    uint32_t regionCount,
+    uint32_t cellCount,
+    uint32_t baseFaceCount,
+    const uint32_t *regionFace,
+    const BaseFace *faces,
+    const FaceRegion *regions,
+    uint32_t *counts,
+    uint32_t *error) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= regionCount) return;
+  const uint32_t faceIndex = regionFace[region];
+  if (faceIndex >= baseFaceCount) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], region);
+    return;
+  }
+  const BaseFace &face = faces[faceIndex];
+  if ((face.cellA != InvalidId && face.cellA >= cellCount) ||
+      (face.cellB != InvalidId && face.cellB >= cellCount)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], region);
+    return;
+  }
+  const FaceRegion &partition = regions[region];
+  if (face.cellA != InvalidId && partition.materialA == InvalidId) {
+    atomicAdd(&counts[face.cellA], 1u);
+  }
+  if (face.cellB != InvalidId && partition.materialB == InvalidId) {
+    atomicAdd(&counts[face.cellB], 1u);
+  }
+}
+
+__global__ void countFluidBoundariesSurfaceKernel(
+    uint32_t regionCount,
+    uint32_t cellCount,
+    const SurfaceRegionOutput *regions,
+    uint32_t *counts,
+    uint32_t *error) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= regionCount) return;
+  const SurfaceRegionOutput &output = regions[region];
+  if (output.cellId >= cellCount) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], region);
+    return;
+  }
+  if (output.contactFacing == 0u && output.outsideMaterialId == InvalidId) {
+    atomicAdd(&counts[output.cellId], 1u);
+  }
+}
+
+__global__ void markActivePhasesKernel(
+    uint32_t cellCount,
+    uint32_t modelCount,
+    uint32_t phaseCount,
+    const double4 *const *moments,
+    const uint32_t *fluidBoundaryCounts,
+    const uint8_t *hasSolid,
+    uint32_t *flags,
+    uint32_t *error) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= cellCount * phaseCount) return;
+  const uint32_t cell = index / phaseCount;
+  const uint32_t phase = index - cell * phaseCount;
+  if (phase < modelCount) {
+    const double4 raw = moments[phase][cell];
+    if (!isfinite(raw.w) || !isfinite(raw.x) || !isfinite(raw.y) ||
+        !isfinite(raw.z)) {
+      atomicAdd(&error[0], 1u);
+      atomicMin(&error[1], cell);
+      flags[index] = 0u;
+      return;
+    }
+    flags[index] = raw.w > 0.0 ? 1u : 0u;
+  } else {
+    flags[index] = (fluidBoundaryCounts[cell] == 0u && hasSolid[cell] != 0u) ? 0u : 1u;
+  }
+}
+
+__global__ void emitFragmentsKernel(
+    uint32_t cellCount,
+    uint32_t modelCount,
+    uint32_t phaseCount,
+    const double4 *const *moments,
+    const float4 *seeds,
+    const uint32_t *modelRuntimeIds,
+    const uint32_t *fluidBoundaryCounts,
+    const uint8_t *hasSolid,
+    const uint32_t *offsets,
+    FragmentGpu *fragments,
+    uint32_t *fragmentByCellPhase,
+    double invBaseVolumeScale,
+    double invBaseMomentScale,
+    uint32_t *error) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= cellCount * phaseCount) return;
+  const uint32_t cell = index / phaseCount;
+  const uint32_t phase = index - cell * phaseCount;
+  const float4 rawSeed = seeds[cell];
+  const double3 seed = make_double3(rawSeed.x, rawSeed.y, rawSeed.z);
+
+  FragmentGpu fragment{};
+  fragment.cellId = cell;
+  if (phase < modelCount) {
+    const double4 raw = moments[phase][cell];
+    if (raw.w <= 0.0) return;
+    const double volume = raw.w * invBaseVolumeScale;
+    const double3 relativeMoment = make_double3(raw.x * invBaseMomentScale, raw.y * invBaseMomentScale, raw.z * invBaseMomentScale);
+    const double3 moment = cudaMath::add3(cudaMath::mul3(seed, volume), relativeMoment);
+    if (!(volume > 0.0) || !isfinite(volume) ||
+        !isfinite(moment.x) || !isfinite(moment.y) || !isfinite(moment.z)) {
+      atomicAdd(&error[0], 1u);
+      atomicMin(&error[1], cell);
+      return;
+    }
+    fragment.ownerModelId = modelRuntimeIds[phase];
+    fragment.volume = volume;
+    fragment.centroid = cudaMath::mul3(moment, 1.0 / volume);
+  } else {
+    if (fluidBoundaryCounts[cell] == 0u && hasSolid[cell] != 0u) return;
+    fragment.ownerModelId = InvalidId;
+    fragment.volume = 0.0;
+    fragment.centroid = seed;
+  }
+  const uint32_t slot = offsets[index];
+  fragments[slot] = fragment;
+  fragmentByCellPhase[index] = slot;
+}
+
+__device__ inline uint32_t materialSlotDevice(
+    uint32_t material,
+    const uint32_t *modelRuntimeIds,
+    uint32_t modelCount) {
+  if (material == InvalidId) return modelCount;
+  for (uint32_t model = 0u; model < modelCount; ++model) {
+    if (modelRuntimeIds[model] == material) return model;
   }
   return InvalidId;
 }
 
-bool finiteMoment(const glm::dvec3 &moment) {
-  return std::isfinite(moment.x) && std::isfinite(moment.y) && std::isfinite(moment.z);
+__device__ inline uint32_t fragmentForDevice(
+    uint32_t cell,
+    uint32_t cellCount,
+    uint32_t material,
+    const uint32_t *phaseMap,
+    uint32_t phaseCount,
+    const uint32_t *modelRuntimeIds,
+    uint32_t modelCount) {
+  if (cell == InvalidId || cell >= cellCount) return InvalidId;
+  const uint32_t slot = materialSlotDevice(material, modelRuntimeIds, modelCount);
+  if (slot == InvalidId) return InvalidId;
+  return phaseMap[size_t(cell) * phaseCount + slot];
 }
 
-void compensatedAdd(double value, double &sum, double &compensation) {
-  const double adjusted = value - compensation;
-  const double next = sum + adjusted;
-  compensation = (next - sum) - adjusted;
-  sum = next;
+__global__ void emitBaseFragmentFacesKernel(
+    uint32_t regionCount,
+    uint32_t cellCount,
+    uint32_t baseFaceCount,
+    const uint32_t *regionFace,
+    const BaseFace *baseFaces,
+    const FaceRegion *regions,
+    const uint32_t *phaseMap,
+    uint32_t phaseCount,
+    const uint32_t *modelRuntimeIds,
+    uint32_t modelCount,
+    FragmentFaceGpu *faces,
+    uint32_t *error) {
+  const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (regionId >= regionCount) return;
+  const uint32_t faceIndex = regionFace[regionId];
+  if (faceIndex >= baseFaceCount) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], regionId);
+    return;
+  }
+  const BaseFace &baseFace = baseFaces[faceIndex];
+  const FaceRegion &region = regions[regionId];
+  const double area = region.measure.area;
+  const double3 normal = region.measure.normal;
+  if (region.measure.valid == 0u || !(area > 0.0) || !isfinite(area) ||
+      !isfinite(normal.x) || !isfinite(normal.y) || !isfinite(normal.z) ||
+      !isfinite(region.measure.moment.x) ||
+      !isfinite(region.measure.moment.y) ||
+      !isfinite(region.measure.moment.z)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], regionId);
+    return;
+  }
+
+  const uint32_t fragmentA = fragmentForDevice(
+      baseFace.cellA, cellCount, region.materialA, phaseMap, phaseCount,
+      modelRuntimeIds, modelCount);
+  const uint32_t fragmentB = baseFace.cellB != InvalidId
+      ? fragmentForDevice(
+            baseFace.cellB, cellCount, region.materialB, phaseMap, phaseCount,
+            modelRuntimeIds, modelCount)
+      : InvalidId;
+  if (fragmentA == InvalidId ||
+      (baseFace.cellB != InvalidId && fragmentB == InvalidId)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], regionId);
+    return;
+  }
+
+  FragmentFaceGpu face{};
+  face.fragmentA = fragmentA;
+  face.fragmentB = fragmentB;
+  face.areaA = area;
+  face.areaVectorA = cudaMath::mul3(normal, area);
+  face.momentA = region.measure.moment;
+  face.domainFace = InvalidId;
+  if (fragmentB != InvalidId) {
+    face.areaB = area;
+    face.areaVectorB = cudaMath::mul3(normal, -area);
+    face.momentB = region.measure.moment;
+    face.type = uint8_t(FaceType::Shared);
+  } else {
+    face.type = uint8_t(FaceType::DomainBoundary);
+    face.domainFace = baseFace.domainFace;
+  }
+  faces[regionId] = face;
 }
 
-void compensatedAdd(const glm::dvec3 &value, glm::dvec3 &sum, glm::dvec3 &compensation) {
-  const glm::dvec3 adjusted = value - compensation;
-  const glm::dvec3 next = sum + adjusted;
-  compensation = (next - sum) - adjusted;
-  sum = next;
+__global__ void emitSurfaceFragmentFacesKernel(
+    uint32_t regionCount,
+    uint32_t baseRegionCount,
+    uint32_t cellCount,
+    const SurfaceRegionOutput *regions,
+    const uint32_t *phaseMap,
+    uint32_t phaseCount,
+    const uint32_t *modelRuntimeIds,
+    uint32_t modelCount,
+    FragmentFaceGpu *faces,
+    uint32_t *error) {
+  const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (regionId >= regionCount) return;
+  const SurfaceRegionOutput &region = regions[regionId];
+  if (!(region.area > 0.0) || !isfinite(region.area) ||
+      !isfinite(region.normal.x) || !isfinite(region.normal.y) ||
+      !isfinite(region.normal.z) || !isfinite(region.moment.x) ||
+      !isfinite(region.moment.y) || !isfinite(region.moment.z)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], baseRegionCount + regionId);
+    return;
+  }
+
+  const uint32_t solid = fragmentForDevice(region.cellId, cellCount, region.runtimeModelId, phaseMap, phaseCount, modelRuntimeIds, modelCount);
+  if (solid == InvalidId) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], baseRegionCount + regionId);
+    return;
+  }
+
+  FragmentFaceGpu face{};
+  face.fragmentA = solid;
+  face.areaA = region.area;
+  face.areaVectorA = cudaMath::mul3(region.normal, region.area);
+  face.momentA = region.moment;
+  face.domainFace = InvalidId;
+  if (region.contactFacing != 0u) {
+    face.fragmentB = InvalidId;
+    face.areaB = 0.0;
+    face.areaVectorB = make_double3(0.0, 0.0, 0.0);
+    face.momentB = make_double3(0.0, 0.0, 0.0);
+    face.type = uint8_t(FaceType::MaterialBoundary);
+  } else {
+    const uint32_t outside = fragmentForDevice(
+        region.cellId, cellCount, region.outsideMaterialId, phaseMap, phaseCount,
+        modelRuntimeIds, modelCount);
+    if (outside == InvalidId || outside == solid) {
+      atomicAdd(&error[0], 1u);
+      atomicMin(&error[1], baseRegionCount + regionId);
+      return;
+    }
+    face.fragmentB = outside;
+    face.areaB = region.area;
+    face.areaVectorB = cudaMath::mul3(region.normal, -region.area);
+    face.momentB = region.moment;
+    face.type = uint8_t(FaceType::Shared);
+  }
+  faces[baseRegionCount + regionId] = face;
+}
+
+__global__ void accumulateFluidBoundaryKernel(
+    uint32_t faceCount,
+    uint32_t fragmentCount,
+    uint32_t cellCount,
+    const FragmentFaceGpu *faces,
+    const FragmentGpu *fragments,
+    const float4 *seeds,
+    double *volumes,
+    double3 *moments,
+    uint32_t *incidentCounts,
+    uint32_t *error) {
+  const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (faceId >= faceCount) return;
+  const FragmentFaceGpu &face = faces[faceId];
+  for (int side = 0; side < 2; ++side) {
+    const uint32_t fragmentId = side == 0 ? face.fragmentA : face.fragmentB;
+    if (fragmentId == InvalidId) continue;
+    if (fragmentId >= fragmentCount) {
+      atomicAdd(&error[0], 1u);
+      atomicMin(&error[1], faceId);
+      return;
+    }
+    atomicAdd(&incidentCounts[fragmentId], 1u);
+    const FragmentGpu &fragment = fragments[fragmentId];
+    if (fragment.ownerModelId != InvalidId) continue;
+    const double area = side == 0 ? face.areaA : face.areaB;
+    const double3 areaVector = side == 0 ? face.areaVectorA : face.areaVectorB;
+    const double3 moment = side == 0 ? face.momentA : face.momentB;
+    if (!(area > 0.0) || !isfinite(area) ||
+        fragment.cellId >= cellCount) {
+      atomicAdd(&error[0], 1u);
+      atomicMin(&error[1], faceId);
+      return;
+    }
+    const float4 rawSeed = seeds[fragment.cellId];
+    const double3 seed = make_double3(rawSeed.x, rawSeed.y, rawSeed.z);
+    const double3 centroid = cudaMath::mul3(moment, 1.0 / area);
+    const double3 relative = cudaMath::sub3(centroid, seed);
+    const double pyramidVolume = cudaMath::dot3(relative, areaVector) / 3.0;
+    atomicAdd(&volumes[fragmentId], pyramidVolume);
+    atomicAdd(&moments[fragmentId].x, pyramidVolume * 0.75 * relative.x);
+    atomicAdd(&moments[fragmentId].y, pyramidVolume * 0.75 * relative.y);
+    atomicAdd(&moments[fragmentId].z, pyramidVolume * 0.75 * relative.z);
+  }
+}
+
+__global__ void finalizeFluidFragmentsKernel(
+    uint32_t fragmentCount,
+    uint32_t cellCount,
+    FragmentGpu *fragments,
+    const float4 *seeds,
+    const double *volumes,
+    const double3 *moments,
+    const uint32_t *incidentCounts,
+    uint32_t *error) {
+  const uint32_t fragmentId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (fragmentId >= fragmentCount) return;
+  if (incidentCounts[fragmentId] == 0u) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], fragmentId);
+    return;
+  }
+  FragmentGpu &fragment = fragments[fragmentId];
+  if (fragment.ownerModelId != InvalidId) return;
+  if (fragment.cellId >= cellCount) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], fragmentId);
+    return;
+  }
+  const double volume = volumes[fragmentId];
+  if (!(volume > 0.0) || !isfinite(volume)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], fragmentId);
+    return;
+  }
+  const float4 rawSeed = seeds[fragment.cellId];
+  const double3 seed = make_double3(rawSeed.x, rawSeed.y, rawSeed.z);
+  const double3 offset = cudaMath::mul3(moments[fragmentId], 1.0 / volume);
+  const double3 centroid = cudaMath::add3(seed, offset);
+  if (!isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
+    atomicAdd(&error[0], 1u);
+    atomicMin(&error[1], fragmentId);
+    return;
+  }
+  fragment.volume = volume;
+  fragment.centroid = centroid;
 }
 
 } // namespace
-
-struct LoopMeasure {
-  glm::dvec3 areaVector{0.0};
-  glm::dvec3 moment{0.0};
-  glm::dvec3 boundsMin{std::numeric_limits<double>::max()};
-  glm::dvec3 boundsMax{std::numeric_limits<double>::lowest()};
-};
-
-static bool integrateFaceLoops(
-    const RVDResult &result,
-    uint32_t face,
-    const glm::dvec3 &reference,
-    const glm::dvec3 &normal,
-    LoopMeasure &out) {
-  out = LoopMeasure{};
-  if (size_t(face) + 1 >= result.faceLoopOffsets.size()) return false;
-  const uint32_t loopBegin = result.faceLoopOffsets[face];
-  const uint32_t loopEnd = result.faceLoopOffsets[face + 1];
-  if (loopBegin > loopEnd ||
-      size_t(loopEnd) + 1 > result.loopVertexOffsets.size()) {
-    return false;
-  }
-  bool any = false;
-  for (uint32_t loop = loopBegin; loop < loopEnd; ++loop) {
-    const uint32_t begin = result.loopVertexOffsets[loop];
-    const uint32_t end = result.loopVertexOffsets[loop + 1];
-    if (begin > end || size_t(end) > result.loopVertices.size()) return false;
-    if (end - begin < 3) return false;
-    for (uint32_t vertex = begin; vertex < end; ++vertex) {
-      const glm::dvec3 current = result.loopVertices[vertex] - reference;
-      const glm::dvec3 next =
-          result.loopVertices[vertex + 1 < end ? vertex + 1 : begin] - reference;
-      const glm::dvec3 spanned = glm::cross(current, next);
-      out.areaVector += spanned * 0.5;
-      out.moment += (current + next) * (glm::dot(spanned, normal) / 6.0);
-      out.boundsMin = glm::min(out.boundsMin, current);
-      out.boundsMax = glm::max(out.boundsMax, current);
-    }
-    any = true;
-  }
-  return any;
-}
-
-static bool appendFaceLoop(
-    RVDResult &result,
-    const std::vector<glm::dvec3> &polygon,
-    const glm::dvec3 &normal) {
-  if (polygon.size() < 3 || result.faceLoopOffsets.empty() ||
-      result.loopVertexOffsets.empty()) {
-    return false;
-  }
-  glm::dvec3 boundsMin(std::numeric_limits<double>::max());
-  glm::dvec3 boundsMax(std::numeric_limits<double>::lowest());
-  for (const glm::dvec3 &point : polygon) {
-    boundsMin = glm::min(boundsMin, point);
-    boundsMax = glm::max(boundsMax, point);
-  }
-  const double extent = glm::length(boundsMax - boundsMin);
-  if (!(extent > 0.0) || !std::isfinite(extent)) return false;
-  const double tolerance =
-      64.0 * std::numeric_limits<double>::epsilon() * extent;
-
-  std::vector<glm::dvec3> loop;
-  loop.reserve(polygon.size());
-  for (const glm::dvec3 &point : polygon) {
-    if (!loop.empty() && glm::length(point - loop.back()) <= tolerance) continue;
-    loop.push_back(point);
-  }
-  while (loop.size() > 1 &&
-         glm::length(loop.front() - loop.back()) <= tolerance) {
-    loop.pop_back();
-  }
-  if (loop.size() < 3) return false;
-
-  glm::dvec3 reference(0.0);
-  for (const glm::dvec3 &point : loop) reference += point;
-  reference /= double(loop.size());
-  double signedArea = 0.0;
-  for (size_t vertex = 0; vertex < loop.size(); ++vertex) {
-    const glm::dvec3 current = loop[vertex] - reference;
-    const glm::dvec3 next = loop[(vertex + 1) % loop.size()] - reference;
-    signedArea += glm::dot(glm::cross(current, next), normal);
-  }
-  if (!std::isfinite(signedArea) || signedArea == 0.0) return false;
-  if (signedArea < 0.0) std::reverse(loop.begin(), loop.end());
-
-  result.faceLoopOffsets.push_back(result.faceLoopOffsets.back() + 1u);
-  result.loopVertexOffsets.push_back(
-      result.loopVertexOffsets.back() + uint32_t(loop.size()));
-  result.loopVertices.insert(result.loopVertices.end(), loop.begin(), loop.end());
-  return true;
-}
-
-static bool validateFaceLoops(
-    const RVDResult &result,
-    uint32_t baseFaceCount,
-    const std::vector<SurfaceRegion> &surfaceRegions) {
-  if (result.faceLoopOffsets.empty() ||
-      result.faceLoopOffsets.size() != result.fragmentFaces.size() + 1 ||
-      result.faceLoopOffsets[0] != 0u ||
-      result.loopVertexOffsets.empty() ||
-      result.loopVertexOffsets.size() != size_t(result.faceLoopOffsets.back()) + 1 ||
-      result.loopVertexOffsets[0] != 0u ||
-      result.loopVertices.size() != result.loopVertexOffsets.back()) {
-    std::cerr << "[RVDTopology] face loop arrays are inconsistent" << std::endl;
-    return false;
-  }
-
-  for (uint32_t faceId = 0; faceId < result.fragmentFaces.size(); ++faceId) {
-    const FragmentFace &face = result.fragmentFaces[faceId];
-    if (!(face.areaA > 0.0) || !std::isfinite(face.areaA)) {
-      std::cerr << "[RVDTopology] face has no A-side measure face=" << faceId
-                << std::endl;
-      return false;
-    }
-    const double areaA = face.areaA;
-    const glm::dvec3 publishedCentroid = face.momentA / areaA;
-    const glm::dvec3 normal = face.areaVectorA / areaA;
-    LoopMeasure loop;
-    if (!integrateFaceLoops(result, faceId, publishedCentroid, normal, loop)) {
-      std::cerr << "[RVDTopology] invalid face loop face=" << faceId
-                << " loops=" << result.faceLoopOffsets[faceId + 1] -
-                       result.faceLoopOffsets[faceId]
-                << std::endl;
-      return false;
-    }
-    const double extent = glm::length(loop.boundsMax - loop.boundsMin);
-    const double lengthTolerance =
-        1e-9 * extent + 1e-12 * glm::length(publishedCentroid);
-    const double areaTolerance = 1e-9 * areaA + extent * lengthTolerance;
-    const double centroidTolerance =
-        1e-6 * extent + 1e-11 * glm::length(publishedCentroid);
-    if (!(glm::length(loop.areaVector - face.areaVectorA) <= areaTolerance)) {
-      std::cerr << "[RVDTopology] face loop area mismatch face=" << faceId
-                << " area=" << areaA
-                << " loopArea=" << glm::dot(loop.areaVector, normal)
-                << " error=" << glm::length(loop.areaVector - face.areaVectorA)
-                << std::endl;
-      return false;
-    }
-
-    const double loopArea = glm::dot(loop.areaVector, normal);
-    if (!(loopArea > 0.0)) {
-      std::cerr << "[RVDTopology] face loop winding mismatch face=" << faceId
-                << " loopArea=" << loopArea << std::endl;
-      return false;
-    }
-    const glm::dvec3 loopCentroid = publishedCentroid + loop.moment / loopArea;
-    if (!(glm::length(loopCentroid - publishedCentroid) <= centroidTolerance)) {
-      std::cerr << "[RVDTopology] face loop centroid mismatch face=" << faceId
-                << " source=" << (faceId < baseFaceCount ? "base" : "surface")
-                << " baseFaces=" << baseFaceCount
-                << " fragmentA=" << face.fragmentA
-                << " fragmentB=" << face.fragmentB
-                << " faceType=" << uint32_t(face.type)
-                << " domainFace=" << face.domainFace
-                << " error="
-                << glm::length(loopCentroid - publishedCentroid)
-                << " tolerance=" << centroidTolerance
-                << " area=" << areaA
-                << " extent=" << extent
-                << " centroid=(" << publishedCentroid.x << ","
-                << publishedCentroid.y << "," << publishedCentroid.z << ")"
-                << " moment=(" << face.momentA.x << "," << face.momentA.y
-                << "," << face.momentA.z << ")"
-                << " loopMoment=(" << loop.moment.x << "," << loop.moment.y
-                << "," << loop.moment.z << ")"
-                << " loops=" << result.faceLoopOffsets[faceId + 1] -
-                       result.faceLoopOffsets[faceId]
-                << " vertices=" << result.loopVertexOffsets[
-                       result.faceLoopOffsets[faceId + 1]] -
-                       result.loopVertexOffsets[result.faceLoopOffsets[faceId]];
-      if (faceId >= baseFaceCount) {
-        const uint32_t surfaceIndex = faceId - baseFaceCount;
-        if (surfaceIndex < surfaceRegions.size()) {
-          const SurfaceRegion &region = surfaceRegions[surfaceIndex];
-          std::cerr << " surfaceIndex=" << surfaceIndex
-                    << " cell=" << region.cellId
-                    << " model=" << region.runtimeModelId
-                    << " triangle=" << region.sourceTriangleId
-                    << " contact=" << region.contactFacing
-                    << " regionArea=" << region.area
-                    << " regionMoment=(" << region.moment.x << ","
-                    << region.moment.y << "," << region.moment.z << ")";
-        }
-      }
-      std::cerr << " loopVertices=";
-      for (uint32_t loopIndex = result.faceLoopOffsets[faceId];
-           loopIndex < result.faceLoopOffsets[faceId + 1]; ++loopIndex) {
-        std::cerr << "[";
-        for (uint32_t vertexIndex = result.loopVertexOffsets[loopIndex];
-             vertexIndex < result.loopVertexOffsets[loopIndex + 1];
-             ++vertexIndex) {
-          const glm::dvec3 &point = result.loopVertices[vertexIndex];
-          std::cerr << "(" << point.x << "," << point.y << ","
-                    << point.z << ")";
-        }
-        std::cerr << "]";
-      }
-      std::cerr << std::endl;
-      return false;
-    }
-  }
-  return true;
-}
-
 
 struct VerifySolidModel {
   uint32_t runtimeModelId;
@@ -360,14 +642,148 @@ bool verifySolidAreas(
   return true;
 }
 
+
+static bool buildDeviceFragments(
+    const RVDInput &input,
+    const BaseCellDomain &baseDomain,
+    const BaseFaceTopology &faceTopology,
+    const std::vector<ModelRestriction> &models,
+    const SurfacePartitionDevice &surfacePartition,
+    cudaUtils::CudaBuffer<uint32_t> &devicePhaseMap,
+    cudaUtils::CudaBuffer<FragmentGpu> &deviceFragments,
+    uint32_t &deviceFragmentCount,
+    cudaStream_t stream) {
+  const uint32_t cellCount = baseDomain.count;
+  const uint32_t modelCount = uint32_t(models.size());
+  const uint32_t phaseCount = modelCount + 1u;
+  if (cellCount == 0u || input.seedSpatialIndex == nullptr ||
+      input.seedSpatialIndex->seedCount() != cellCount ||
+      uint64_t(cellCount) * phaseCount > UINT32_MAX) {
+    return false;
+  }
+  const uint32_t totalPhases = cellCount * phaseCount;
+  if (totalPhases > uint32_t(std::numeric_limits<int>::max())) return false;
+  const uint32_t regionCount = uint32_t(faceTopology.devRegions.size());
+  if (regionCount > 0u && faceTopology.devRegionFace.size() < regionCount) {
+    return false;
+  }
+
+  std::vector<const double4 *> hostMoments(modelCount);
+  std::vector<uint32_t> hostModelIds(modelCount);
+  for (uint32_t model = 0u; model < modelCount; ++model) {
+    if (models[model].devMoments.size() < cellCount) return false;
+    hostMoments[model] = models[model].devMoments.get();
+    hostModelIds[model] = models[model].runtimeModelId;
+  }
+
+  cudaUtils::CudaBuffer<const double4 *> deviceMoments;
+  cudaUtils::CudaBuffer<uint32_t> deviceModelIds;
+  cudaUtils::CudaBuffer<uint8_t> hasSolid;
+  cudaUtils::CudaBuffer<uint32_t> fluidBoundaryCounts;
+  cudaUtils::CudaBuffer<uint32_t> flags;
+  cudaUtils::CudaBuffer<uint32_t> offsets;
+  cudaUtils::CudaBuffer<uint32_t> phaseMap;
+  cudaUtils::CudaBuffer<uint32_t> error;
+  cudaUtils::CudaBuffer<uint8_t> scanScratch;
+  if (!deviceMoments.allocate(modelCount) ||
+      (modelCount > 0u &&
+       !deviceMoments.uploadAsync(hostMoments.data(), modelCount, stream)) ||
+      !deviceModelIds.allocate(modelCount) ||
+      (modelCount > 0u &&
+       !deviceModelIds.uploadAsync(hostModelIds.data(), modelCount, stream)) ||
+      !hasSolid.allocate(cellCount) ||
+      !fluidBoundaryCounts.allocate(cellCount) ||
+      !flags.allocate(totalPhases) ||
+      !offsets.allocate(size_t(totalPhases) + 1u) ||
+      !phaseMap.allocate(totalPhases) ||
+      !error.allocate(2u) ||
+      !rvdHost::zero(hasSolid.get(), cellCount, stream, "clear solid cells") ||
+      !rvdHost::zero(
+          fluidBoundaryCounts.get(), size_t(cellCount) * sizeof(uint32_t), stream,
+          "clear fluid boundaries") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(error.get(), 0, sizeof(uint32_t), stream),
+          "clear fragment error count") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(error.get() + 1, 0xFF, sizeof(uint32_t), stream),
+          "clear fragment error index") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(phaseMap.get(), 0xFF, size_t(totalPhases) * sizeof(uint32_t), stream),
+          "clear fragment phase map")) {
+    return false;
+  }
+
+  const DeviceKnn knn = input.seedSpatialIndex->deviceKnn();
+  markSolidCellsKernel<<<
+      rvdHost::blockCount(cellCount), rvdHost::BlockSize, 0, stream>>>(
+      cellCount, modelCount, deviceMoments.get(), hasSolid.get());
+  if (regionCount > 0u) {
+    countFluidBoundariesBaseKernel<<<
+        rvdHost::blockCount(regionCount), rvdHost::BlockSize, 0, stream>>>(
+        regionCount, cellCount, faceTopology.totalBaseFaces,
+        faceTopology.devRegionFace.get(),
+        faceTopology.devBaseFaces.get(), faceTopology.devRegions.get(),
+        fluidBoundaryCounts.get(), error.get());
+  }
+  if (surfacePartition.regionCount > 0u) {
+    countFluidBoundariesSurfaceKernel<<<
+        rvdHost::blockCount(surfacePartition.regionCount), rvdHost::BlockSize, 0, stream>>>(
+        surfacePartition.regionCount, cellCount, surfacePartition.outputs.get(),
+        fluidBoundaryCounts.get(), error.get());
+  }
+  markActivePhasesKernel<<<
+      rvdHost::blockCount(totalPhases), rvdHost::BlockSize, 0, stream>>>(
+      cellCount, modelCount, phaseCount, deviceMoments.get(),
+      fluidBoundaryCounts.get(), hasSolid.get(), flags.get(), error.get());
+  if (!rvdHost::checkLaunch("launch fragment phase marking") ||
+      !rvdHost::inclusiveSum(
+          flags.get(), offsets.get() + 1u, int(totalPhases), scanScratch, stream) ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(offsets.get(), 0, sizeof(uint32_t), stream),
+          "initialize fragment offsets")) {
+    return false;
+  }
+  uint32_t hostFragmentCount = 0u;
+  if (!rvdHost::readAt(hostFragmentCount, offsets.get(), totalPhases, stream, "read fragment count")) {
+    return false;
+  }
+  if (!deviceFragments.allocate(hostFragmentCount)) return false;
+  if (hostFragmentCount > 0u) {
+    emitFragmentsKernel<<<
+        rvdHost::blockCount(totalPhases), rvdHost::BlockSize, 0, stream>>>(
+        cellCount, modelCount, phaseCount, deviceMoments.get(), knn.seeds,
+        deviceModelIds.get(), fluidBoundaryCounts.get(), hasSolid.get(),
+        offsets.get(), deviceFragments.get(), phaseMap.get(),
+        baseDomain.invBaseVolumeScale, baseDomain.invBaseMomentScale,
+        error.get());
+    if (!rvdHost::checkLaunch("launch fragment emission")) return false;
+  }
+  uint32_t hostError[2] = {0u, InvalidId};
+  if (!cudaUtils::cudaCheck(
+          cudaMemcpyAsync(hostError, error.get(), 2u * sizeof(uint32_t),
+                          cudaMemcpyDeviceToHost, stream),
+          "read fragment error") ||
+      !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync fragments")) {
+    return false;
+  }
+  if (hostError[0] != 0u) {
+    std::cerr << "[RVDTopology] invalid fragment cell=" << hostError[1] << std::endl;
+    return false;
+  }
+
+  devicePhaseMap = std::move(phaseMap);
+  deviceFragmentCount = hostFragmentCount;
+  return true;
+}
+
 bool buildFragmentsAndFaces(
     const RVDInput &input,
     const BaseCellDomain &baseDomain,
     const BaseFaceTopology &faceTopology,
     const std::vector<ModelRestriction> &models,
-    std::vector<SurfaceRegion> &surfaceRegions,
+    const SurfacePartitionDevice &surfacePartition,
     uint32_t &totalBaseFragmentFaces,
-    RVDResult &result,
+    RVDBuildScratch &result,
     cudaStream_t stream) {
   if (input.seeds == nullptr || input.seeds->size() != baseDomain.count) {
     return false;
@@ -375,40 +791,33 @@ bool buildFragmentsAndFaces(
 
   const uint32_t cellCount = baseDomain.count;
   const uint32_t modelCount = uint32_t(models.size());
-  const size_t phaseCount = size_t(modelCount) + 1;
-  if (cellCount != 0 && phaseCount > std::numeric_limits<size_t>::max() / cellCount) {
-    return false;
-  }
+  const uint32_t phaseCount = modelCount + 1u;
+  if (uint64_t(cellCount) * phaseCount > UINT32_MAX) return false;
 
-  result.fragments.clear();
-  result.fragmentFaces.clear();
-  result.contactCouplings.clear();
   totalBaseFragmentFaces = 0;
 
-  std::vector<double4> baseMoments(cellCount);
-  if (baseDomain.devBaseMoments.size() < cellCount ||
-      !baseDomain.devBaseMoments.download(baseMoments.data(), cellCount)) {
-    std::cerr << "[RVDTopology] failed to download base-cell moments"
-              << std::endl;
+  if (baseDomain.devBaseMoments.size() < cellCount) {
+    std::cerr << "[RVDTopology] base-cell moments are incomplete" << std::endl;
     return false;
   }
-
-  std::vector<uint8_t> hasSolid(cellCount, 0u);
-  std::vector<uint32_t> fragmentByCellPhase(
-      size_t(cellCount) * phaseCount, InvalidId);
-
-  for (uint32_t cell = 0; cell < cellCount; ++cell) {
-    const double4 raw = baseMoments[cell];
-    const double volume = raw.w * baseDomain.invBaseVolumeScale / 6.0;
-    const glm::dvec3 relativeMoment(
-        raw.x * baseDomain.invBaseMomentScale / 6.0,
-        raw.y * baseDomain.invBaseMomentScale / 6.0,
-        raw.z * baseDomain.invBaseMomentScale / 6.0);
-    const glm::dvec3 moment =
-        seedPosition(input, cell) * volume + relativeMoment;
-    if (!(volume > 0.0) || !std::isfinite(volume) || !finiteMoment(moment)) {
-      std::cerr << "[RVDTopology] invalid base volume/moment cell=" << cell
-                << " volume=" << volume << std::endl;
+  if (cellCount > 0u) {
+    cudaUtils::CudaBuffer<RvdPackedError> packedError;
+    RvdPackedError hostError = 0;
+    if (!packedError.allocate(1u) ||
+        !rvdHost::zero(
+            packedError.get(), sizeof(RvdPackedError), stream,
+            "clear base moment error")) {
+      return false;
+    }
+    validateBaseMomentsKernel<<<
+        rvdHost::blockCount(cellCount), rvdHost::BlockSize, 0, stream>>>(
+        cellCount, baseDomain.devBaseMoments.get(), packedError.get());
+    if (!rvdHost::checkLaunch("launch base moment validation") ||
+        !rvdHost::readPackedError(packedError, stream, hostError)) {
+      return false;
+    }
+    if (hostError != 0) {
+      std::cerr << "[RVDTopology] invalid base volume/moment cell=" << rvdErrorId(hostError) << std::endl;
       return false;
     }
   }
@@ -416,371 +825,310 @@ bool buildFragmentsAndFaces(
   for (uint32_t model = 0; model < modelCount; ++model) {
     if (models[model].runtimeModelId == InvalidId ||
         models[model].devMoments.size() < cellCount) {
-      std::cerr << "[RVDTopology] invalid restricted moments model=" << model
-                << " modelId=" << models[model].runtimeModelId << std::endl;
+      std::cerr << "[RVDTopology] invalid restricted moments model=" << model << " modelId=" << models[model].runtimeModelId << std::endl;
       return false;
     }
     for (uint32_t previous = 0; previous < model; ++previous) {
       if (models[previous].runtimeModelId == models[model].runtimeModelId) {
-        std::cerr << "[RVDTopology] duplicate runtime model ID="
-                  << models[model].runtimeModelId << std::endl;
+        std::cerr << "[RVDTopology] duplicate runtime model ID=" << models[model].runtimeModelId << std::endl;
         return false;
       }
     }
-
-    std::vector<double4> restrictedMoments(cellCount);
-    if (!models[model].devMoments.download(restrictedMoments.data(), cellCount)) {
-      std::cerr << "[RVDTopology] failed to download restricted moments modelId="
-                << models[model].runtimeModelId << std::endl;
-      return false;
-    }
-
-    for (uint32_t cell = 0; cell < cellCount; ++cell) {
-      const double4 raw = restrictedMoments[cell];
-      if (raw.w == 0.0) continue;
-      if (!(raw.w > 0.0) || !std::isfinite(raw.w) ||
-          !std::isfinite(raw.x) || !std::isfinite(raw.y) ||
-          !std::isfinite(raw.z)) {
-        std::cerr << "[RVDTopology] invalid restricted phase moment cell="
-                  << cell << " modelId=" << models[model].runtimeModelId
-                  << std::endl;
-        return false;
-      }
-
-      const double volume = raw.w * baseDomain.invBaseVolumeScale;
-      const glm::dvec3 relativeMoment(
-          raw.x * baseDomain.invBaseMomentScale,
-          raw.y * baseDomain.invBaseMomentScale,
-          raw.z * baseDomain.invBaseMomentScale);
-      const glm::dvec3 moment = worldFirstMoment(
-          seedPosition(input, cell), volume, relativeMoment);
-      if (!(volume > 0.0) || !std::isfinite(volume) ||
-          !finiteMoment(moment)) {
-        std::cerr << "[RVDTopology] invalid restricted phase volume cell="
-                  << cell << " modelId=" << models[model].runtimeModelId
-                  << " volume=" << volume << std::endl;
-        return false;
-      }
-
-      const size_t phase = size_t(cell) * phaseCount + model;
-      const uint32_t fragmentId = uint32_t(result.fragments.size());
-      const glm::dvec3 centroid = moment / volume;
-      if (!finiteMoment(centroid)) return false;
-      Fragment fragment{};
-      fragment.cellId = cell;
-      fragment.ownerModelId = models[model].runtimeModelId;
-      fragment.volume = volume;
-      fragment.centroid = centroid;
-      result.fragments.push_back(fragment);
-      fragmentByCellPhase[phase] = fragmentId;
-      hasSolid[cell] = 1u;
-    }
   }
 
-  const uint32_t faceCount = faceTopology.totalBaseFaces;
-  std::vector<BaseFace> baseFaces(faceCount);
-  std::vector<uint32_t> regionOffsets(size_t(faceCount) + 1, 0u);
-  if (faceCount > 0) {
-    if (faceTopology.devBaseFaces.size() < faceCount ||
-        faceTopology.devRegionOffsets.size() < size_t(faceCount) + 1 ||
-        !faceTopology.devBaseFaces.download(baseFaces.data(), faceCount) ||
-        !faceTopology.devRegionOffsets.download(
-            regionOffsets.data(), regionOffsets.size())) {
-      return false;
-    }
-  }
-  const uint32_t regionCount = regionOffsets.back();
-  for (uint32_t face = 0; face < faceCount; ++face) {
-    if (regionOffsets[face] > regionOffsets[face + 1] ||
-        regionOffsets[face + 1] > regionCount) {
-      std::cerr << "[RVDTopology] invalid base-face region offsets face="
-                << face << std::endl;
-      return false;
-    }
-  }
-  std::vector<FaceRegion> faceRegions(regionCount);
-  if (regionCount > 0 &&
-      (faceTopology.devRegions.size() < regionCount ||
-       !faceTopology.devRegions.download(faceRegions.data(), regionCount))) {
+  cudaUtils::CudaBuffer<uint32_t> fragmentByCellPhase;
+  if (!buildDeviceFragments(
+          input, baseDomain, faceTopology, models, surfacePartition,
+          fragmentByCellPhase, result.devFragments,
+          result.devFragmentCount, stream)) {
     return false;
   }
-  if (faceTopology.hostFaceLoopOffsets.size() != size_t(regionCount) + 1 ||
-      faceTopology.hostFaceLoopOffsets[0] != 0u ||
-      faceTopology.hostLoopVertexOffsets.empty() ||
-      faceTopology.hostLoopVertexOffsets.size() !=
-          size_t(faceTopology.hostFaceLoopOffsets.back()) + 1 ||
-      faceTopology.hostLoopVertices.size() !=
-          faceTopology.hostLoopVertexOffsets.back()) {
-    std::cerr << "[RVDTopology] base face loops are incomplete regions="
-              << regionCount << " loops=" << faceTopology.hostFaceLoopOffsets.size()
-              << std::endl;
+
+  const uint32_t baseRegionCount = uint32_t(faceTopology.devRegions.size());
+  const uint32_t surfaceFaceCount = surfacePartition.regionCount;
+  const uint32_t baseLoopFaceCount =
+      faceTopology.devFaceLoopOffsets.size() > 0u
+          ? uint32_t(faceTopology.devFaceLoopOffsets.size()) - 1u
+          : 0u;
+  if (baseRegionCount != uint32_t(faceTopology.devRegionFace.size()) ||
+      baseRegionCount != baseLoopFaceCount ||
+      faceTopology.devBaseFaces.size() < faceTopology.totalBaseFaces ||
+      faceTopology.devRegions.size() < baseRegionCount) {
+    std::cerr << "[RVDTopology] device face inputs are inconsistent" << std::endl;
     return false;
   }
-  result.faceLoopOffsets = faceTopology.hostFaceLoopOffsets;
-  result.loopVertexOffsets = faceTopology.hostLoopVertexOffsets;
-  result.loopVertices = faceTopology.hostLoopVertices;
   if (!verifySolidAreas(faceTopology, baseDomain, models, stream)) {
     return false;
   }
 
-  // fluid phase bounded by material partitions
-  std::vector<uint32_t> fluidBoundaryCounts(cellCount, 0u);
-  for (uint32_t faceId = 0; faceId < faceCount; ++faceId) {
-    const BaseFace &face = baseFaces[faceId];
-    for (uint32_t regionId = regionOffsets[faceId];
-         regionId < regionOffsets[faceId + 1]; ++regionId) {
-      const FaceRegion &region = faceRegions[regionId];
-      if (face.cellA < cellCount && region.materialA == InvalidId) {
-        ++fluidBoundaryCounts[face.cellA];
-      }
-      if (face.cellB < cellCount && region.materialB == InvalidId) {
-        ++fluidBoundaryCounts[face.cellB];
-      }
-    }
+  std::vector<uint32_t> hostModelIds(modelCount);
+  for (uint32_t model = 0u; model < modelCount; ++model) {
+    hostModelIds[model] = models[model].runtimeModelId;
   }
-  for (const SurfaceRegion &region : surfaceRegions) {
-    if (region.cellId < cellCount && !region.contactFacing && region.outsideMaterialId == InvalidId) {
-      ++fluidBoundaryCounts[region.cellId];
-    }
+  cudaUtils::CudaBuffer<uint32_t> deviceModelIds;
+  cudaUtils::CudaBuffer<uint32_t> faceError;
+  if (!deviceModelIds.allocate(modelCount) ||
+      (modelCount > 0u &&
+       !deviceModelIds.uploadAsync(hostModelIds.data(), modelCount, stream)) ||
+      !faceError.allocate(2u) ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(faceError.get(), 0, sizeof(uint32_t), stream),
+          "clear face error count") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(faceError.get() + 1, 0xFF, sizeof(uint32_t), stream),
+          "clear face error index")) {
+    return false;
   }
 
-  for (uint32_t cell = 0; cell < cellCount; ++cell) {
-    if (fluidBoundaryCounts[cell] == 0 && hasSolid[cell]) {
-      continue;
-    }
-
-    const size_t phase = size_t(cell) * phaseCount + modelCount;
-    const uint32_t fragmentId = uint32_t(result.fragments.size());
-    Fragment fragment{};
-    fragment.cellId = cell;
-    fragment.ownerModelId = InvalidModelId;
-    fragment.volume = 0.0;
-    fragment.centroid = seedPosition(input, cell);
-    result.fragments.push_back(fragment);
-    fragmentByCellPhase[phase] = fragmentId;
+  const uint32_t totalFaceCount = baseRegionCount + surfaceFaceCount;
+  if (!result.devFaces.allocate(totalFaceCount)) return false;
+  if (baseRegionCount > 0u) {
+    emitBaseFragmentFacesKernel<<<
+        rvdHost::blockCount(baseRegionCount), rvdHost::BlockSize, 0, stream>>>(
+        baseRegionCount, cellCount, faceTopology.totalBaseFaces,
+        faceTopology.devRegionFace.get(),
+        faceTopology.devBaseFaces.get(), faceTopology.devRegions.get(),
+        fragmentByCellPhase.get(), phaseCount,
+        deviceModelIds.get(), modelCount, result.devFaces.get(), faceError.get());
+  }
+  if (surfaceFaceCount > 0u) {
+    emitSurfaceFragmentFacesKernel<<<
+        rvdHost::blockCount(surfaceFaceCount), rvdHost::BlockSize, 0, stream>>>(
+        surfaceFaceCount, baseRegionCount, cellCount,
+        surfacePartition.outputs.get(),
+        fragmentByCellPhase.get(), phaseCount,
+        deviceModelIds.get(), modelCount, result.devFaces.get(), faceError.get());
+  }
+  uint32_t hostFaceError[2] = {0u, InvalidId};
+  if (!rvdHost::checkLaunch("launch fragment face emission") ||
+      !cudaUtils::cudaCheck(
+          cudaMemcpyAsync(hostFaceError, faceError.get(), 2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+          "read face error") ||
+      !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync face emission")) {
+    return false;
+  }
+  if (hostFaceError[0] != 0u) {
+    std::cerr << "[RVDTopology] invalid fragment face=" << hostFaceError[1] << std::endl;
+    return false;
   }
 
-  const auto fragmentFor = [&](uint32_t cell, uint32_t material) {
-    if (cell >= cellCount) return InvalidId;
-    const uint32_t slot = materialSlot(material, models);
-    if (slot == InvalidId) return InvalidId;
-    return fragmentByCellPhase[size_t(cell) * phaseCount + slot];
-  };
-
-  for (uint32_t faceId = 0; faceId < faceCount; ++faceId) {
-    const BaseFace &baseFace = baseFaces[faceId];
-    for (uint32_t regionId = regionOffsets[faceId];
-         regionId < regionOffsets[faceId + 1]; ++regionId) {
-      const FaceRegion &region = faceRegions[regionId];
-      const double area = region.measure.area;
-      const double3 n = region.measure.normal;
-      if (region.measure.valid == 0 || !(area > 0.0) ||
-          !std::isfinite(area) || !std::isfinite(n.x) ||
-          !std::isfinite(n.y) || !std::isfinite(n.z) ||
-          !std::isfinite(region.measure.moment.x) ||
-          !std::isfinite(region.measure.moment.y) ||
-          !std::isfinite(region.measure.moment.z)) {
-        std::cerr << "[RVDTopology] invalid base face region face=" << faceId
-                  << " region=" << regionId << " area=" << area << std::endl;
-        return false;
-      }
-
-      const uint32_t fragmentA = fragmentFor(baseFace.cellA, region.materialA);
-      const uint32_t fragmentB = baseFace.cellB != InvalidId
-          ? fragmentFor(baseFace.cellB, region.materialB)
-          : InvalidId;
-      if (fragmentA == InvalidId ||
-          (baseFace.cellB != InvalidId && fragmentB == InvalidId)) {
-        std::cerr << "[RVDTopology] base face region has no phase fragment "
-                  << "face=" << faceId << " region=" << regionId
-                  << " cellA=" << baseFace.cellA
-                  << " materialA=" << region.materialA
-                  << " fragmentA=" << fragmentA
-                  << " cellB=" << baseFace.cellB
-                  << " materialB=" << region.materialB
-                  << " fragmentB=" << fragmentB << std::endl;
-        return false;
-      }
-
-      const glm::dvec3 moment(
-          region.measure.moment.x,
-          region.measure.moment.y,
-          region.measure.moment.z);
-      FragmentFace face{};
-      face.fragmentA = fragmentA;
-      face.fragmentB = fragmentB;
-      face.areaA = area;
-      face.areaVectorA = glm::dvec3(n.x, n.y, n.z) * area;
-      face.momentA = moment;
-      if (fragmentB != InvalidId) {
-        face.areaB = area;
-        face.areaVectorB = -face.areaVectorA;
-        face.momentB = moment;
-        face.type = FaceType::Shared;
-      } else {
-        face.type = FaceType::DomainBoundary;
-        face.domainFace = baseFace.domainFace;
-      }
-      result.fragmentFaces.push_back(face);
-    }
-  }
-  totalBaseFragmentFaces = uint32_t(result.fragmentFaces.size());
-
-  for (uint32_t regionId = 0; regionId < surfaceRegions.size(); ++regionId) {
-    SurfaceRegion &region = surfaceRegions[regionId];
-    region.faceId = InvalidId;
-    if (!(region.area > 0.0) || !std::isfinite(region.area) ||
-        region.polygon.size() < 3 || !finiteMoment(region.moment) ||
-        !finiteMoment(region.normal)) {
-      std::cerr << "[RVDTopology] invalid CAD surface region=" << regionId
-                << " cell=" << region.cellId << " area=" << region.area
-                << std::endl;
+  totalBaseFragmentFaces = baseRegionCount;
+  result.devFaceCount = totalFaceCount;
+  cudaUtils::CudaBuffer<double> fluidVolumes;
+  cudaUtils::CudaBuffer<double3> fluidMoments;
+  cudaUtils::CudaBuffer<uint32_t> incidentCounts;
+  cudaUtils::CudaBuffer<uint32_t> fluidError;
+  const uint32_t fragmentCount = result.devFragmentCount;
+  if (fragmentCount > 0u && result.devFaceCount > 0u) {
+    if (!fluidVolumes.allocate(fragmentCount) ||
+        !fluidMoments.allocate(fragmentCount) ||
+        !incidentCounts.allocate(fragmentCount) ||
+        !fluidError.allocate(2u) ||
+        !rvdHost::zero(
+            fluidVolumes.get(), size_t(fragmentCount) * sizeof(double), stream,
+            "clear fluid volumes") ||
+        !rvdHost::zero(
+            fluidMoments.get(), size_t(fragmentCount) * sizeof(double3), stream,
+            "clear fluid moments") ||
+        !rvdHost::zero(
+            incidentCounts.get(), size_t(fragmentCount) * sizeof(uint32_t), stream,
+            "clear incident counts") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(fluidError.get(), 0, sizeof(uint32_t), stream),
+            "clear fluid error count") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(fluidError.get() + 1, 0xFF, sizeof(uint32_t), stream),
+            "clear fluid error index")) {
       return false;
     }
-    const uint32_t solid = fragmentFor(region.cellId, region.runtimeModelId);
-    if (solid == InvalidId) {
-      std::cerr << "[RVDTopology] CAD surface missing phase fragment "
-                << "region=" << regionId << " cell=" << region.cellId
-                << " inside=" << region.runtimeModelId << std::endl;
+    const DeviceKnn knn = input.seedSpatialIndex->deviceKnn();
+    accumulateFluidBoundaryKernel<<<
+        rvdHost::blockCount(result.devFaceCount), rvdHost::BlockSize, 0, stream>>>(
+        result.devFaceCount, fragmentCount, cellCount,
+        result.devFaces.get(), result.devFragments.get(), knn.seeds,
+        fluidVolumes.get(), fluidMoments.get(), incidentCounts.get(),
+        fluidError.get());
+    finalizeFluidFragmentsKernel<<<
+        rvdHost::blockCount(fragmentCount), rvdHost::BlockSize, 0, stream>>>(
+        fragmentCount, cellCount, result.devFragments.get(), knn.seeds,
+        fluidVolumes.get(), fluidMoments.get(), incidentCounts.get(),
+        fluidError.get());
+    uint32_t hostFluidError[2] = {0u, InvalidId};
+    if (!rvdHost::checkLaunch("launch fluid finalization") ||
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(hostFluidError, fluidError.get(), 2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+            "read fluid error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync fluid finalization")) {
       return false;
     }
-
-    FragmentFace face{};
-    face.fragmentA = solid;
-    face.areaA = region.area;
-    face.areaVectorA = region.normal * region.area;
-    face.momentA = region.moment;
-    face.domainFace = InvalidId;
-
-    if (region.contactFacing) {
-      face.fragmentB = InvalidId;
-      face.areaB = 0.0;
-      face.areaVectorB = glm::dvec3(0.0);
-      face.momentB = glm::dvec3(0.0);
-      face.type = FaceType::MaterialBoundary;
-    } else {
-      const uint32_t outside =
-          fragmentFor(region.cellId, region.outsideMaterialId);
-      if (outside == InvalidId || solid == outside) {
-        std::cerr << "[RVDTopology] CAD surface missing phase fragment "
-                  << "region=" << regionId << " cell=" << region.cellId
-                  << " inside=" << region.runtimeModelId
-                  << " outside=" << region.outsideMaterialId
-                  << " solidFragment=" << solid
-                  << " outsideFragment=" << outside << std::endl;
-        return false;
-      }
-      face.fragmentB = outside;
-      face.areaB = region.area;
-      face.areaVectorB = -face.areaVectorA;
-      face.momentB = region.moment;
-      face.type = FaceType::Shared;
-    }
-
-    region.faceId = uint32_t(result.fragmentFaces.size());
-    result.fragmentFaces.push_back(face);
-    if (!appendFaceLoop(result, region.polygon, region.normal)) {
-      std::cerr << "[RVDTopology] invalid CAD surface loop region=" << regionId
-                << " cell=" << region.cellId << std::endl;
+    if (hostFluidError[0] != 0u) {
+      std::cerr << "[RVDTopology] invalid fluid fragment=" << hostFluidError[1] << std::endl;
       return false;
     }
   }
 
-  std::vector<double> fluidBoundaryVolumes(result.fragments.size(), 0.0);
-  std::vector<double> fluidVolumeCompensations(result.fragments.size(), 0.0);
-  std::vector<glm::dvec3> fluidBoundaryMoments(result.fragments.size(), glm::dvec3(0.0));
-  std::vector<glm::dvec3> fluidMomentCompensations(result.fragments.size(), glm::dvec3(0.0));
-  std::vector<glm::dvec3> seedRefs(result.fragments.size());
-  for (size_t i = 0; i < result.fragments.size(); ++i) {
-    seedRefs[i] = seedPosition(input, result.fragments[i].cellId);
+  const uint32_t baseFaceCount = faceTopology.devFaceLoopOffsets.size() > 0u
+      ? uint32_t(faceTopology.devFaceLoopOffsets.size()) - 1u : 0u;
+  const uint32_t baseLoopCount = faceTopology.loopCount;
+  const uint32_t baseVertexCount = faceTopology.loopVertexCount;
+  const uint32_t surfaceLoopFaceCount = surfacePartition.regionCount;
+  if (baseFaceCount != baseRegionCount ||
+      result.devFaceCount != baseFaceCount + surfaceLoopFaceCount ||
+      surfacePartition.outputs.size() != surfaceLoopFaceCount ||
+      surfacePartition.vertexOffsets.size() < surfaceLoopFaceCount ||
+      surfacePartition.vertices.size() < surfacePartition.vertexCount ||
+      (baseFaceCount > 0u &&
+       faceTopology.devFaceLoopOffsets.size() < size_t(baseFaceCount) + 1u) ||
+      (baseLoopCount > 0u &&
+       faceTopology.devLoopVertexOffsets.size() < size_t(baseLoopCount) + 1u) ||
+      faceTopology.devLoopVertices.size() < baseVertexCount) {
+    std::cerr << "[RVDTopology] surface loop table is inconsistent" << std::endl;
+    return false;
   }
 
-  for (const FragmentFace &face : result.fragmentFaces) {
-    if (face.fragmentA < result.fragments.size() && face.areaA > 0.0) {
-      const uint32_t a = face.fragmentA;
-      if (result.fragments[a].ownerModelId == InvalidModelId) {
-        const glm::dvec3 x_f = face.momentA / face.areaA;
-        const glm::dvec3 r_f = x_f - seedRefs[a];
-        const double vPyramid = glm::dot(r_f, face.areaVectorA) / 3.0;
-        compensatedAdd(vPyramid, fluidBoundaryVolumes[a], fluidVolumeCompensations[a]);
-        compensatedAdd(vPyramid * (0.75 * r_f), fluidBoundaryMoments[a], fluidMomentCompensations[a]);
-      }
-    }
-    if (face.fragmentB < result.fragments.size() && face.areaB > 0.0) {
-      const uint32_t b = face.fragmentB;
-      if (result.fragments[b].ownerModelId == InvalidModelId) {
-        const glm::dvec3 x_f = face.momentB / face.areaB;
-        const glm::dvec3 r_f = x_f - seedRefs[b];
-        const double vPyramid = glm::dot(r_f, face.areaVectorB) / 3.0;
-        compensatedAdd(vPyramid, fluidBoundaryVolumes[b], fluidVolumeCompensations[b]);
-        compensatedAdd(vPyramid * (0.75 * r_f), fluidBoundaryMoments[b], fluidMomentCompensations[b]);
-      }
-    }
-  }
-
-  std::vector<uint32_t> incidentFaceCounts(result.fragments.size(), 0u);
-  for (const FragmentFace &face : result.fragmentFaces) {
-    if (face.fragmentA < incidentFaceCounts.size()) {
-      ++incidentFaceCounts[face.fragmentA];
-    } else if (face.fragmentA != InvalidId) {
+  cudaUtils::CudaBuffer<uint32_t> surfaceLoopCounts;
+  cudaUtils::CudaBuffer<uint32_t> surfaceLoopOffsets;
+  cudaUtils::CudaBuffer<uint32_t> surfaceLoopError;
+  cudaUtils::CudaBuffer<double3> surfaceLoopScratch;
+  cudaUtils::CudaBuffer<double3> surfaceLoopVertices;
+  cudaUtils::CudaBuffer<uint8_t> surfaceScanScratch;
+  uint32_t surfaceVertexCount = 0u;
+  if (surfaceLoopFaceCount > 0u) {
+    if (!surfaceLoopCounts.allocate(surfaceLoopFaceCount) ||
+        !surfaceLoopOffsets.allocate(size_t(surfaceLoopFaceCount) + 1u) ||
+        !surfaceLoopError.allocate(2u) ||
+        !surfaceLoopScratch.allocate(surfacePartition.vertexCount) ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(surfaceLoopError.get(), 0, sizeof(uint32_t), stream),
+            "clear surface loop error count") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(surfaceLoopError.get() + 1, 0xFF, sizeof(uint32_t), stream),
+            "clear surface loop error index")) {
       return false;
     }
-    if (face.fragmentB < incidentFaceCounts.size()) {
-      ++incidentFaceCounts[face.fragmentB];
-    } else if (face.fragmentB != InvalidId) {
+    countSurfaceLoopVerticesKernel<<<
+        rvdHost::blockCount(surfaceLoopFaceCount), rvdHost::BlockSize, 0, stream>>>(
+        surfaceLoopFaceCount, surfacePartition.outputs.get(),
+        surfacePartition.vertices.get(), surfaceLoopCounts.get(),
+        surfaceLoopError.get());
+    if (!rvdHost::checkLaunch("launch count surface loops")) return false;
+    uint32_t hostError[2] = {0u, InvalidId};
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(hostError, surfaceLoopError.get(), 2u * sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read surface loop error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync surface loop count")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDTopology] invalid CAD surface loop region=" << hostError[1] << std::endl;
+      return false;
+    }
+    if (!rvdHost::inclusiveSum(
+            surfaceLoopCounts.get(), surfaceLoopOffsets.get() + 1u,
+            int(surfaceLoopFaceCount), surfaceScanScratch, stream) ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(surfaceLoopOffsets.get(), 0, sizeof(uint32_t), stream),
+            "initialize surface loop offset") ||
+        !rvdHost::readAt(
+            surfaceVertexCount, surfaceLoopOffsets.get(), surfaceLoopFaceCount, stream,
+            "read surface loop vertex total")) {
+      return false;
+    }
+    if (!surfaceLoopVertices.allocate(surfaceVertexCount)) return false;
+    emitSurfaceLoopVerticesKernel<<<
+        rvdHost::blockCount(surfaceLoopFaceCount), rvdHost::BlockSize, 0, stream>>>(
+        surfaceLoopFaceCount, surfacePartition.outputs.get(),
+        surfacePartition.vertices.get(), surfaceLoopOffsets.get(),
+        surfaceLoopScratch.get(), surfaceLoopVertices.get(), surfaceLoopError.get());
+    offsetSurfaceLoopOffsetsKernel<<<
+        rvdHost::blockCount(surfaceLoopFaceCount + 1u), rvdHost::BlockSize, 0, stream>>>(
+        surfaceLoopFaceCount + 1u, baseVertexCount, surfaceLoopOffsets.get());
+    if (!rvdHost::checkLaunch("launch surface loop emission") ||
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(hostError, surfaceLoopError.get(), 2u * sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read surface loop emission error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync surface loop emission")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDTopology] invalid CAD surface loop region=" << hostError[1] << std::endl;
       return false;
     }
   }
 
-  for (size_t i = 0; i < result.fragments.size(); ++i) {
-    if (result.fragments[i].ownerModelId == InvalidModelId) {
-      const double V = fluidBoundaryVolumes[i];
-      if (!(V > 0.0) || !std::isfinite(V)) {
-        std::cerr << "[RVDTopology] invalid boundary-derived fluid volume fragment="
-                  << i << " cell=" << result.fragments[i].cellId
-                  << " signedVolume=" << V
-                  << " incidentFaces=" << incidentFaceCounts[i] << std::endl;
-        return false;
-      }
-      const glm::dvec3 c = seedRefs[i] + fluidBoundaryMoments[i] / V;
-      if (!std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z)) {
-        std::cerr << "[RVDTopology] non-finite boundary-derived fluid centroid fragment="
-                  << i << " cell=" << result.fragments[i].cellId << std::endl;
-        return false;
-      }
-      result.fragments[i].volume = V;
-      result.fragments[i].centroid = c;
-    }
-  }
-  if (!validateFaceLoops(result, totalBaseFragmentFaces, surfaceRegions)) return false;
-  for (uint32_t fragmentId = 0; fragmentId < result.fragments.size();
-       ++fragmentId) {
-    const Fragment &fragment = result.fragments[fragmentId];
-    if (incidentFaceCounts[fragmentId] == 0) {
-      std::cerr << "[RVDTopology] positive-volume fragment has no physical "
-                << "faces fragment=" << fragmentId
-                << " cell=" << fragment.cellId
-                << " owner=" << fragment.ownerModelId
-                << " volume=" << fragment.volume << std::endl;
-      return false;
-    }
+  const uint32_t totalLoopFaceCount = baseFaceCount + surfaceLoopFaceCount;
+  const uint32_t combinedLoopCount = baseLoopCount + surfaceLoopFaceCount;
+  const uint32_t combinedVertexCount = baseVertexCount + surfaceVertexCount;
+  if (!result.devFaceLoopOffsets.allocate(size_t(totalLoopFaceCount) + 1u) ||
+      !result.devLoopVertexOffsets.allocate(size_t(combinedLoopCount) + 1u) ||
+      !result.devLoopVertices.allocate(combinedVertexCount) ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(result.devFaceLoopOffsets.get(), 0, sizeof(uint32_t), stream),
+          "clear face loop sentinel") ||
+      !cudaUtils::cudaCheck(
+          cudaMemsetAsync(result.devLoopVertexOffsets.get(), 0, sizeof(uint32_t), stream),
+          "clear loop vertex sentinel")) {
+    std::cerr << "[RVDTopology] failed to allocate device loop table" << std::endl;
+    return false;
   }
 
-  result.cellFragmentOffsets.assign(size_t(cellCount) + 1, 0u);
-  for (const Fragment &fragment : result.fragments) {
-    if (fragment.cellId >= cellCount) return false;
-    ++result.cellFragmentOffsets[fragment.cellId + 1];
+  if ((baseFaceCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devFaceLoopOffsets.get(), faceTopology.devFaceLoopOffsets.get(),
+               size_t(baseFaceCount + 1u) * sizeof(uint32_t),
+               cudaMemcpyDeviceToDevice, stream),
+           "copy base face loop offsets")) ||
+      (baseLoopCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devLoopVertexOffsets.get(), faceTopology.devLoopVertexOffsets.get(),
+               size_t(baseLoopCount + 1u) * sizeof(uint32_t),
+               cudaMemcpyDeviceToDevice, stream),
+           "copy base loop vertex offsets")) ||
+      (baseVertexCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devLoopVertices.get(), faceTopology.devLoopVertices.get(),
+               size_t(baseVertexCount) * sizeof(double3),
+               cudaMemcpyDeviceToDevice, stream),
+           "copy base loop vertices")) ||
+      (surfaceLoopFaceCount > 0u &&
+       (appendSurfaceFaceLoopOffsetsKernel<<<
+            rvdHost::blockCount(surfaceLoopFaceCount + 1u), rvdHost::BlockSize, 0, stream>>>(
+            surfaceLoopFaceCount, baseFaceCount, baseLoopCount,
+            result.devFaceLoopOffsets.get()),
+        !rvdHost::checkLaunch("launch append surface face loop offsets"))) ||
+      (surfaceLoopFaceCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devLoopVertexOffsets.get() + baseLoopCount,
+               surfaceLoopOffsets.get(),
+               (size_t(surfaceLoopFaceCount) + 1u) * sizeof(uint32_t),
+               cudaMemcpyDeviceToDevice, stream),
+           "append surface loop vertex offsets")) ||
+      (surfaceVertexCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devLoopVertices.get() + baseVertexCount,
+               surfaceLoopVertices.get(),
+               size_t(surfaceVertexCount) * sizeof(double3),
+               cudaMemcpyDeviceToDevice, stream),
+           "append surface loop vertices"))) {
+    std::cerr << "[RVDTopology] failed to assemble device loop table" << std::endl;
+    return false;
   }
-  for (uint32_t cell = 0; cell < cellCount; ++cell) {
-    result.cellFragmentOffsets[cell + 1] += result.cellFragmentOffsets[cell];
+  result.devLoopCount = combinedLoopCount;
+  result.devLoopVertexCount = combinedVertexCount;
+  if (result.devFaceLoopOffsets.size() != size_t(result.devFaceCount) + 1u ||
+      result.devLoopVertexOffsets.size() != size_t(result.devLoopCount) + 1u ||
+      result.devLoopVertices.size() != result.devLoopVertexCount) {
+    std::cerr << "[RVDTopology] final loop table invariants failed" << std::endl;
+    return false;
   }
-  result.cellFragments.resize(result.fragments.size());
-  std::vector<uint32_t> cursor = result.cellFragmentOffsets;
-  for (uint32_t fragmentId = 0; fragmentId < result.fragments.size();
-       ++fragmentId) {
-    const uint32_t cell = result.fragments[fragmentId].cellId;
-    result.cellFragments[cursor[cell]++] = fragmentId;
-  }
+
   return true;
 }
 

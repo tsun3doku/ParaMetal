@@ -74,10 +74,12 @@ struct BaseFaceTopology {
   cudaUtils::CudaBuffer<uint32_t> devFaceVertexIds;
   cudaUtils::CudaBuffer<uint32_t> devRegionOffsets;
   cudaUtils::CudaBuffer<FaceRegion> devRegions;
-
-  std::vector<uint32_t> hostFaceLoopOffsets;
-  std::vector<uint32_t> hostLoopVertexOffsets;
-  std::vector<glm::dvec3> hostLoopVertices;
+  cudaUtils::CudaBuffer<uint32_t> devRegionFace;
+  cudaUtils::CudaBuffer<uint32_t> devFaceLoopOffsets;
+  cudaUtils::CudaBuffer<uint32_t> devLoopVertexOffsets;
+  cudaUtils::CudaBuffer<double3> devLoopVertices;
+  uint32_t loopCount = 0u;
+  uint32_t loopVertexCount = 0u;
 
   cudaUtils::CudaBuffer<uint32_t> devCellVertexOffsets;
   cudaUtils::CudaBuffer<uint32_t> devCellVertexIds;

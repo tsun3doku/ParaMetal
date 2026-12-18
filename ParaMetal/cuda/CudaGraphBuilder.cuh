@@ -59,6 +59,43 @@ inline cudaError_t appendMemset(
     return result;
 }
 
+// Graph memcpy node. Same threading contract as appendKernel.
+inline cudaError_t appendMemcpy1D(
+    cudaGraph_t graph,
+    cudaGraphNode_t& prev,
+    void* dst,
+    const void* src,
+    size_t bytes,
+    cudaMemcpyKind kind) {
+    cudaGraphNode_t node = nullptr;
+    const cudaError_t result = cudaGraphAddMemcpyNode1D(
+        &node, graph, prev ? &prev : nullptr, prev ? 1 : 0,
+        dst, src, bytes, kind);
+    if (result == cudaSuccess) prev = node;
+    return result;
+}
+
+// Adds an IF conditional body and exposes its graph
+inline cudaError_t addIf(
+    cudaGraph_t graph,
+    const cudaGraphNode_t* dependency,
+    cudaGraphConditionalHandle handle,
+    cudaGraph_t& outBody,
+    cudaGraphNode_t* outNode = nullptr) {
+    cudaGraphNodeParams params = {};
+    params.type = cudaGraphNodeTypeConditional;
+    params.conditional.handle = handle;
+    params.conditional.type = cudaGraphCondTypeIf;
+    params.conditional.size = 1;
+    cudaGraphNode_t node = nullptr;
+    const cudaError_t result = cudaGraphAddNode(
+        &node, graph, dependency, dependency ? 1 : 0, &params);
+    if (result != cudaSuccess) return result;
+    outBody = params.conditional.phGraph_out[0];
+    if (outNode != nullptr) *outNode = node;
+    return outBody ? cudaSuccess : cudaErrorUnknown;
+}
+
 // Creates a WHILE conditional handle initialised to defaultLaunchValue each launch
 inline cudaError_t createConditionalHandle(
     cudaGraph_t graph,

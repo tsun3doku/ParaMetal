@@ -9,4 +9,4 @@ WireOut vsMain(WireVertex input) {
     return output;
 }
 [shader("fragment")]
-float4 fsMain(WireOut input) : SV_Target { return float4(0.76f, 0.79f, 0.86f, 1.0f); }
+float4 fsMain(WireOut input) : SV_Target { return float4(0.58f, 0.59f, 0.61f, 1.0f); }

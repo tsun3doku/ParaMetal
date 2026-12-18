@@ -1,15 +1,16 @@
 #pragma once
 
+#include <cuda_runtime_api.h>
 #include <vulkan/vulkan.h>
 
 namespace cudaVulkan {
 
 int findDevice(VkPhysicalDevice physicalDevice);
-
-// True once a matching CUDA device has been located in this process
 bool deviceWasFound();
-
-// Blocks until neither Vulkan nor CUDA has work in flight
 bool waitForGpuIdle(VkDevice device, VkPhysicalDevice physicalDevice);
+bool createTimelineSemaphore(VkDevice device, VkSemaphore& outSemaphore);
+bool importTimelineSemaphoreToCuda(
+    VkDevice device, VkSemaphore vkSemaphore,
+    cudaExternalSemaphore_t& outCudaSemaphore);
 
 } // namespace cudaVulkan

@@ -622,7 +622,7 @@ bool HeatSystem::ensureConfigured() {
 
     const bool modelsReady = rebuildDomainRuntime();
     if (!modelsReady) {
-        std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: rebuildDomainRuntime"
+        std::cerr << "[HeatSystem] ensureConfigured FAILED: rebuildDomainRuntime"
                   << " domainDirty=" << domainDirty
                   << " activeModels=" << domainRuntime.getActiveModels().size() << std::endl;
         return false;
@@ -635,7 +635,7 @@ bool HeatSystem::ensureConfigured() {
         const auto countIt = simNodeCounts.find(runtimeModelId);
         const uint32_t nodeCount = (countIt != simNodeCounts.end()) ? countIt->second : 0;
         if (!heatModel->ensureSimulationBuffers(nodeCount)) {
-            std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: ensureSimulationBuffers"
+            std::cerr << "[HeatSystem] ensureConfigured FAILED: ensureSimulationBuffers"
                       << " runtimeModelId=" << runtimeModelId
                       << " nodeCount=" << nodeCount << std::endl;
             return false;
@@ -647,7 +647,7 @@ bool HeatSystem::ensureConfigured() {
     configureGMLSSurfaceWeights(heatVoronoiReady);
 
     if (!heatVoronoiReady) {
-        std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: rebuildVoronoiRuntime"
+        std::cerr << "[HeatSystem] ensureConfigured FAILED: rebuildVoronoiRuntime"
                   << " modelRuntimeModelIds=" << modelRuntimeModelIds.size()
                   << " activeModels=" << domainRuntime.getActiveModels().size() << std::endl;
         playbackRuntime.cleanup(memoryAllocator);
@@ -655,17 +655,29 @@ bool HeatSystem::ensureConfigured() {
     }
 
     const uint32_t frameCapacity = computeHistoryFrameCapacity();
+    bool playbackReady = true;
     for (const auto& [runtimeModelId, heatModel] : domainRuntime.getActiveModels()) {
         (void)runtimeModelId;
         if (!heatModel) continue;
-        heatModel->initializePlayback(vulkanDevice, memoryAllocator, frameCapacity);
+        if (!heatModel->initializePlayback(
+                vulkanDevice, memoryAllocator, frameCapacity)) {
+            playbackReady = false;
+            break;
+        }
     }
-    if (fluidRuntime) {
-        fluidRuntime->initializePlayback(vulkanDevice, memoryAllocator, frameCapacity);
+    if (playbackReady && fluidRuntime &&
+        !fluidRuntime->initializePlayback(
+            vulkanDevice, memoryAllocator, frameCapacity)) {
+        playbackReady = false;
+    }
+    if (!playbackReady) {
+        std::cerr << "[HeatSystem] playback allocation failed" << std::endl;
+        cleanupPlayback();
+        return false;
     }
 
     if (!prepareSurfaceData()) {
-        std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: prepareSurfaceData" << std::endl;
+        std::cerr << "[HeatSystem] ensureConfigured FAILED: prepareSurfaceData" << std::endl;
         return false;
     }
 
@@ -673,14 +685,14 @@ bool HeatSystem::ensureConfigured() {
         const auto& models = domainRuntime.getActiveModels();
         if (domainRuntime.globalTopologyDirty() || !domainRuntime.hasGlobalSolver()) {
             if (!domainRuntime.rebuildGlobalSolver(models, fluidRuntime.get(), vulkanDevice, FixedTimeStep)) {
-                std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: rebuildGlobalSolver"
+                std::cerr << "[HeatSystem] ensureConfigured FAILED: rebuildGlobalSolver"
                           << " activeModels=" << models.size() << std::endl;
                 playbackRuntime.cleanup(memoryAllocator);
                 return false;
             }
         } else if (domainRuntime.globalValuesDirty()) {
             if (!domainRuntime.updateGlobalValues(models, fluidRuntime.get(), FixedTimeStep)) {
-                std::cerr << "[HeatSystem-Diag] ensureConfigured FAILED: updateGlobalValues"
+                std::cerr << "[HeatSystem] ensureConfigured FAILED: updateGlobalValues"
                           << " activeModels=" << models.size() << std::endl;
                 playbackRuntime.cleanup(memoryAllocator);
                 return false;
@@ -694,7 +706,7 @@ bool HeatSystem::ensureConfigured() {
                         domainRuntime.getSeedToSpaceIndex(),
                         domainRuntime.getSpaceToFragmentIndex(),
                         domainRuntime.getGlobalFragmentToFluidNode())) {
-                    std::cerr << "[HeatSystem-Diag] fluidVolumeStage configuration failed" << std::endl;
+                    std::cerr << "[HeatSystem] fluidVolumeStage configuration failed" << std::endl;
                 }
             } else {
                 fluidVolumeStage->cleanup();
@@ -730,16 +742,6 @@ bool HeatSystem::setupDescriptors(
         uint32_t nodeCount = (itCount != simNodeCounts.end()) ? itCount->second : 0;
         if (nodeCount == 0) continue;
 
-        auto* playback = heatModel->getPlayback();
-        VkBuffer historyBuf = VK_NULL_HANDLE;
-        VkDeviceSize historyOff = 0;
-        uint32_t historyFrameCap = 0;
-        if (playback) {
-            historyBuf = playback->getHistoryBuffer();
-            historyOff = playback->getHistoryBufferOffset();
-            historyFrameCap = playback->getFrameCapacity();
-        }
-        heatModel->setHistoryBuffer(historyBuf, historyOff, historyFrameCap);
         if (!heatModel->updateAllDescriptors(
             surfaceBuffers[i],
             surfaceOffsets[i],
@@ -922,15 +924,62 @@ void HeatSystem::configureModelSimResources() {
     }
 }
 
-uint32_t HeatSystem::getRecordedTimelineFrames() const {
-    uint32_t maxRecorded = 0;
+uint32_t HeatSystem::playbackCapacity() const {
+    uint32_t capacity = 0u;
+    bool found = false;
     for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
-        if (heatModel) {
-            auto* pb = heatModel->getPlayback();
-            if (pb) maxRecorded = std::max(maxRecorded, pb->getRecordedFrameCount());
+        (void)id;
+        if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
+        auto* pb = heatModel->getPlayback();
+        if (!pb || !pb->isValid() || pb->getFrameCapacity() == 0u) return 0u;
+        if (!found) {
+            capacity = pb->getFrameCapacity();
+            found = true;
+        } else if (capacity != pb->getFrameCapacity()) {
+            return 0u;
         }
     }
-    return maxRecorded;
+    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
+        auto* pb = fluidRuntime->getPlayback();
+        if (!pb || !pb->isValid() || pb->getFrameCapacity() == 0u) return 0u;
+        if (!found) {
+            capacity = pb->getFrameCapacity();
+            found = true;
+        } else if (capacity != pb->getFrameCapacity()) {
+            return 0u;
+        }
+    }
+    return found ? capacity : 0u;
+}
+
+void HeatSystem::cleanupPlayback() {
+    for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
+        (void)id;
+        if (heatModel) heatModel->cleanupPlayback();
+    }
+    if (fluidRuntime) fluidRuntime->cleanupPlayback();
+}
+
+uint32_t HeatSystem::getRecordedTimelineFrames() const {
+    if (playbackCapacity() == 0u) return 0u;
+
+    uint32_t recorded = UINT32_MAX;
+    bool found = false;
+    for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
+        (void)id;
+        if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
+        auto* pb = heatModel->getPlayback();
+        if (!pb) return 0u;
+        recorded = std::min(recorded, pb->getRecordedFrameCount());
+        found = true;
+    }
+    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
+        auto* pb = fluidRuntime->getPlayback();
+        if (!pb) return 0u;
+        recorded = std::min(recorded, pb->getRecordedFrameCount());
+        found = true;
+    }
+    return found ? recorded : 0u;
 }
 
 uint32_t HeatSystem::getTimelineFrameCount() const {
@@ -1127,8 +1176,9 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
     if (hasWork) {
         const auto* pbData = playbackRuntime.getMappedPlaybackData();
         const uint32_t recordedFrames = getRecordedTimelineFrames();
+        const uint32_t capacity = playbackCapacity();
 
-            if (needsInitialCapture) {
+        if (needsInitialCapture && capacity > 0u) {
             for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
                 if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
 
@@ -1168,7 +1218,8 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
             needsInitialCapture = false;
         }
 
-            const bool captureFrame = physicsStepCompletedThisFrame && recordedFrames < computeHistoryFrameCapacity();
+        const bool captureFrame =
+            physicsStepCompletedThisFrame && capacity > 0u && recordedFrames < capacity;
 
         if (captureFrame) {
             std::vector<VkBufferMemoryBarrier> captureBarriers;
@@ -1238,7 +1289,7 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
                 if (!heatModel) continue;
                 auto* pb = heatModel->getPlayback();
                 if (!pb) continue;
-                heatModel->updateHistoryDescriptorOffset(displayFrame, pb->getFrameStride(), renderFrameSlot);
+                heatModel->updateHistoryDescriptorOffset(displayFrame, renderFrameSlot);
             }
         }
 
@@ -1333,7 +1384,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
     }
     const vem::VEMMesh& vemMesh = domainRuntime.getVemMesh();
     if (vemMesh.cells.empty()) {
-        std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: empty fragments" << std::endl;
+        std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: empty fragments" << std::endl;
         return false;
     }
 
@@ -1361,7 +1412,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
 
     if (fluidRuntime) {
         if (!fluidRuntime->ensureSimulationBuffers(unownedFragmentCount, vulkanDevice)) {
-            std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: fluidRuntime ensureSimulationBuffers"
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: fluidRuntime ensureSimulationBuffers"
                       << " unownedFragmentCount=" << unownedFragmentCount << std::endl;
             return false;
         }
@@ -1371,16 +1422,16 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         HeatModelRuntime* heatModelPtr = domainRuntime.getModelByRuntimeId(runtimeModelId);
         const auto fragmentIdsIt = fragmentIdsByModelId.find(runtimeModelId);
         if (!heatModelPtr) {
-            std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: no HeatModelRuntime for id=" << runtimeModelId << std::endl;
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: no HeatModelRuntime for id=" << runtimeModelId << std::endl;
             return false;
         }
         if (fragmentIdsIt == fragmentIdsByModelId.end() || fragmentIdsIt->second.empty()) {
-            std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: no fragments for id=" << runtimeModelId << std::endl;
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: no fragments for id=" << runtimeModelId << std::endl;
             return false;
         }
         const auto countIt = simNodeCounts.find(runtimeModelId);
         if (countIt == simNodeCounts.end() || countIt->second != fragmentIdsIt->second.size()) {
-            std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: simNodeCount mismatch id=" << runtimeModelId << std::endl;
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: simNodeCount mismatch id=" << runtimeModelId << std::endl;
             return false;
         }
     }
@@ -1638,7 +1689,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
                 ++failedStencilCount;
                 if (reportedStencilFailures < 10) {
                     ++reportedStencilFailures;
-                    std::cerr << "[HeatSystem-Diag] GMLS stencil failed: model=" << runtimeModelId
+                    std::cerr << "[HeatSystem] GMLS stencil failed: model=" << runtimeModelId
                               << " vertex=" << vertexId
                               << " position=(" << worldPos.x << ", " << worldPos.y << ", " << worldPos.z << ")"
                               << " support=" << count
@@ -1658,7 +1709,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         }
 
         if (failedStencilCount > 0) {
-            std::cerr << "[HeatSystem-Diag] GMLS stencil failures: model=" << runtimeModelId
+            std::cerr << "[HeatSystem] GMLS stencil failures: model=" << runtimeModelId
                       << " failed=" << failedStencilCount
                       << " total=" << surfaceVertexCount << std::endl;
         }
@@ -1677,7 +1728,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
             uploadDeviceBuffer(memoryAllocator, transferCommandPool, gradientWeights.data(),
                 gradientWeights.size() * sizeof(heat::GMLSSurfaceGradientWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 alignment, gradientWeightBuffer, gradientWeightBufferOffset) != VK_SUCCESS) {
-            std::cerr << "[HeatSystem-Diag] rebuildGlobalThermalDomain FAILED: gmls upload id=" << runtimeModelId << std::endl;
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: gmls upload id=" << runtimeModelId << std::endl;
             freeBuffer(memoryAllocator, stencilBuffer, stencilBufferOffset);
             freeBuffer(memoryAllocator, valueWeightBuffer, valueWeightBufferOffset);
             freeBuffer(memoryAllocator, gradientWeightBuffer, gradientWeightBufferOffset);
@@ -1706,7 +1757,7 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
     }
     for (auto& [key, runtime] : probeRuntimes) {
         if (runtime) {
-            runtime->rebuildWeights(probeCentroids, modelLocalToWorldByModelId);
+            runtime->rebuildWeights(probeCentroids);
         }
     }
 
@@ -1754,7 +1805,7 @@ void HeatSystem::syncHeatProbes(const std::unordered_map<uint64_t, HeatProbeConf
         if ((isNew || runtime->hasDirtyWeights()) && domainRuntime.hasGlobalDomain()) {
             buildCentroids();
             if (!sharedCentroids.empty()) {
-                runtime->rebuildWeights(sharedCentroids, modelLocalToWorldByModelId);
+                runtime->rebuildWeights(sharedCentroids);
             }
         }
     }

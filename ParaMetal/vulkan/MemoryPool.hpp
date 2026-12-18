@@ -19,6 +19,7 @@ public:
 
     bool isCompletelyFree() const;
 
+
     MemoryPool(const MemoryPool&) = delete;
     MemoryPool& operator=(const MemoryPool&) = delete;
 

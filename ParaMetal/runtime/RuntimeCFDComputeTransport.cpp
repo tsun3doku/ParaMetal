@@ -76,7 +76,6 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
     uint64_t socketKey,
     const CFDPackage& package,
     cfd::CFDSystemComputeController::Config& outConfig) const {
-
     if (!products->isCurrent<VoronoiProduct>(package.domainVoronoiProduct)) {
         return false;
     }
@@ -86,32 +85,42 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
         return false;
     }
     if (!voronoiProduct->hasUniqueSeedToSpaceMapping ||
-        voronoiProduct->seedToSpaceIndex == nullptr ||
-        voronoiProduct->spaceToFragmentIndex == nullptr) {
+        voronoiProduct->seedToSpaceIndexCuda == nullptr ||
+        voronoiProduct->spaceToFragmentIndexCuda == nullptr ||
+        voronoiProduct->deviceSeedCount == 0 ||
+        voronoiProduct->deviceSpaceFragmentCount == 0) {
         std::cerr << "[RuntimeCFDComputeTransport] CFD requires a unique seed-to-Space mapping for socket "
                   << socketKey << std::endl;
         return false;
     }
 
     outConfig = {};
-    outConfig.fragmentInstanceIds = *voronoiProduct->fragmentInstanceIds;
-    outConfig.fragmentSeedIds = *voronoiProduct->fragmentSeedIds;
-    outConfig.fragmentCentroids = *voronoiProduct->fragmentCentroids;
-    outConfig.fragmentVolumes = *voronoiProduct->fragmentVolumes;
-    outConfig.faceFragmentA = *voronoiProduct->faceFragmentA;
-    outConfig.faceFragmentB = *voronoiProduct->faceFragmentB;
-    outConfig.faceAreasA = *voronoiProduct->faceAreasA;
-    outConfig.faceAreasB = *voronoiProduct->faceAreasB;
-    outConfig.faceAreaVectorsA = *voronoiProduct->faceAreaVectorsA;
-    outConfig.faceAreaVectorsB = *voronoiProduct->faceAreaVectorsB;
-    outConfig.faceMomentsA = *voronoiProduct->faceMomentsA;
-    outConfig.faceMomentsB = *voronoiProduct->faceMomentsB;
-    outConfig.faceTypes = *voronoiProduct->faceTypes;
-    outConfig.faceDomainFaces = *voronoiProduct->faceDomainFaces;
-    outConfig.boundaryFaceIndices = *voronoiProduct->boundaryFaceIndices;
-    outConfig.faceLoopOffsets = *voronoiProduct->faceLoopOffsets;
-    outConfig.loopVertexOffsets = *voronoiProduct->loopVertexOffsets;
-    outConfig.loopVertices = *voronoiProduct->loopVertices;
+    outConfig.inFragmentOwnerModelIds = voronoiProduct->fragmentOwnerModelIdsCuda;
+    outConfig.inFragmentCentroids = voronoiProduct->fragmentCentroidsCuda;
+    outConfig.inFragmentVolumes = voronoiProduct->fragmentVolumesCuda;
+    outConfig.inFaceFragmentA = voronoiProduct->faceFragmentACuda;
+    outConfig.inFaceFragmentB = voronoiProduct->faceFragmentBCuda;
+    outConfig.inFaceAreasA = voronoiProduct->faceAreasACuda;
+    outConfig.inFaceAreasB = voronoiProduct->faceAreasBCuda;
+    outConfig.inFaceAreaVectorsA = voronoiProduct->faceAreaVectorsACuda;
+    outConfig.inFaceAreaVectorsB = voronoiProduct->faceAreaVectorsBCuda;
+    outConfig.inFaceMomentsA = voronoiProduct->faceMomentsACuda;
+    outConfig.inFaceMomentsB = voronoiProduct->faceMomentsBCuda;
+    outConfig.inFaceTypes = voronoiProduct->faceTypesCuda;
+    outConfig.inFaceDomainFaces = voronoiProduct->faceDomainFacesCuda;
+    outConfig.inBoundaryFaceIndices = voronoiProduct->boundaryFaceIndicesCuda;
+    outConfig.inFaceLoopOffsets = voronoiProduct->faceLoopOffsetsCuda;
+    outConfig.inLoopVertexOffsets = voronoiProduct->loopVertexOffsetsCuda;
+    outConfig.inLoopVertices = voronoiProduct->loopVerticesCuda;
+    outConfig.inSeedToSpaceIndex = voronoiProduct->seedToSpaceIndexCuda;
+    outConfig.inSpaceToFragmentIndex = voronoiProduct->spaceToFragmentIndexCuda;
+    outConfig.inFragmentCount = voronoiProduct->deviceFragmentCount;
+    outConfig.inFaceCount = voronoiProduct->deviceFaceCount;
+    outConfig.inLoopCount = voronoiProduct->deviceLoopCount;
+    outConfig.inLoopVertexCount = voronoiProduct->deviceLoopVertexCount;
+    outConfig.inBoundaryFaceCount = voronoiProduct->deviceBoundaryFaceCount;
+    outConfig.inSeedCount = voronoiProduct->deviceSeedCount;
+    outConfig.inSpaceFragmentCount = voronoiProduct->deviceSpaceFragmentCount;
     outConfig.domainMin = voronoiProduct->domainMin;
     outConfig.domainMax = voronoiProduct->domainMax;
     outConfig.volumeGridMin = voronoiProduct->volumeGridMin;
@@ -120,10 +129,8 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
 
     outConfig.seedIdGridBuffer = voronoiProduct->globalSeedIdGridBuffer;
     outConfig.seedIdGridBufferOffset = voronoiProduct->globalSeedIdGridBufferOffset;
-    outConfig.seedToSpaceIndex = *voronoiProduct->seedToSpaceIndex;
-    outConfig.spaceToFragmentIndex = *voronoiProduct->spaceToFragmentIndex;
-    outConfig.spaceFragmentCount = voronoiProduct->spaceFragmentCount;
     outConfig.hasUniqueSeedToSpaceMapping = true;
+    outConfig.geometryHash = voronoiProduct->hashes.geometry;
     outConfig.kinematicViscosity = package.fluid.kinematicViscosity;
     outConfig.initialVelocity = package.initialVelocity;
     outConfig.fixedTimeStep = package.fixedTimeStep;
@@ -131,8 +138,11 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
     outConfig.pressureIterations = package.pressureIterations;
     outConfig.pressureTolerance = package.pressureTolerance;
     outConfig.simulationDuration = package.simulationDuration;
+    outConfig.timeScheme = package.timeScheme;
+    outConfig.momentumFlux = package.momentumFlux;
+    outConfig.viscosityModel = package.viscosityModel;
+    outConfig.reconstructionScheme = package.reconstructionScheme;
     outConfig.computeHash = package.hashes.simulation;
-    outConfig.geometryHash = voronoiProduct->hashes.geometry;
 
     for (uint32_t i = 0; i < 6; ++i) {
         outConfig.domainBoundaryTypes[i] = package.domainBoundaryTypes[i];

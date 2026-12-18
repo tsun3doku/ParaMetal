@@ -1,4 +1,4 @@
-﻿#include "HeatOverlayRenderer.hpp"
+#include "HeatOverlayRenderer.hpp"
 
 #include "vulkan/MemoryAllocator.hpp"
 #include "vulkan/UniformBufferManager.hpp"

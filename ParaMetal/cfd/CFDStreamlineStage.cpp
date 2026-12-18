@@ -48,11 +48,8 @@ void CFDStreamlineStage::cleanup() {
     }
     descriptorSets.clear();
 
-    if (seedBuffer != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, seedBuffer, seedBufferOffset);
-        seedBuffer = VK_NULL_HANDLE;
-        seedBufferOffset = 0;
-    }
+    seedBuffer = VK_NULL_HANDLE;
+    seedBufferOffset = 0;
     seedToFluidNodeBuffer = VK_NULL_HANDLE;
     seedToFluidNodeBufferOffset = 0;
     seedToFluidNodeCount = 0;
@@ -72,13 +69,15 @@ bool CFDStreamlineStage::initialize(
     const glm::vec3& volumeGridMin,
     const glm::ivec3& volumeGridDim,
     float volumeGridCellSize,
-    const std::vector<glm::vec4>& seeds,
+    VkBuffer seedBuffer,
+    VkDeviceSize seedBufferOffset,
+    uint32_t seedCount,
     VkBuffer seedToFluidNodeBuffer,
     VkDeviceSize seedToFluidNodeBufferOffset,
     uint32_t seedToFluidNodeCount,
     VkBuffer centroidBuffer,
     VkDeviceSize centroidBufferOffset) {
-    if (seeds.empty()) {
+    if (seedCount == 0u || seedBuffer == VK_NULL_HANDLE) {
         std::cerr << "[CFDStreamlineStage] No streamline seeds; streamlines disabled." << std::endl;
         cleanup();
         return false;
@@ -102,34 +101,20 @@ bool CFDStreamlineStage::initialize(
         cleanup();
         return false;
     }
-    if (!createOutputBuffer(static_cast<uint32_t>(seeds.size()))) {
+    if (!createOutputBuffer(seedCount)) {
         cleanup();
         return false;
     }
 
-    const VkDeviceSize seedAlignment =
-        vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
-    if (uploadDeviceBuffer(
-            memoryAllocator,
-            commandPool,
-            seeds.data(),
-            seeds.size() * sizeof(glm::vec4),
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            seedAlignment,
-            seedBuffer,
-            seedBufferOffset) != VK_SUCCESS) {
-        std::cerr << "[CFDStreamlineStage] Failed to upload seed buffer." << std::endl;
-        cleanup();
-        return false;
-    }
-
+    this->seedBuffer = seedBuffer;
+    this->seedBufferOffset = seedBufferOffset;
+    this->seedCount = seedCount;
     this->seedToFluidNodeBuffer = seedToFluidNodeBuffer;
     this->seedToFluidNodeBufferOffset = seedToFluidNodeBufferOffset;
     this->seedToFluidNodeCount = seedToFluidNodeCount;
     centroidsBuffer = centroidBuffer;
     centroidsBufferOffset = centroidBufferOffset;
 
-    seedCount = static_cast<uint32_t>(seeds.size());
     ready = true;
     return true;
 }

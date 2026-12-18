@@ -124,72 +124,21 @@ void HashProduct::seal(RemeshProduct& p) {
 
 void HashProduct::seal(VoronoiProduct& p) {
     uint64_t geometryHash = HashBuilder::start();
-
-    if (p.fragmentInstanceIds != nullptr) {
-        const size_t fragmentCount = p.fragmentInstanceIds->size();
-        HashBuilder::combine(geometryHash, static_cast<uint64_t>(fragmentCount));
-        for (size_t i = 0; i < fragmentCount; ++i) {
-            HashBuilder::combine(geometryHash, (*p.fragmentInstanceIds)[i]);
-            HashBuilder::combine(geometryHash, (*p.fragmentSeedIds)[i]);
-            combineDVec3(geometryHash, (*p.fragmentCentroids)[i]);
-            HashBuilder::combinePod(geometryHash, (*p.fragmentVolumes)[i]);
-        }
-        const size_t faceCount = p.faceFragmentA->size();
-        HashBuilder::combine(geometryHash, static_cast<uint64_t>(faceCount));
-        for (size_t i = 0; i < faceCount; ++i) {
-            HashBuilder::combine(geometryHash, (*p.faceFragmentA)[i]);
-            HashBuilder::combine(geometryHash, (*p.faceFragmentB)[i]);
-            HashBuilder::combinePod(geometryHash, (*p.faceAreasA)[i]);
-            combineDVec3(geometryHash, (*p.faceAreaVectorsA)[i]);
-            combineDVec3(geometryHash, (*p.faceMomentsA)[i]);
-            HashBuilder::combinePod(geometryHash, (*p.faceAreasB)[i]);
-            combineDVec3(geometryHash, (*p.faceAreaVectorsB)[i]);
-            combineDVec3(geometryHash, (*p.faceMomentsB)[i]);
-            HashBuilder::combine(geometryHash, (*p.faceTypes)[i]);
-            HashBuilder::combine(geometryHash, (*p.faceDomainFaces)[i]);
-        }
-        HashBuilder::combinePodVector(geometryHash, *p.faceLoopOffsets);
-        HashBuilder::combinePodVector(geometryHash, *p.loopVertexOffsets);
-        HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.loopVertices->size()));
-        for (const glm::dvec3& vertex : *p.loopVertices) {
-            combineDVec3(geometryHash, vertex);
-        }
-        HashBuilder::combine(
-            geometryHash, static_cast<uint64_t>(p.contactCouplingFaceA->size()));
-        for (size_t i = 0; i < p.contactCouplingFaceA->size(); ++i) {
-            HashBuilder::combine(geometryHash, (*p.contactCouplingFaceA)[i]);
-            HashBuilder::combine(geometryHash, (*p.contactCouplingFragmentA)[i]);
-            HashBuilder::combine(geometryHash, (*p.contactCouplingFaceB)[i]);
-            HashBuilder::combine(geometryHash, (*p.contactCouplingFragmentB)[i]);
-            HashBuilder::combinePod(geometryHash, (*p.contactCouplingAreas)[i]);
-        }
-        HashBuilder::combinePodVector(geometryHash, *p.boundaryFaceIndices);
-        HashBuilder::combinePodVector(geometryHash, *p.instanceFragmentCounts);
-        HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.seedPositions->size()));
-        for (const glm::vec3& seed : *p.seedPositions) {
-            combineVec3(geometryHash, seed);
-        }
-        HashBuilder::combinePodVector(geometryHash, *p.cellFragmentOffsets);
-        HashBuilder::combinePodVector(geometryHash, *p.cellFragments);
-        combineVec3(geometryHash, p.domainMin);
-        combineVec3(geometryHash, p.domainMax);
-        combineVec3(geometryHash, p.volumeGridMin);
-        combineIVec3(geometryHash, p.volumeGridDim);
-        HashBuilder::combineFloat(geometryHash, p.volumeGridCellSize);
-    }
-
-    HashBuilder::combine(geometryHash, p.spaceFragmentCount);
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceFragmentCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceFaceCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceLoopCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceLoopVertexCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceBoundaryFaceCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceContactCouplingCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSpaceFragmentCount));
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSeedCount));
     HashBuilder::combine(geometryHash,
         static_cast<uint64_t>(p.hasUniqueSeedToSpaceMapping ? 1u : 0u));
-    if (p.fragmentToSpaceIndex != nullptr) {
-        HashBuilder::combinePodVector(geometryHash, *p.fragmentToSpaceIndex);
-    }
-    if (p.spaceToFragmentIndex != nullptr) {
-        HashBuilder::combinePodVector(geometryHash, *p.spaceToFragmentIndex);
-    }
-    if (p.seedToSpaceIndex != nullptr) {
-        HashBuilder::combinePodVector(geometryHash, *p.seedToSpaceIndex);
-    }
+    combineVec3(geometryHash, p.domainMin);
+    combineVec3(geometryHash, p.domainMax);
+    combineVec3(geometryHash, p.volumeGridMin);
+    combineIVec3(geometryHash, p.volumeGridDim);
+    HashBuilder::combineFloat(geometryHash, p.volumeGridCellSize);
 
     uint64_t displayHash = HashBuilder::start();
     HashBuilder::combine(displayHash, p.candidateNodeCount);

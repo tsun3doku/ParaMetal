@@ -20,13 +20,6 @@ __global__ void gatherTemperaturesKernel(
     float* __restrict__ cellState);
 
 
-__global__ void computeInvDiagKernel(
-    uint32_t totalNodes,
-    const int* __restrict__ rowOffsets,
-    const int* __restrict__ columnIndices,
-    const float* __restrict__ values,
-    float* __restrict__ invDiag);
-
 __global__ void scatterTemperaturesKernel(
     const float* __restrict__ cellState,
     const uint32_t* __restrict__ scatterSolverNodeIds,

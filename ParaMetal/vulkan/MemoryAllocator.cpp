@@ -87,24 +87,32 @@ std::pair<VkBuffer, VkDeviceSize> MemoryAllocator::allocate(VkDeviceSize size, V
         MemoryPool& pool = *poolPtr;
         auto [buffer, offset] = pool.allocate(alignedSize);
         if (buffer != VK_NULL_HANDLE) {
-            activeAllocations[makeAllocationKey(buffer, offset)] = {buffer, offset, order};
+            activeAllocations[makeAllocationKey(buffer, offset)] = {
+                buffer, offset, order};
             return {buffer, offset};
         }
     }
 
-    // Create new pool
+    // Create a new pool only after it has initialized
     VkDeviceSize poolSize = std::max(DEFAULT_POOL_SIZE, alignedSize);
-    pools[key].push_back(std::make_unique<MemoryPool>(vulkanDevice, poolSize, usage, memProps));
-    MemoryPool& newPool = *pools[key].back();
+    auto newPool = std::make_unique<MemoryPool>(
+        vulkanDevice, poolSize, usage, memProps);
+    if (newPool->buffer == VK_NULL_HANDLE) {
+        return {VK_NULL_HANDLE, 0};
+    }
 
-    auto [buffer, offset] = newPool.allocate(alignedSize);
+    auto [buffer, offset] = newPool->allocate(alignedSize);
     if (buffer != VK_NULL_HANDLE) {
-        activeAllocations[makeAllocationKey(buffer, offset)] = {buffer, offset, order};
+        activeAllocations[makeAllocationKey(buffer, offset)] = {
+            buffer, offset, order};
+        pools[key].push_back(std::move(newPool));
     }
     return {buffer, offset};
 }
 
-VkDeviceMemory MemoryAllocator::allocateImageMemory(VkImage image, VkMemoryPropertyFlags memProps) {
+VkDeviceMemory MemoryAllocator::allocateImageMemory(
+    VkImage image,
+    VkMemoryPropertyFlags memProps) {
     if (image == VK_NULL_HANDLE) {
         std::cerr << "[MemoryAllocator] Cannot allocate memory for null image" << std::endl;
         return VK_NULL_HANDLE;
@@ -113,10 +121,17 @@ VkDeviceMemory MemoryAllocator::allocateImageMemory(VkImage image, VkMemoryPrope
     VkMemoryRequirements memReqs{};
     vkGetImageMemoryRequirements(vulkanDevice.getDevice(), image, &memReqs);
 
+    uint32_t memoryTypeIndex = 0;
+    if (!vulkanDevice.findMemoryType(
+            memReqs.memoryTypeBits, memProps, memoryTypeIndex)) {
+        std::cerr << "[MemoryAllocator] Failed to find image memory type" << std::endl;
+        return VK_NULL_HANDLE;
+    }
+
     VkMemoryAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocInfo.allocationSize = memReqs.size;
-    allocInfo.memoryTypeIndex = vulkanDevice.findMemoryType(memReqs.memoryTypeBits, memProps);
+    allocInfo.memoryTypeIndex = memoryTypeIndex;
 
     VkDeviceMemory memory = VK_NULL_HANDLE;
     if (vkAllocateMemory(vulkanDevice.getDevice(), &allocInfo, nullptr, &memory) != VK_SUCCESS) {
@@ -134,6 +149,7 @@ VkDeviceMemory MemoryAllocator::allocateImageMemory(VkImage image, VkMemoryPrope
         std::lock_guard<std::mutex> lock(allocationMutex);
         imageMemories.insert(memory);
     }
+
 
     return memory;
 }
@@ -182,13 +198,11 @@ void MemoryAllocator::freeImageMemory(VkDeviceMemory memory) {
     }
 
     std::lock_guard<std::mutex> lock(allocationMutex);
-    const auto it = imageMemories.find(memory);
-    if (it == imageMemories.end()) {
+    if (imageMemories.erase(memory) == 0u) {
         return;
     }
 
     vkFreeMemory(vulkanDevice.getDevice(), memory, nullptr);
-    imageMemories.erase(it);
 }
 
 void MemoryAllocator::trim() {
@@ -198,14 +212,7 @@ void MemoryAllocator::trim() {
         auto& poolVec = itPair->second;
         for (auto it = poolVec.begin(); it != poolVec.end(); ) {
             MemoryPool& pool = **it;
-            bool hasActive = false;
-            for (const auto& [key, info] : activeAllocations) {
-                if (info.buffer == pool.buffer) {
-                    hasActive = true;
-                    break;
-                }
-            }
-            if (!hasActive && pool.isCompletelyFree()) {
+            if (pool.isCompletelyFree()) {
                 it = poolVec.erase(it);
             } else {
                 ++it;

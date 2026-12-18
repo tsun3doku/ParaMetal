@@ -78,12 +78,7 @@ __device__ inline double4 canonicalBisectorPlane(
   return make_double4(-nx, -ny, -nz, -offset);
 }
 
-__device__ bool addNeighborPlanes(
-    const BaseDeviceInput &input,
-    uint32_t cellId,
-    float4 seedPosition,
-    float3 seedCanonical,
-    ConvexCell &cell) {
+__device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId, float4 seedPosition, float3 seedCanonical, ConvexCell &cell) {
   const int3 queryCell = cellIndexOf(make_float3(seedPosition.x, seedPosition.y, seedPosition.z), input.knn.grid);
   double maxVertexDistSq = cell.maximumVertexDistanceSquared(seedCanonical);
   double maxVertexDistance = sqrt(maxVertexDistSq);
@@ -116,10 +111,8 @@ __device__ bool addNeighborPlanes(
       const uint32_t neighbor = entry.id;
       if (neighbor >= input.knn.seedCount || neighbor == cellId) continue;
 
-      const double4 plane = canonicalBisectorPlane(
-          cellId, neighbor, seedPosition, entry.position, input.grid);
-      if (!isfinite(plane.x) || !isfinite(plane.y) ||
-          !isfinite(plane.z) || !isfinite(plane.w)) {
+      const double4 plane = canonicalBisectorPlane(cellId, neighbor, seedPosition, entry.position, input.grid);
+      if (!isfinite(plane.x) || !isfinite(plane.y) || !isfinite(plane.z) || !isfinite(plane.w)) {
         cell.fail(RVDStatus::NonFiniteGeometry);
         return false;
       }
@@ -149,11 +142,7 @@ __device__ bool addNeighborPlanes(
   return cell.status == RVDStatus::Success;
 }
 
-__device__ bool buildUnrestrictedCell(
-    const BaseDeviceInput &input,
-    uint32_t cellId,
-    float3 seedCanonical,
-    ConvexCell &cell) {
+__device__ bool buildUnrestrictedCell(const BaseDeviceInput &input, uint32_t cellId, float3 seedCanonical, ConvexCell &cell) {
   if (!cell.initializeDomainBox(input.domainPlanes)) return false;
 
   const float4 seedPosition = input.knn.seeds[cellId];
@@ -244,11 +233,7 @@ __global__ void overflowBaseKernel(
   processBaseCell(cellId, input, output, cell, storage);
 }
 
-__global__ void markOverflowCellsKernel(
-    const RVDStatus *statuses,
-    uint32_t count,
-    uint32_t *flags,
-    uint32_t *cellIndices) {
+__global__ void markOverflowCellsKernel(const RVDStatus *statuses, uint32_t count, uint32_t *flags, uint32_t *cellIndices) {
   const uint32_t cell = blockIdx.x * blockDim.x + threadIdx.x;
   if (cell >= count) return;
 
@@ -261,20 +246,14 @@ __global__ void markOverflowCellsKernel(
   cellIndices[cell] = cell;
 }
 
-__global__ void scatterOverflowSlotsKernel(
-    const uint32_t *overflowCells,
-    uint32_t count,
-    int32_t *overflowSlots) {
+__global__ void scatterOverflowSlotsKernel(const uint32_t *overflowCells, uint32_t count, int32_t *overflowSlots) {
   const uint32_t slot = blockIdx.x * blockDim.x + threadIdx.x;
   if (slot >= count) return;
 
   overflowSlots[overflowCells[slot]] = int32_t(slot);
 }
 
-__global__ void detectBaseFailuresKernel(
-    const RVDStatus *statuses,
-    uint32_t count,
-    uint32_t *anyFailure) {
+__global__ void detectBaseFailuresKernel(const RVDStatus *statuses, uint32_t count, uint32_t *anyFailure) {
   const uint32_t cell = blockIdx.x * blockDim.x + threadIdx.x;
   if (cell >= count) return;
 
@@ -359,8 +338,7 @@ bool downloadStatuses(
     std::vector<RVDStatus> &hostStatuses,
     cudaStream_t stream,
     const char *label) {
-  return rvdHost::copyToHost(
-      hostStatuses.data(), deviceStatuses.get(), hostStatuses.size(), stream, label);
+  return rvdHost::copyToHost(hostStatuses.data(), deviceStatuses.get(), hostStatuses.size(), stream, label);
 }
 
 bool buildOverflowList(
@@ -455,17 +433,12 @@ bool retryOverflowCells(
             baseDomain.devOverflowStates.get(),
             workspaces.get());
       });
-  if (!launched) {
-    std::cerr << "[RVD] overflow base retry pass failed" << std::endl;
-  }
+  if (!launched) std::cerr << "[RVD] overflow base retry pass failed" << std::endl;
+
   return launched;
 }
 
-bool detectBaseFailures(
-    const cudaUtils::CudaBuffer<RVDStatus> &deviceStatuses,
-    uint32_t cellCount,
-    cudaStream_t stream,
-    bool &hasFailures) {
+bool detectBaseFailures(const cudaUtils::CudaBuffer<RVDStatus> &deviceStatuses, uint32_t cellCount, cudaStream_t stream, bool &hasFailures) {
   hasFailures = false;
   if (cellCount == 0) return true;
 
@@ -480,9 +453,7 @@ bool detectBaseFailures(
   if (!rvdHost::checkLaunch("launch detectBaseFailuresKernel")) return false;
 
   uint32_t hostFailure = 0;
-  if (!rvdHost::copyToHost(
-          &hostFailure, anyFailure.get(), 1, stream,
-          "read base failure flag")) {
+  if (!rvdHost::copyToHost(&hostFailure, anyFailure.get(), 1, stream, "read base failure flag")) {
     return false;
   }
   hasFailures = hostFailure != 0;
@@ -493,6 +464,7 @@ bool reportBaseFailures(const std::vector<RVDStatus> &statuses) {
   for (uint32_t cell = 0; cell < statuses.size(); ++cell) {
     const RVDStatus status = statuses[cell];
     if (status == RVDStatus::Success) continue;
+
 
     std::cerr << "[RVD] base pass failed cell=" << cell << " status=" << rvdStatusName(status) << std::endl;
     success = false;
@@ -507,8 +479,7 @@ bool buildCellPlaneOffsets(BaseCellDomain &baseDomain, cudaStream_t stream) {
   }
 
   const uint32_t blocks = rvdHost::blockCount(baseDomain.count + 1);
-  countBaseCellPlanesKernel<<<blocks, rvdHost::BlockSize, 0, stream>>>(
-      baseDomain.deviceView(), baseDomain.count, cellPlaneCounts.get());
+  countBaseCellPlanesKernel<<<blocks, rvdHost::BlockSize, 0, stream>>>(baseDomain.deviceView(), baseDomain.count, cellPlaneCounts.get());
   if (!rvdHost::checkLaunch("launch countBaseCellPlanesKernel")) return false;
 
   cudaUtils::CudaBuffer<uint8_t> scanScratch;
@@ -565,11 +536,7 @@ bool prepareBaseDomain(const RVDInput &input, BaseCellDomain &baseDomain) {
   return true;
 }
 
-bool buildBaseCells(
-    const RVDInput &input,
-    const RVDConfig &config,
-    BaseCellDomain &baseDomain,
-    cudaStream_t stream) {
+bool buildBaseCells(const RVDInput &input, const RVDConfig &config, BaseCellDomain &baseDomain, cudaStream_t stream) {
   cudaUtils::CudaBuffer<RVDStatus> deviceStatuses;
   cudaUtils::CudaBuffer<double4> deviceMoments;
   if (!deviceMoments.allocate(baseDomain.count) ||
@@ -601,8 +568,7 @@ bool buildBaseCells(
   }
   if (hasFailures) {
     std::vector<RVDStatus> hostStatuses(baseDomain.count);
-    if (!downloadStatuses(deviceStatuses, hostStatuses, stream, "download base statuses") ||
-        !reportBaseFailures(hostStatuses)) {
+    if (!downloadStatuses(deviceStatuses, hostStatuses, stream, "download base statuses") || !reportBaseFailures(hostStatuses)) {
       return false;
     }
   }

@@ -25,7 +25,6 @@ public:
 
     void beginCompilation();
     bool applyNode(const NodeGraphNode& node);
-    // Commits staged generation on success or commits only processed packages on failure
     void finishCompilation(bool success);
     void abortCompilationPreservingUnprocessed();
 
@@ -34,25 +33,17 @@ public:
     bool hasRetiringGenerations() const;
     bool hasPendingRemovals() const;
     bool requestRemoveRuntime(uint64_t socketKey);
-    bool appendRuntimeModelIdsForSocket(
-        uint64_t socketKey,
-        std::vector<uint32_t>& outIds) const;
+    bool appendRuntimeModelIdsForSocket(uint64_t socketKey, std::vector<uint32_t>& outIds) const;
     bool syncDisplay(const std::unordered_set<uint64_t>& displayKeys);
-    bool findDisplayedSurface(
-        uint32_t runtimeModelId,
-        DisplayedSurface& out) const;
-    bool isDisplayActive(
-        uint64_t socketKey,
-        uint64_t surfaceIdentity) const;
+    bool findDisplayedSurface(uint32_t runtimeModelId, DisplayedSurface& out) const;
+    bool isDisplayActive(uint64_t socketKey, uint64_t surfaceIdentity) const;
     std::vector<uint32_t> displayedSourceModelIds() const;
     const std::string& lastDisplayError() const { return lastDisplayError_; }
     void retryPendingRemovals();
     void invalidateOutputsForNode(const NodeGraphNode& node);
     void invalidateOutputsForSockets(const std::vector<uint64_t>& socketKeys);
     void clear();
-    // Drops every display binding without retiring any backend generation.
     void detachAllDisplayBindings();
-    // Drops packages, products, and compute state; the caller must have quiesced the GPU.
     void quiescedClear();
 
     RuntimePackageManager& packages() { return packageManager; }

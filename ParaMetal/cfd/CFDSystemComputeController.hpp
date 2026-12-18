@@ -14,26 +14,36 @@ namespace cfd {
 class CFDSystemComputeController {
 public:
     struct Config {
-        std::vector<uint32_t> fragmentInstanceIds;
-        std::vector<uint32_t> fragmentSeedIds;
-        std::vector<glm::dvec3> fragmentCentroids;
-        std::vector<double> fragmentVolumes;
+        const uint32_t* inFragmentOwnerModelIds = nullptr;
+        const glm::dvec3* inFragmentCentroids = nullptr;
+        const double* inFragmentVolumes = nullptr;
 
-        std::vector<uint32_t> faceFragmentA;
-        std::vector<uint32_t> faceFragmentB;
-        std::vector<double> faceAreasA;
-        std::vector<double> faceAreasB;
-        std::vector<glm::dvec3> faceAreaVectorsA;
-        std::vector<glm::dvec3> faceAreaVectorsB;
-        std::vector<glm::dvec3> faceMomentsA;
-        std::vector<glm::dvec3> faceMomentsB;
-        std::vector<uint8_t> faceTypes;
-        std::vector<uint32_t> faceDomainFaces;
+        const uint32_t* inFaceFragmentA = nullptr;
+        const uint32_t* inFaceFragmentB = nullptr;
+        const double* inFaceAreasA = nullptr;
+        const double* inFaceAreasB = nullptr;
+        const glm::dvec3* inFaceAreaVectorsA = nullptr;
+        const glm::dvec3* inFaceAreaVectorsB = nullptr;
+        const glm::dvec3* inFaceMomentsA = nullptr;
+        const glm::dvec3* inFaceMomentsB = nullptr;
+        const uint8_t* inFaceTypes = nullptr;
+        const uint32_t* inFaceDomainFaces = nullptr;
 
-        std::vector<uint32_t> boundaryFaceIndices;
-        std::vector<uint32_t> faceLoopOffsets;
-        std::vector<uint32_t> loopVertexOffsets;
-        std::vector<glm::dvec3> loopVertices;
+        const uint32_t* inBoundaryFaceIndices = nullptr;
+        const uint32_t* inFaceLoopOffsets = nullptr;
+        const uint32_t* inLoopVertexOffsets = nullptr;
+        const glm::dvec3* inLoopVertices = nullptr;
+
+        const uint32_t* inSeedToSpaceIndex = nullptr;
+        const uint32_t* inSpaceToFragmentIndex = nullptr;
+
+        uint32_t inFragmentCount = 0;
+        uint32_t inFaceCount = 0;
+        uint32_t inLoopCount = 0;
+        uint32_t inLoopVertexCount = 0;
+        uint32_t inBoundaryFaceCount = 0;
+        uint32_t inSeedCount = 0;
+        uint32_t inSpaceFragmentCount = 0;
 
         glm::vec3 domainMin{0.0f};
         glm::vec3 domainMax{0.0f};
@@ -41,9 +51,6 @@ public:
         glm::ivec3 volumeGridDim{0, 0, 0};
         float volumeGridCellSize = 0.0f;
 
-        std::vector<uint32_t> seedToSpaceIndex;
-        std::vector<uint32_t> spaceToFragmentIndex;
-        uint32_t spaceFragmentCount = 0;
         bool hasUniqueSeedToSpaceMapping = false;
         VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
         VkDeviceSize seedIdGridBufferOffset = 0;
@@ -57,6 +64,10 @@ public:
         int pressureIterations = 0;
         float pressureTolerance = 0.0f;
         float simulationDuration = 10.0f;
+        uint8_t timeScheme = 3u;
+        uint8_t momentumFlux = 0u;
+        uint8_t viscosityModel = 0u;
+        uint8_t reconstructionScheme = 0u;
         uint64_t computeHash = 0;
         uint64_t geometryHash = 0;
     };

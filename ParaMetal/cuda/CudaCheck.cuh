@@ -14,7 +14,6 @@ inline bool cudaCheck(cudaError_t result, const char* operation) {
     return false;
 }
 
-// Diagnostic: logs a raw CUDA result without altering control flow.
 inline void cudaTrace(cudaError_t result, const char* operation) {
     if (result != cudaSuccess) {
         (void)cudaGetLastError();

@@ -124,7 +124,7 @@ Item {
                 value: root.bridge.cameraFov
                 minimum: 1.0
                 maximum: 120.0
-                decimals: 1
+                stepDecimals: 1
                 onValueEdited: val => root.bridge.setCameraFov(val)
             }
         }
@@ -148,7 +148,7 @@ Item {
                 value: root.bridge.cameraZoomSpeed
                 minimum: 0.1
                 maximum: 5.0
-                decimals: 1
+                stepDecimals: 1
                 onValueEdited: val => root.bridge.setCameraZoomSpeed(val)
             }
         }
@@ -172,7 +172,7 @@ Item {
                 value: root.bridge.cameraPanSpeed
                 minimum: 0.1
                 maximum: 5.0
-                decimals: 1
+                stepDecimals: 1
                 onValueEdited: val => root.bridge.setCameraPanSpeed(val)
             }
         }
@@ -196,7 +196,7 @@ Item {
                 value: root.bridge.nearClip
                 minimum: 0.01
                 maximum: 10.0
-                decimals: 2
+                stepDecimals: 2
                 onValueEdited: val => root.bridge.setNearClip(val)
             }
         }

@@ -103,6 +103,8 @@ bool FrameController::drawFrame(VkCommandBuffer commandBuffer, uint32_t frameInd
         return false;
     }
 
+
+
     return true;
 }
 
