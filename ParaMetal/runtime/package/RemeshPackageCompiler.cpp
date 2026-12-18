@@ -134,43 +134,6 @@ static HashValues completedHashes(
     return hashes;
 }
 
-static bool needsRemeshPayload(
-    const PackageCompileContext& context,
-    const NodeGraphRuntime& graphRuntime,
-    const ProductHandle& productHandle) {
-    const RemeshPackage* incoming = context.packages.findAny<RemeshPackage>(context.outputSocketKey);
-    const RemeshPackage* committed = context.packages.findStored<RemeshPackage>(context.outputSocketKey);
-    if (!incoming || !committed || !productHandle.isValid() ||
-        incoming->computeHash() != committed->computeHash()) {
-        return true;
-    }
-    const NodeDataBlock* previous = graphRuntime.cachedOutput(
-        context.node.id, NodeSocketKey(context.outputSocketKey).socket());
-    const RemeshData* completed = previous
-        ? context.payloads.get<RemeshData>(previous->payloadHandle) : nullptr;
-    const NodeDataBlock* source = context.input(NodeGraphValueType::Mesh);
-    return !completed || !source ||
-        completed->sourceMeshHandle != source->payloadHandle ||
-        completed->surfaceGeometryHash != surfaceGeometryIdentity(productHandle);
-}
-
-bool preflightRemeshPackage(
-    const PackageCompileContext& context,
-    NodeGraphRuntime& graphRuntime,
-    NodePayloadRegistry& payloads,
-    bool& backpressured) {
-    if (!context.products) return false;
-    const ProductHandle handle =
-        context.products->getCurrentHandle<RemeshProduct>(context.outputSocketKey);
-    if (!needsRemeshPayload(context, graphRuntime, handle) ||
-        payloads.canPublish(context.outputSocketKey)) {
-        return true;
-    }
-    context.packages.retainCommitted(context.outputSocketKey);
-    backpressured = true;
-    return false;
-}
-
 bool publishRemeshPackage(
     const PackageCompileContext& context,
     NodeGraphRuntime& graphRuntime,
@@ -225,7 +188,7 @@ bool publishRemeshPackage(
     output.hashes = hashes;
     output.payloadHandle = payloads.store(context.outputSocketKey, std::move(mesh), hashes);
     if (!output.payloadHandle.key) {
-        context.errors.push_back("Remesh payload publication blocked after backend commit.");
+        context.errors.push_back("Remesh payload publication failed.");
         return false;
     }
     return graphRuntime.replaceEvaluatedOutput(context.node.id, socketId, output);

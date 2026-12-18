@@ -26,7 +26,6 @@ public:
     void beginCompilation();
     bool applyNode(const NodeGraphNode& node);
     void finishCompilation(bool success);
-    void abortCompilationPreservingUnprocessed();
 
     uint64_t publicationRevision() const;
     void clearRetiringProducts();

@@ -593,7 +593,7 @@ void NodeGroup::execute(NodeKernelEval& eval) const {
     const uint64_t payloadKey = NodeSocketKey(eval.node.id, eval.node.outputs[0].id);
     outputValue.payloadHandle = payloadRegistry->store(payloadKey, std::move(payload), eval.outputHashes);
     if (outputValue.payloadHandle.key == 0) {
-        eval.error = "Payload publication backpressured.";
+        eval.error = "Payload publication failed.";
         return;
     }
 }

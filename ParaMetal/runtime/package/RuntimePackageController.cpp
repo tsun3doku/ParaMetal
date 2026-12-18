@@ -450,11 +450,6 @@ void RuntimePackageController::finishCompilation(bool success) {
     processedSockets.clear();
 }
 
-void RuntimePackageController::abortCompilationPreservingUnprocessed() {
-    packageManager.commitProcessed(processedSockets);
-    processedSockets.clear();
-}
-
 void RuntimePackageController::detachAllDisplayBindings() {
     if (transports.modelDisplayTransport) transports.modelDisplayTransport->detachAll();
     if (transports.pointDisplayTransport) transports.pointDisplayTransport->detachAll();
@@ -596,7 +591,8 @@ void RuntimePackageController::invalidateOutputsForSockets(const std::vector<uin
 }
 
 void RuntimePackageController::removeStalePackages() {
-    for (uint64_t key : packageManager.staleSocketKeys()) {
+    const auto staleKeys = packageManager.staleSocketKeys();
+    for (uint64_t key : staleKeys) {
         requestRemoveRuntime(key);
     }
     packageManager.destroyStale();

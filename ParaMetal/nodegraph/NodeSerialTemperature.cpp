@@ -51,7 +51,7 @@ void NodeSerialTemperature::execute(NodeKernelEval& eval) const {
     const uint64_t key = NodeSocketKey(eval.node.id, eval.node.outputs.front().id);
     output.payloadHandle = eval.runtime.payloadRegistry->store(key, data, eval.outputHashes);
     if (output.payloadHandle.key == 0) {
-        eval.error = "Payload publication backpressured.";
+        eval.error = "Payload publication failed.";
         return;
     }
 }

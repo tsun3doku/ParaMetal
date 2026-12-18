@@ -14,9 +14,6 @@
 #include "runtime/RuntimeProductManager.hpp"
 
 using Compile = bool (*)(const runtimepackage::PackageCompileContext&);
-using Preflight = bool (*)(
-    const runtimepackage::PackageCompileContext&, NodeGraphRuntime&,
-    NodePayloadRegistry&, bool&);
 using Publish = bool (*)(
     const runtimepackage::PackageCompileContext&, NodeGraphRuntime&,
     NodePayloadRegistry&);
@@ -24,7 +21,6 @@ using Publish = bool (*)(
 struct PackageOperation {
     uint8_t payloadType;
     Compile compile;
-    Preflight preflight = nullptr;
     Publish publish = nullptr;
 };
 
@@ -43,7 +39,7 @@ static const PackageOperation* operationFor(uint8_t payloadType) {
         {payloadtypes::Group, &runtimepackage::compileGroupPackage},
         {payloadtypes::Points, &compilePoints},
         {payloadtypes::Remesh, &runtimepackage::compileRemeshPackage,
-            &runtimepackage::preflightRemeshPackage, &runtimepackage::publishRemeshPackage},
+            &runtimepackage::publishRemeshPackage},
         {payloadtypes::Voronoi, &runtimepackage::compileVoronoiPackage},
         {payloadtypes::Heat, &runtimepackage::compileHeatPackage},
         {payloadtypes::CFD, &runtimepackage::compileCFDPackage},
@@ -62,8 +58,7 @@ bool RuntimePackageCompiler::executeNode(
     units::LengthUnit worldUnit,
     FrozenPackages frozenPackages,
     RuntimePackageController& backend,
-    std::vector<std::string>& errors,
-    bool& backpressured) const {
+    std::vector<std::string>& errors) const {
     const NodeGraphEvaluation& evaluation = graphRuntime.evaluation();
     RuntimePackageManager& packages = backend.packages();
     const RuntimeProductManager* products = backend.products();
@@ -105,10 +100,6 @@ bool RuntimePackageCompiler::executeNode(
             graph, node, evaluated->data, key, payloads, evaluation,
             worldUnit, packages, errors, products};
         if (!operation->compile(context)) return false;
-        if (operation->preflight &&
-            !operation->preflight(context, graphRuntime, payloads, backpressured)) {
-            return false;
-        }
     }
 
     if (!backend.applyNode(node)) {

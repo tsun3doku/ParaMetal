@@ -113,7 +113,7 @@ void NodeVoronoi::execute(NodeKernelEval& eval) const {
         const uint64_t payloadKey = NodeSocketKey(eval.node.id, eval.node.outputs[outputIndex].id);
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, voronoiData, eval.outputHashes);
         if (outputValue.payloadHandle.key == 0) {
-            eval.error = "Payload publication backpressured.";
+            eval.error = "Payload publication failed.";
             return;
         }
     }
@@ -122,9 +122,8 @@ void NodeVoronoi::execute(NodeKernelEval& eval) const {
 HashValues NodeVoronoi::computeOutputHashes(const NodeKernelHash& hash) const {
     uint64_t hashValue = HashBuilder::start();
     HashBuilder::combineString(hashValue, nodegraphtypes::Voronoi);
-    HashNodeCache::combineSocket(hashValue, hash, NodeGraphValueType::Points, HashDomain::Geometry);
-    HashNodeCache::combineOptionalSocket(hashValue, hash, NodeGraphValueType::Remesh, HashDomain::Geometry);
-    HashNodeCache::combineOptionalSocketList(hashValue, hash, NodeGraphValueType::Remesh, HashDomain::Geometry);
+    HashNodeCache::combineSocket(hashValue, hash, NodeGraphValueType::Points, HashDomain::Simulation);
+    HashNodeCache::combineSocketList(hashValue, hash, NodeGraphValueType::Remesh, HashDomain::Simulation);
 
     const VoronoiNodeParams nodeParams = readVoronoiNodeParams(hash.node);
     HashBuilder::combine(hashValue, static_cast<uint64_t>(nodeParams.voxelResolution));

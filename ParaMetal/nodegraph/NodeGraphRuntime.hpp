@@ -27,7 +27,6 @@ public:
         NodeGraphSocketId socketId,
         const NodeDataBlock& output);
     void failNode(NodeGraphNodeId nodeId, const std::string& error);
-    bool nodeBackpressured(NodeGraphNodeId nodeId) const;
     void syncPayloadRoots();
     bool isValid() const { return kernels.isValid(); }
 
@@ -77,8 +76,7 @@ private:
         const NodeGraphNode& node,
         EvaluatedSocketStatus status,
         const std::string& error,
-        NodeGraphEvaluation& state,
-        bool backpressured = false) const;
+        NodeGraphEvaluation& state) const;
 
     void evaluateLiveNode(
         const NodeGraphNode& node,

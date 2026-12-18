@@ -52,8 +52,6 @@ struct RestrictedDeviceInput {
   const DeviceTriangle *triangles;
   const uint3 *triangleVertexIds;
   uint32_t triangleCount;
-  const uint8_t *occupancy;
-  uint32_t occupancyCount;
   const int32_t *triangleList;
   uint32_t triangleListCount;
   const int32_t *offsets;
@@ -104,6 +102,7 @@ struct RestrictedCellWork {
   double surfacePatchArea = 0.0;
   uint32_t planarPatchCount = 0;
   uint32_t planarVertexCount = 0;
+  uint32_t skippedFlatTetrahedra = 0;
   double4 moment = make_double4(0.0, 0.0, 0.0, 0.0);
   int3 voxelMinimum{};
   int3 voxelMaximum{};
@@ -203,6 +202,30 @@ __device__ bool isOutsideModel(
          cellMinimum.z > input.modelBoundsMax.z;
 }
 
+__device__ inline bool classifyCellOriginPoint(
+    const RestrictedDeviceInput &input,
+    float3 point,
+    bool &inside) {
+  const double3 worldPoint = cudaGeometry::canonicalToWorld(
+      make_double3(double(point.x), double(point.y), double(point.z)),
+      input.domainMin,
+      input.invBaseScale);
+  const uint32_t classification = cudaGeometry::classifyPoint(
+      input.winding.triangles,
+      input.winding.nodes,
+      input.winding.root,
+      worldPoint);
+  if (classification == cudaGeometry::PointInside) {
+    inside = true;
+    return true;
+  }
+  if (classification == cudaGeometry::PointOutside) {
+    inside = false;
+    return true;
+  }
+  return false;
+}
+
 __device__ bool findCellOrigin(
     const RestrictedDeviceInput &input,
     int3 voxelMinimum,
@@ -210,45 +233,28 @@ __device__ bool findCellOrigin(
     float3 &origin,
     bool &inside) {
   const cudaGeometry::DeviceVoxelGrid &vox = input.modelVoxelGrid;
-  const int cStride = vox.gridDim.x + 1;
   const float voxelSize = vox.voxelSize;
   const int3 cornerMaximum = make_int3(
       min(vox.gridDim.x, voxelMaximum.x + 1),
       min(vox.gridDim.y, voxelMaximum.y + 1),
       min(vox.gridDim.z, voxelMaximum.z + 1));
 
-  bool foundOutside = false;
-  float3 outsideOrigin{};
-
   for (int z = voxelMinimum.z; z <= cornerMaximum.z; ++z) {
     for (int y = voxelMinimum.y; y <= cornerMaximum.y; ++y) {
       for (int x = voxelMinimum.x; x <= cornerMaximum.x; ++x) {
-        const int index = z * cStride * cStride + y * cStride + x;
-        if (index < 0 || uint32_t(index) >= input.occupancyCount) continue;
-
-        const uint32_t value = input.occupancy[index];
         const float3 point = make_float3(
             vox.gridMin.x + float(x) * voxelSize,
             vox.gridMin.y + float(y) * voxelSize,
             vox.gridMin.z + float(z) * voxelSize);
-
-        if (value == 2u) {
-          origin = point;
-          inside = true;
-          return true;
+        bool classifiedInside = false;
+        if (!classifyCellOriginPoint(input, point, classifiedInside)) {
+          continue;
         }
-        if (value == 0u && !foundOutside) {
-          outsideOrigin = point;
-          foundOutside = true;
-        }
+        origin = point;
+        inside = classifiedInside;
+        return true;
       }
     }
-  }
-
-  if (foundOutside) {
-    origin = outsideOrigin;
-    inside = false;
-    return true;
   }
 
   const int faceCoordinates[3] = {voxelMaximum.x + 1, voxelMaximum.y + 1, voxelMaximum.z + 1};
@@ -264,11 +270,16 @@ __device__ bool findCellOrigin(
     if (axis == 0) x = vox.gridDim.x;
     if (axis == 1) y = vox.gridDim.y;
     if (axis == 2) z = vox.gridDim.z;
-    origin = make_float3(
+    const float3 point = make_float3(
         vox.gridMin.x + float(x) * voxelSize,
         vox.gridMin.y + float(y) * voxelSize,
         vox.gridMin.z + float(z) * voxelSize);
-    inside = false;
+    bool classifiedInside = false;
+    if (!classifyCellOriginPoint(input, point, classifiedInside)) {
+      continue;
+    }
+    origin = point;
+    inside = classifiedInside;
     return true;
   }
   return false;
@@ -595,6 +606,7 @@ __device__ bool clipTriangleVolume(
   const double det = determinant3Double(d0, d1, d2);
   const double cellVolume = fabs(work.fullCell.w);
   if (!(cellVolume > 0.0) || fabs(det) <= FlatTetrahedronFraction * cellVolume) {
+    ++work.skippedFlatTetrahedra;
     return true;
   }
 
@@ -758,6 +770,7 @@ __device__ bool writeRestrictedPlaneArea(
     const BaseCellArrays &cellState,
     RestrictedDeviceOutput output,
     double rawArea,
+    double restrictedAbsSum,
     double areaScale) {
   const uint32_t dst = output.restrictedPlaneOffsets[seedId];
   const double baseArea = cellState.planeAreas != nullptr
@@ -799,8 +812,28 @@ __device__ bool writeRestrictedPlaneArea(
     return true;
   }
   if (rawArea > baseArea + areaTolerance) {
-    reportPlaneAreaOutOfRange(
-        output.packedError, seedId, plane, "restrictedAreaExceedsBase");
+    if (rvdReportErrorOnce(
+            output.packedError,
+            uint32_t(RVDRestrictionError::PlaneAreaOutOfRange),
+            seedId)) {
+      printf(
+          "[RVDRestriction] restrictedAreaExceedsBase "
+          "cell=%u plane=%u neighbor=%d "
+          "base=%.17g restricted=%.17g "
+          "excess=%.17g relativeExcess=%.17g "
+          "baseAbsSum=%.17g restrictedAbsSum=%.17g "
+          "tolerance=%.17g\n",
+          seedId,
+          plane,
+          cellState.planeNeighborIds[plane],
+          baseArea,
+          rawArea,
+          rawArea - baseArea,
+          (rawArea - baseArea) / baseArea,
+          baseAbsSum,
+          restrictedAbsSum,
+          areaTolerance);
+    }
     return false;
   }
   output.restrictedPlaneAreas[dst + plane] = rawArea;
@@ -823,8 +856,10 @@ __device__ bool writeRestrictedPlaneMeasures(
 
   for (int p = 0; p < work.basePlaneCount && p < int(cellState.planeCount); ++p) {
     const double worldArea = work.cell.planeAreas[p] * areaScale;
+    const double restrictedAbsSum = work.cell.planeAreaAbsSums[p] * areaScale;
     if (!writeRestrictedPlaneArea(
-            seedId, uint32_t(p), input, cellState, output, worldArea, areaScale)) {
+            seedId, uint32_t(p), input, cellState, output, worldArea,
+            restrictedAbsSum, areaScale)) {
       return false;
     }
   }
@@ -881,8 +916,12 @@ __device__ inline bool writeFullBaseCell(
       const double worldArea = cellState.planeAreas != nullptr
           ? double(cellState.planeAreas[p]) * areaScale
           : 0.0;
+      const double restrictedAbsSum = cellState.planeAreaAbsSums != nullptr
+          ? cellState.planeAreaAbsSums[p] * areaScale
+          : fabs(worldArea);
       if (!writeRestrictedPlaneArea(
-              seedId, uint32_t(p), input, cellState, output, worldArea, areaScale)) {
+              seedId, uint32_t(p), input, cellState, output, worldArea,
+              restrictedAbsSum, areaScale)) {
         return false;
       }
     }
@@ -983,7 +1022,52 @@ __device__ bool finalizeRestrictedCell(
     return false;
   }
 
-  if (!writeRestrictedPlaneMeasures(seedId, input, output, work)) return false;
+  if (!writeRestrictedPlaneMeasures(seedId, input, output, work)) {
+    if (output.packedError != nullptr &&
+        atomicCAS(output.packedError,
+                  RvdPackedError(0),
+                  RvdPackedError(0)) ==
+            rvdPackError(
+                uint32_t(RVDRestrictionError::PlaneAreaOutOfRange),
+                seedId)) {
+      const double3 origin = make_double3(
+          work.cellOrigin.x,
+          work.cellOrigin.y,
+          work.cellOrigin.z);
+
+      const double3 worldOrigin =
+          cudaGeometry::canonicalToWorld(
+              origin,
+              input.domainMin,
+              input.invBaseScale);
+
+      const uint32_t classification =
+          cudaGeometry::classifyPoint(
+              input.winding.triangles,
+              input.winding.nodes,
+              input.winding.root,
+              worldOrigin);
+
+      printf(
+          "[RVDReference] cell=%u "
+          "referenceInside=%d classification=%u "
+          "origin=(%.17g %.17g %.17g) "
+          "triangles=%d patches=%u skippedFlatTetrahedra=%u "
+          "fullVolume=%.17g restrictedVolume=%.17g\n",
+          seedId,
+          int(work.referenceInside),
+          classification,
+          worldOrigin.x,
+          worldOrigin.y,
+          worldOrigin.z,
+          work.uniqueCount,
+          work.planarPatchCount,
+          work.skippedFlatTetrahedra,
+          work.fullCell.w / 6.0,
+          work.moment.w);
+    }
+    return false;
+  }
 
   if (!writeIntegratedCell(
           seedId, work.cell, output, work.moment, input.baseGrid.scale)) {
@@ -1310,21 +1394,8 @@ bool restrictModelGeometry(
     return false;
   }
 
-  cudaUtils::CudaBuffer<uint8_t> occupancy;
-  if (!::cudaGeometry::buildVoxelOccupancy(
-          devGeom.triangles.get(), uint32_t(devGeom.triangles.size()),
-          devGeom.voxelGrid, devGeom.voxelOffsets.get(),
-          devGeom.voxelTriangleIds.get(),
-          uint32_t(devGeom.voxelTriangleIds.size()), occupancy, stream)) {
-    std::cerr << "[RVD] occupancy build failed modelId="
-              << restriction.runtimeModelId << std::endl;
-    return false;
-  }
-
   RestrictedDeviceInput deviceInput =
       makeDeviceInput(input, devGeom, baseDomain, voxelLookup);
-  deviceInput.occupancy = occupancy.get();
-  deviceInput.occupancyCount = uint32_t(occupancy.size());
 
   cudaUtils::CudaBuffer<RvdPackedError> packedError;
   if (!packedError.allocate(1) ||

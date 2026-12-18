@@ -17,7 +17,6 @@ struct EvaluatedSocketValue {
     EvaluatedSocketStatus status = EvaluatedSocketStatus::Missing;
     NodeDataBlock data{};
     std::string error;
-    bool backpressured = false;
 };
 
 // socket outputs evaluated per execution

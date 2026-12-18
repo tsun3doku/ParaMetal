@@ -13,19 +13,11 @@
 #include <utility>
 
 const NodePayloadRegistry::Entry* NodePayloadRegistry::findEntry(NodeDataHandle handle) const {
-    const auto it = entries.find(handle.key);
-    if (it == entries.end()) {
+    const auto it = entries.find(handle.generation);
+    if (it == entries.end() || it->second.key != handle.key) {
         return nullptr;
     }
-    if (it->second.current.has_value() &&
-        it->second.current->generation == handle.generation) {
-        return &it->second.current.value();
-    }
-    if (it->second.retiring.has_value() &&
-        it->second.retiring->generation == handle.generation) {
-        return &it->second.retiring.value();
-    }
-    return nullptr;
+    return &it->second;
 }
 
 void NodePayloadRegistry::setLiveRoots(std::vector<NodeDataHandle> roots) {
@@ -100,39 +92,18 @@ void NodePayloadRegistry::collectReachable(
 
 void NodePayloadRegistry::reclaimUnreachable() {
     std::unordered_set<const Entry*> reachable;
-    reachable.reserve(entries.size() * 2);
+    reachable.reserve(entries.size());
     for (const NodeDataHandle& root : liveRoots) {
         collectReachable(root, reachable);
     }
 
     for (auto it = entries.begin(); it != entries.end();) {
-        PayloadSlot& slot = it->second;
-        if (slot.current.has_value() &&
-            reachable.find(&slot.current.value()) == reachable.end()) {
-            slot.current.reset();
-        }
-        if (slot.retiring.has_value() &&
-            reachable.find(&slot.retiring.value()) == reachable.end()) {
-            slot.retiring.reset();
-        }
-        if (!slot.current.has_value() && !slot.retiring.has_value()) {
+        if (reachable.find(&it->second) == reachable.end()) {
             it = entries.erase(it);
         } else {
             ++it;
         }
     }
-}
-
-bool NodePayloadRegistry::canPublish(uint64_t key) {
-    if (key == 0) {
-        return false;
-    }
-    reclaimUnreachable();
-    const auto it = entries.find(key);
-    if (it == entries.end()) {
-        return true;
-    }
-    return !(it->second.current.has_value() && it->second.retiring.has_value());
 }
 
 const GeometryData* NodePayloadRegistry::resolveGeometry(const NodeDataHandle& handle, NodeDataHandle* outGeometryHandle) const {

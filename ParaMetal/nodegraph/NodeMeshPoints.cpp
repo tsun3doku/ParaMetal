@@ -77,20 +77,24 @@ void NodeMeshPoints::execute(NodeKernelEval& eval) const {
         const uint64_t payloadKey = NodeSocketKey(eval.node.id, outputSocket.id);
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, payload, eval.outputHashes);
         if (outputValue.payloadHandle.key == 0) {
-            eval.error = "Payload publication backpressured.";
+            eval.error = "Payload publication failed.";
             return;
         }
     }
 }
 
 HashValues NodeMeshPoints::computeOutputHashes(const NodeKernelHash& hash) const {
-    uint64_t hashValue = HashBuilder::start();
-    HashBuilder::combineString(hashValue, nodegraphtypes::MeshPoints);
-    HashNodeCache::combineSocket(hashValue, hash, "Geometry", HashDomain::Geometry);
+    uint64_t geometryHash = HashBuilder::start();
+    HashBuilder::combineString(geometryHash, nodegraphtypes::MeshPoints);
+    HashNodeCache::combineSocket(geometryHash, hash, "Geometry", HashDomain::Geometry);
+
+    uint64_t simulationHash = HashBuilder::start();
+    HashBuilder::combine(simulationHash, geometryHash);
+    HashNodeCache::combineSocket(simulationHash, hash, "Geometry", HashDomain::Simulation);
 
     HashValues values{};
-    values.full = hashValue;
-    values.geometry = hashValue;
-    values.simulation = hashValue;
+    values.full = simulationHash;
+    values.geometry = geometryHash;
+    values.simulation = simulationHash;
     return values;
 }

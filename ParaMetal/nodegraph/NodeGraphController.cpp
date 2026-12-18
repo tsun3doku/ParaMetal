@@ -95,7 +95,9 @@ void NodeGraphController::tick() {
         !packageController.hasPendingRemovals()) {
         packageCompilationPending = false;
         packageCompilationFailed = !compileRuntimePackages();
+
         ++evaluationRevisionCounter;
+        ++packageCompileRevision;
         // sync simulation nodes before sim graph run
         compute.syncSimulationNodes(packageController.packages());
     }
@@ -517,7 +519,6 @@ bool NodeGraphController::compileRuntimePackages() {
             : RuntimePackageCompiler::FrozenPackages::Preserve;
     std::vector<std::string> messages;
     bool failed = false;
-    bool backpressured = false;
 
     packageController.beginCompilation();
     for (NodeGraphNodeId nodeId : plan.executionOrder) {
@@ -545,36 +546,28 @@ bool NodeGraphController::compileRuntimePackages() {
         }
 
         runtime.evaluateNode(nodeId);
-        if (runtime.nodeBackpressured(nodeId)) {
-            packageCompilationPending = true;
-            backpressured = true;
-            break;
-        }
 
         std::vector<std::string> nodeErrors;
+
         if (!packageCompiler.executeNode(
                 runtime.state(), *node, runtime, payloadRegistry,
                 activeWorldUnit, frozenPackages, packageController,
-                nodeErrors, backpressured)) {
-            if (backpressured) {
-                packageCompilationPending = true;
-                break;
-            }
+                nodeErrors)) {
             packageController.invalidateOutputsForNode(*node);
-            runtime.failNode(nodeId, nodeErrors.empty() ? "Node execution failed." : nodeErrors.front());
-            messages.insert(messages.end(), nodeErrors.begin(), nodeErrors.end());
+            runtime.failNode(
+                nodeId,
+                nodeErrors.empty()
+                    ? "Node execution failed."
+                    : nodeErrors.front());
+            messages.insert(
+                messages.end(),
+                nodeErrors.begin(),
+                nodeErrors.end());
             failed = true;
         }
     }
-    if (backpressured) {
-        packageController.abortCompilationPreservingUnprocessed();
-    } else {
-        packageController.finishCompilation(!failed);
-    }
+    packageController.finishCompilation(!failed);
     publishPackageErrors(messages);
-    if (backpressured) {
-        return true;
-    }
     if (failed) {
         return false;
     }
@@ -593,6 +586,11 @@ void NodeGraphController::publishPackageErrors(const std::vector<std::string>& e
         joined += error;
     }
     if (joined == lastPackageErrors_) return;
+
+    if (!joined.empty()) {
+        std::cerr << "[GraphCompile] " << joined << '\n';
+    }
+
     lastPackageErrors_ = std::move(joined);
 }
 

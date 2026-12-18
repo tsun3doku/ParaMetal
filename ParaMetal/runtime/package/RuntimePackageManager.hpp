@@ -37,7 +37,6 @@ public:
     }
 
     void erasePackagesForSocket(uint64_t socketKey);
-    void retainCommitted(uint64_t socketKey);
     void setProductHandle(uint64_t socketKey, const ProductHandle& handle);
 
     template <typename PackageT>

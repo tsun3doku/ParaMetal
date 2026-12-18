@@ -78,7 +78,7 @@ void NodeTransform::execute(NodeKernelEval& eval) const {
             outputValue.dataType = inputData->dataType;
             outputValue.payloadHandle = payloadRegistry->store(payloadKey, transform, eval.outputHashes);
             if (outputValue.payloadHandle.key == 0) {
-                eval.error = "Payload publication backpressured.";
+                eval.error = "Payload publication failed.";
                 return;
             }
         }

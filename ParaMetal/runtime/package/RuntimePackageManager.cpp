@@ -28,21 +28,6 @@ void RuntimePackageManager::erasePackagesForSocket(uint64_t socketKey) {
     retainedSockets.erase(socketKey);
 }
 
-void RuntimePackageManager::retainCommitted(uint64_t socketKey) {
-    if (socketKey == 0) {
-        return;
-    }
-    pendingModelPackages.erase(socketKey);
-    pendingGroupPackages.erase(socketKey);
-    pendingPointPackages.erase(socketKey);
-    pendingRemeshPackages.erase(socketKey);
-    pendingVoronoiPackages.erase(socketKey);
-    pendingHeatPackages.erase(socketKey);
-    pendingCfdPackages.erase(socketKey);
-    staleSockets.erase(socketKey);
-    retainedSockets.insert(socketKey);
-}
-
 void RuntimePackageManager::setProductHandle(uint64_t socketKey, const ProductHandle& handle) {
     setProductHandle(socketKey, handle, modelPackages, pendingModelPackages);
     setProductHandle(socketKey, handle, pointPackages, pendingPointPackages);
@@ -158,19 +143,21 @@ void RuntimePackageManager::commitStaged() {
 }
 
 void RuntimePackageManager::commitProcessed(const std::unordered_set<uint64_t>& processedSockets) {
+    std::unordered_set<uint64_t> committedSockets = processedSockets;
+    committedSockets.insert(retainedSockets.begin(), retainedSockets.end());
     for (const auto& [socketKey, package] : pendingGroupPackages) {
         (void)package;
-        if (processedSockets.find(socketKey) != processedSockets.end()) {
+        if (committedSockets.find(socketKey) != committedSockets.end()) {
             eraseNonGroupPackagesForSocket(socketKey);
         }
     }
-    commitProcessedModelInto(modelPackages, pendingModelPackages, processedSockets);
-    commitProcessedInto(groupPackages, pendingGroupPackages, processedSockets);
-    commitProcessedInto(pointPackages, pendingPointPackages, processedSockets);
-    commitProcessedInto(remeshPackages, pendingRemeshPackages, processedSockets);
-    commitProcessedInto(voronoiPackages, pendingVoronoiPackages, processedSockets);
-    commitProcessedInto(heatPackages, pendingHeatPackages, processedSockets);
-    commitProcessedInto(cfdPackages, pendingCfdPackages, processedSockets);
+    commitProcessedModelInto(modelPackages, pendingModelPackages, committedSockets);
+    commitProcessedInto(groupPackages, pendingGroupPackages, committedSockets);
+    commitProcessedInto(pointPackages, pendingPointPackages, committedSockets);
+    commitProcessedInto(remeshPackages, pendingRemeshPackages, committedSockets);
+    commitProcessedInto(voronoiPackages, pendingVoronoiPackages, committedSockets);
+    commitProcessedInto(heatPackages, pendingHeatPackages, committedSockets);
+    commitProcessedInto(cfdPackages, pendingCfdPackages, committedSockets);
     clearPending();
     staleSockets.clear();
     retainedSockets.clear();

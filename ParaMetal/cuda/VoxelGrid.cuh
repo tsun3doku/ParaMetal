@@ -31,14 +31,4 @@ bool markTriangleVoxels(
     uint8_t* occupancy,
     cudaStream_t stream);
 
-bool buildVoxelOccupancy(
-    const DeviceTriangle* triangles,
-    uint32_t triangleCount,
-    const DeviceVoxelGrid& grid,
-    const int32_t* voxelOffsets,
-    const int32_t* voxelTriangleIds,
-    uint32_t voxelTriangleIdCount,
-    cudaUtils::CudaBuffer<uint8_t>& occupancy,
-    cudaStream_t stream);
-
 } // namespace cudaGeometry

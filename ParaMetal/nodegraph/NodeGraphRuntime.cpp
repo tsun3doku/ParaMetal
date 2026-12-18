@@ -3,6 +3,7 @@
 #include "NodeGraphUtils.hpp"
 
 #include "NodePayloadRegistry.hpp"
+#include "hash/HashBuilder.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -46,11 +47,9 @@ void NodeGraphRuntime::publishBlockedOutputs(
     const NodeGraphNode& node,
     EvaluatedSocketStatus status,
     const std::string& error,
-    NodeGraphEvaluation& state,
-    bool backpressured) const {
+    NodeGraphEvaluation& state) const {
     EvaluatedSocketValue blockedValue{};
     blockedValue.status = status;
-    blockedValue.backpressured = backpressured;
     if (status == EvaluatedSocketStatus::Error) {
         blockedValue.error = error;
     }
@@ -251,21 +250,6 @@ void NodeGraphRuntime::failNode(NodeGraphNodeId nodeId, const std::string& error
     syncPayloadRoots();
 }
 
-bool NodeGraphRuntime::nodeBackpressured(NodeGraphNodeId nodeId) const {
-    const NodeGraphNode* node = graphState.node(nodeId);
-    if (!node) {
-        return false;
-    }
-    for (const NodeGraphSocket& output : node->outputs) {
-        const auto it = currentEvaluation.outputsBySocket.find(
-            NodeSocketKey(node->id, output.id).value);
-        if (it != currentEvaluation.outputsBySocket.end() && it->second.backpressured) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void NodeGraphRuntime::evaluateNode(NodeGraphNodeId nodeId) {
     auto it = graphState.nodes.find(nodeId.value);
     if (it == graphState.nodes.end()) {
@@ -337,6 +321,25 @@ void NodeGraphRuntime::evaluateLiveNode(
     HashValues outputHashes = kernels.computeOutputHashes(node, kernelRuntime, inputs.values);
     uint64_t cacheHash = outputHashes.full;
 
+    HashBuilder::combine(cacheHash, node.instanceId);
+    HashBuilder::combine(cacheHash, inputs.values.size());
+
+    for (const auto& socket : inputs.values) {
+        HashBuilder::combine(cacheHash, socket.size());
+
+        for (const NodeDataBlock* input : socket) {
+            HashBuilder::combine(cacheHash, input->dataType);
+            HashBuilder::combine(cacheHash, input->payloadHandle.key);
+            HashBuilder::combine(cacheHash, input->payloadHandle.generation);
+
+            HashBuilder::combine(cacheHash, input->hashes.full);
+            HashBuilder::combine(cacheHash, input->hashes.geometry);
+            HashBuilder::combine(cacheHash, input->hashes.properties);
+            HashBuilder::combine(cacheHash, input->hashes.simulation);
+            HashBuilder::combine(cacheHash, input->hashes.display);
+        }
+    }
+
     // Cache hit
     const auto cacheIt = cachedOutputsByNodeId.find(node.id.value);
     if (cacheIt != cachedOutputsByNodeId.end() &&
@@ -352,15 +355,12 @@ void NodeGraphRuntime::evaluateLiveNode(
     std::string kernelError;
     kernels.executeNode(node, kernelRuntime, inputs.values, outputValues, outputHashes, kernelError);
     if (!kernelError.empty()) {
-        if (kernelError != "Payload publication backpressured.") {
-            cachedOutputsByNodeId.erase(node.id.value);
-        }
+        cachedOutputsByNodeId.erase(node.id.value);
         publishBlockedOutputs(
             node,
             EvaluatedSocketStatus::Error,
             kernelError,
-            state,
-            kernelError == "Payload publication backpressured.");
+            state);
         return;
     }
 

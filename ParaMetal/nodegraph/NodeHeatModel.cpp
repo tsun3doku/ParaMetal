@@ -87,7 +87,7 @@ void NodeHeatModel::execute(NodeKernelEval& eval) const {
         const uint64_t payloadKey = NodeSocketKey(eval.node.id, outputSocket.id);
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, payload, eval.outputHashes);
         if (outputValue.payloadHandle.key == 0) {
-            eval.error = "Payload publication backpressured.";
+            eval.error = "Payload publication failed.";
             return;
         }
     }
@@ -111,6 +111,8 @@ HashValues NodeHeatModel::computeOutputHashes(const NodeKernelHash& hash) const 
     uint64_t simulationHash = HashBuilder::start();
     HashBuilder::combine(simulationHash, geometryHash);
     HashBuilder::combine(simulationHash, propertiesHash);
+    HashNodeCache::combineSocket(
+        simulationHash, hash, NodeGraphValueType::Remesh, HashDomain::Simulation);
 
     HashValues values{};
     values.full = simulationHash;

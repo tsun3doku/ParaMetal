@@ -129,7 +129,7 @@ void NodeMerge::execute(NodeKernelEval& eval) const {
         outputValue.dataType = payloadtypes::Points;
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, std::move(payload), eval.outputHashes);
         if (outputValue.payloadHandle.key == 0) {
-            eval.error = "Payload publication backpressured.";
+            eval.error = "Payload publication failed.";
             return;
         }
     } else if (hasGeometry) {
@@ -361,7 +361,7 @@ void NodeMerge::execute(NodeKernelEval& eval) const {
         outputValue.dataType = payloadtypes::Geometry;
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, std::move(payload), eval.outputHashes);
         if (outputValue.payloadHandle.key == 0) {
-            eval.error = "Payload publication backpressured.";
+            eval.error = "Payload publication failed.";
             return;
         }
     }

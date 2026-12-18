@@ -30,6 +30,5 @@ public:
         units::LengthUnit worldUnit,
         FrozenPackages frozenPackages,
         RuntimePackageController& backend,
-        std::vector<std::string>& errors,
-        bool& backpressured) const;
+        std::vector<std::string>& errors) const;
 };

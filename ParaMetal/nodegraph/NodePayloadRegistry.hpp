@@ -8,7 +8,6 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <typeindex>
 #include <type_traits>
 #include <unordered_map>
@@ -29,11 +28,6 @@ public:
             return {};
         }
 
-        PayloadSlot& slot = entries[key];
-        if (slot.current.has_value() && slot.retiring.has_value()) {
-            return {};
-        }
-
         using PayloadType = std::decay_t<T>;
         Entry entry{};
         entry.payload = std::make_shared<PayloadType>(std::forward<T>(payload));
@@ -42,16 +36,13 @@ public:
         entry.key = key;
         entry.generation = nextGeneration++;
 
-        if (slot.current.has_value()) {
-            slot.retiring = std::move(slot.current);
-        }
-        slot.current = std::move(entry);
-        return NodeDataHandle{key, slot.current->generation};
+        const NodeDataHandle handle{key, entry.generation};
+        entries.emplace(handle.generation, std::move(entry));
+        return handle;
     }
 
     void setLiveRoots(std::vector<NodeDataHandle> roots);
     void reclaimUnreachable();
-    bool canPublish(uint64_t key);
 
     template <typename T>
     const T* get(const NodeDataHandle& handle) const {
@@ -79,11 +70,6 @@ private:
         uint64_t generation = 0;
     };
 
-    struct PayloadSlot {
-        std::optional<Entry> current;
-        std::optional<Entry> retiring;
-    };
-
     const Entry* findEntry(NodeDataHandle handle) const;
     void collectReachable(
         const NodeDataHandle& handle,
@@ -92,7 +78,7 @@ private:
         const Entry& entry,
         std::vector<NodeDataHandle>& outDependencies) const;
 
-    std::unordered_map<uint64_t, PayloadSlot> entries;
+    std::unordered_map<uint64_t, Entry> entries;
     std::vector<NodeDataHandle> liveRoots;
     uint64_t nextGeneration = 1;
 };
