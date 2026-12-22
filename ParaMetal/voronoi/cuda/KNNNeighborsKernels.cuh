@@ -38,14 +38,14 @@ __host__ __device__ inline int clampCellCoordinate(int value, int dimension) {
     return value < 0 ? 0 : (value >= dimension ? dimension - 1 : value);
 }
 
-__host__ __device__ inline int3 cellIndexOf(float3 position, const DeviceGrid& grid) {
+__host__ __device__ inline int3 cellIndexOf(double3 position, const DeviceGrid& grid) {
     const double inverseCellWidth = double(grid.invCellWidth);
-    const int x = position.x <= grid.gridMin.x
-        ? 0 : int((double(position.x) - double(grid.gridMin.x)) * inverseCellWidth);
-    const int y = position.y <= grid.gridMin.y
-        ? 0 : int((double(position.y) - double(grid.gridMin.y)) * inverseCellWidth);
-    const int z = position.z <= grid.gridMin.z
-        ? 0 : int((double(position.z) - double(grid.gridMin.z)) * inverseCellWidth);
+    const int x = position.x <= double(grid.gridMin.x)
+        ? 0 : int((position.x - double(grid.gridMin.x)) * inverseCellWidth);
+    const int y = position.y <= double(grid.gridMin.y)
+        ? 0 : int((position.y - double(grid.gridMin.y)) * inverseCellWidth);
+    const int z = position.z <= double(grid.gridMin.z)
+        ? 0 : int((position.z - double(grid.gridMin.z)) * inverseCellWidth);
     return make_int3(clampCellCoordinate(x, grid.gridDim.x),
                      clampCellCoordinate(y, grid.gridDim.y),
                      clampCellCoordinate(z, grid.gridDim.z));
@@ -64,7 +64,7 @@ template<typename T>
 __host__ __device__ inline T knnMax(T a, T b) { return (a > b) ? a : b; }
 
 template<typename TVisitor>
-__host__ __device__ inline void traverseKnnCells(const DeviceKnn& knn, float3 queryPoint, TVisitor&& visitor) {
+__host__ __device__ inline void traverseKnnCells(const DeviceKnn& knn, double3 queryPoint, TVisitor&& visitor) {
     const int3 queryCell = cellIndexOf(queryPoint, knn.grid);
     for (uint32_t offsetIndex = 0; offsetIndex < knn.cellOffsetCount; ++offsetIndex) {
         if (!visitor.shouldContinue(knn.cellOffsetDistances[offsetIndex])) {
@@ -88,24 +88,21 @@ __host__ __device__ inline void traverseKnnCells(const DeviceKnn& knn, float3 qu
     }
 }
 
-__device__ inline uint32_t nearestSeed(float3 point, const DeviceKnn& knn) {
+__device__ inline uint32_t nearestSeed(double3 point, const DeviceKnn& knn) {
     uint32_t bestSeed = InvalidNeighborId;
     double bestDistanceSq = 1e30;
-
     struct NearestVisitor {
-        float3 query;
+        double3 query;
         uint32_t& bestSeed;
         double& bestDistanceSq;
-
         __device__ bool shouldContinue(double cellLowerBoundDistSq) const {
             return bestDistanceSq > cellLowerBoundDistSq;
         }
-
         __device__ void visit(const BucketEntry& entry) {
             if (entry.id >= 0xffffffffu) return;
-            const double dx = double(query.x) - double(entry.position.x);
-            const double dy = double(query.y) - double(entry.position.y);
-            const double dz = double(query.z) - double(entry.position.z);
+            const double dx = query.x - double(entry.position.x);
+            const double dy = query.y - double(entry.position.y);
+            const double dz = query.z - double(entry.position.z);
             const double distanceSq = dx * dx + dy * dy + dz * dz;
             if (distanceSq < bestDistanceSq) {
                 bestDistanceSq = distanceSq;
@@ -113,7 +110,6 @@ __device__ inline uint32_t nearestSeed(float3 point, const DeviceKnn& knn) {
             }
         }
     } visitor{point, bestSeed, bestDistanceSq};
-
     traverseKnnCells(knn, point, visitor);
     return bestSeed;
 }

@@ -120,6 +120,14 @@ vec3 intrinsicPaletteColor(int triangleID) {
 }
 
 void main() {
+    int mode = int(push.selectionParams.w + 0.5);
+    if (mode == 0 && push.sourceParams.y <= 0.5) {
+        writeSurface(
+            materialUbo.baseColorRoughness.rgb * ubo.color,
+            modelMaterial());
+        return;
+    }
+
     int inputTri = gl_PrimitiveID;
 
     ivec3 faceHEs;
@@ -180,8 +188,6 @@ void main() {
             }
         }
     }
-
-    int mode = int(push.selectionParams.w + 0.5);
 
     if (mode == 0) {
         vec3 modelAlbedo = materialUbo.baseColorRoughness.rgb * ubo.color;

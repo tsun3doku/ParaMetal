@@ -21,19 +21,14 @@ namespace cfd {
 class CFDSystemComputeController;
 }
 
-// Owns simulation compute services while RuntimeSystems drives execution and lifecycle
 class ComputeContext {
 public:
     ComputeContext();
     ~ComputeContext();
 
-    bool initialize(
-        VulkanCoreContext& core,
-        SceneContext& scene,
-        FrameSync& frameSync,
-        std::atomic<bool>& runtimeBusy);
+    bool initialize(VulkanCoreContext& core, SceneContext& scene, FrameSync& frameSync, std::atomic<bool>& runtimeBusy);
     void shutdown();
-        void quiescedClear();
+    void quiescedClear();
     void clearRetiringGenerations();
     bool isInitialized() const;
     void tickDomainServices();

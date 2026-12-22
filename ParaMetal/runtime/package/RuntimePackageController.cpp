@@ -371,7 +371,7 @@ bool RuntimePackageController::applyNode(const NodeGraphNode& node) {
             continue;
         }
         if (const PointPackage* package = packageManager.find<PointPackage>(socketKey)) {
-            if (package->pointCount == 0 || package->positions.empty()) {
+            if (package->positions.empty()) {
                 requestRemoveRuntime(socketKey);
                 continue;
             }

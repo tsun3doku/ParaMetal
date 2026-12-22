@@ -22,7 +22,7 @@ CFDSystem::CFDSystem(
       memoryAllocator(memoryAllocator),
       commandPool(commandPool),
       maxFramesInFlight(maxFramesInFlight) {
-    streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice, memoryAllocator, commandPool, maxFramesInFlight);
+    streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice);
 }
 
 CFDSystem::~CFDSystem() {
@@ -35,30 +35,25 @@ bool CFDSystem::configure(
     const double* fragmentVolumesCuda,
     const uint32_t* faceFragmentACuda,
     const uint32_t* faceFragmentBCuda,
-    const double* faceAreasACuda,
-    const double* faceAreasBCuda,
-    const glm::dvec3* faceAreaVectorsACuda,
-    const glm::dvec3* faceAreaVectorsBCuda,
-    const glm::dvec3* faceMomentsACuda,
-    const glm::dvec3* faceMomentsBCuda,
+    const double* faceAreasCuda,
+    const glm::dvec3* faceAreaVectorsCuda,
+    const glm::dvec3* faceMomentsCuda,
     const uint8_t* faceTypesCuda,
     const uint32_t* faceDomainFacesCuda,
     const uint32_t* boundaryFaceIndicesCuda,
     const uint32_t* faceLoopOffsetsCuda,
     const uint32_t* loopVertexOffsetsCuda,
     const glm::dvec3* loopVerticesCuda,
-    const uint32_t* seedToSpaceIndexCuda,
-    const uint32_t* spaceToFragmentIndexCuda,
+    const uint32_t* inFragmentToFluid,
+    const uint32_t* inFluidToFragment,
+    const uint32_t* fragmentFaceOffsetsCuda,
+    const uint32_t* fragmentFaceSidesCuda,
     uint32_t fragmentCount,
     uint32_t faceCount,
     uint32_t loopCount,
     uint32_t loopVertexCount,
     uint32_t boundaryFaceCount,
-    uint32_t seedCount,
     uint32_t spaceFragmentCount,
-    bool hasUniqueSeedToSpaceMapping,
-    VkBuffer seedIdGridBuffer,
-    VkDeviceSize seedIdGridBufferOffset,
     float kinematicViscosity,
     const glm::vec3& initialVelocity,
     const uint32_t* domainBoundaryTypes,
@@ -71,16 +66,27 @@ bool CFDSystem::configure(
     uint8_t reconstructionScheme,
     int pressureIterations,
     float pressureTolerance,
-    float simulationDuration,
-    const glm::vec3& domainMin,
-    const glm::vec3& domainMax,
-    const glm::vec3& volumeGridMin,
-    const glm::ivec3& volumeGridDim,
-    float volumeGridCellSize) {
-    if (!hasUniqueSeedToSpaceMapping || seedToSpaceIndexCuda == nullptr ||
-        spaceToFragmentIndexCuda == nullptr || fragmentCount == 0 || faceCount == 0 ||
-        seedCount == 0 || spaceFragmentCount == 0) {
-        std::cerr << "[CFDSystem] Invalid seed-to-Space mapping input\n";
+    float simulationDuration) {
+    if (fragmentOwnerModelIds == nullptr || fragmentCentroidsCuda == nullptr ||
+        fragmentVolumesCuda == nullptr || faceFragmentACuda == nullptr ||
+        faceFragmentBCuda == nullptr || faceAreasCuda == nullptr ||
+         faceAreaVectorsCuda == nullptr ||
+         faceMomentsCuda == nullptr ||
+         faceTypesCuda == nullptr ||
+        faceDomainFacesCuda == nullptr || faceLoopOffsetsCuda == nullptr ||
+        loopVertexOffsetsCuda == nullptr || loopVerticesCuda == nullptr ||
+        inFragmentToFluid == nullptr ||
+        inFluidToFragment == nullptr ||
+        fragmentFaceOffsetsCuda == nullptr ||
+        fragmentFaceSidesCuda == nullptr ||
+        (boundaryFaceCount > 0u && boundaryFaceIndicesCuda == nullptr) ||
+        fragmentCount == 0u || faceCount == 0u ||
+        loopCount == 0u || loopVertexCount == 0u || spaceFragmentCount == 0u) {
+        std::cerr << "[CFDSystem] Invalid CFD fragment geometry input\n";
+        return false;
+    }
+    if (!std::isfinite(targetCourant) || targetCourant <= 0.0f) {
+        std::cerr << "[CFDSystem] Invalid target Courant number\n";
         return false;
     }
 
@@ -90,15 +96,6 @@ bool CFDSystem::configure(
         return false;
     }
 
-    (void)fragmentVolumesCuda;
-    (void)faceFragmentACuda;
-    (void)faceAreasACuda;
-    (void)faceAreaVectorsACuda;
-    (void)faceMomentsACuda;
-    (void)faceDomainFacesCuda;
-
-    this->seedIdGridBuffer = seedIdGridBuffer;
-    this->seedIdGridBufferOffset = seedIdGridBufferOffset;
     this->kinematicViscosity = kinematicViscosity;
     this->initialVelocity = initialVelocity;
     this->fixedTimeStep = fixedTimeStep;
@@ -148,22 +145,29 @@ bool CFDSystem::configure(
         return false;
     }
 
+    fragmentGeometry = {};
+    fragmentGeometry.fragmentFaceOffsets = fragmentFaceOffsetsCuda;
+    fragmentGeometry.fragmentFaceSides = fragmentFaceSidesCuda;
+    fragmentGeometry.faceFragmentA = faceFragmentACuda;
+    fragmentGeometry.faceFragmentB = faceFragmentBCuda;
+    fragmentGeometry.faceLoopOffsets = faceLoopOffsetsCuda;
+    fragmentGeometry.loopVertexOffsets = loopVertexOffsetsCuda;
+    fragmentGeometry.loopVertices = reinterpret_cast<const double3*>(loopVerticesCuda);
+    fragmentGeometry.faceAreaVectors = reinterpret_cast<const double3*>(faceAreaVectorsCuda);
     if (!runtime.buildTopology(
             fragmentOwnerModelIds,
             fragmentCentroidsCuda,
             fragmentVolumesCuda,
             faceFragmentACuda,
             faceFragmentBCuda,
-            faceAreasACuda,
-            faceAreasBCuda,
-            faceAreaVectorsACuda,
-            faceAreaVectorsBCuda,
-            faceMomentsACuda,
-            faceMomentsBCuda,
+            faceAreasCuda,
+            faceAreaVectorsCuda,
+            faceMomentsCuda,
             faceTypesCuda,
             faceDomainFacesCuda,
             boundaryFaceIndicesCuda,
-            spaceToFragmentIndexCuda,
+            inFragmentToFluid,
+            inFluidToFragment,
             fragmentCount,
             faceCount,
             boundaryFaceCount,
@@ -177,12 +181,9 @@ bool CFDSystem::configure(
             fragmentCentroidsCuda,
             fragmentVolumesCuda,
             faceFragmentACuda,
-            faceAreasACuda,
-            faceAreasBCuda,
-            faceAreaVectorsACuda,
-            faceAreaVectorsBCuda,
-            faceMomentsACuda,
-            faceMomentsBCuda,
+            faceAreasCuda,
+            faceAreaVectorsCuda,
+            faceMomentsCuda,
             faceLoopOffsetsCuda,
             loopVertexOffsetsCuda,
             loopVerticesCuda,
@@ -211,10 +212,8 @@ bool CFDSystem::configure(
         cleanup();
         return false;
     }
-
-    solver.bindCompletionSemaphore(cfdReadyCudaSemaphore);
     solver.bindReleaseSemaphore(cfdVulkanReleaseCudaSemaphore);
-
+    
     if (!solver.initializeVelocity(initialVelocity)) {
         std::cerr << "[CFDSystem] CFDSolver::initializeVelocity failed\n";
         cleanup();
@@ -225,87 +224,58 @@ bool CFDSystem::configure(
     for (uint32_t i = 0; i < DomainBoundaryCount; ++i) {
         boundaryTypesHost[i] = static_cast<uint32_t>(boundaryConditions[i].type);
     }
-    constexpr VkBufferUsageFlags streamlineSeedUsage =
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    uint32_t streamlineSeedCount = 0;
-    VkBuffer streamlineSeedBuffer = VK_NULL_HANDLE;
-    glm::vec4* deviceStreamlineSeeds = nullptr;
-    streamlineSeedCuda.cleanup();
-    streamlineSeedExternal.cleanup();
+    streamlineSeedCount = 0;
+    d_streamlineSeeds.reset();
+    d_streamlineSeedFragments.reset();
     if (boundaryFaceCount > 0u) {
-        if (!streamlineSeedExternal.initialize(
-                vulkanDevice,
-                VkDeviceSize(boundaryFaceCount) * sizeof(glm::vec4),
-                streamlineSeedUsage) ||
-            !streamlineSeedCuda.ensureMapped(streamlineSeedExternal, solver.getCudaDevice())) {
-            std::cerr << "[CFDSystem] Failed to allocate streamline seed buffer\n";
+        if (!d_streamlineSeeds.allocate(boundaryFaceCount) ||
+            !d_streamlineSeedFragments.allocate(boundaryFaceCount)) {
+            std::cerr << "[CFDSystem] Failed to allocate streamline seed buffers\n";
             cleanup();
             return false;
         }
-        deviceStreamlineSeeds = reinterpret_cast<glm::vec4*>(streamlineSeedCuda.getPointer());
-        streamlineSeedBuffer = streamlineSeedExternal.getBuffer();
     }
     if (!runtime.buildStreamlineSeeds(
             boundaryFaceIndicesCuda,
             faceFragmentACuda,
             faceDomainFacesCuda,
-            faceAreasACuda,
-            faceAreaVectorsACuda,
-            faceMomentsACuda,
+            faceAreasCuda,
+            faceAreaVectorsCuda,
+            faceMomentsCuda,
             boundaryTypesHost,
             boundaryFaceCount,
             DomainBoundaryCount,
-            deviceStreamlineSeeds,
+            d_streamlineSeeds.get(),
             boundaryFaceCount,
             streamlineSeedCount,
             streamlineStepLength,
+            d_streamlineSeedFragments.get(),
             nullptr) ||
         !cudaUtils::cudaCheck(cudaStreamSynchronize(nullptr), "sync streamline seeds")) {
         std::cerr << "[CFDSystem] Streamline seed generation failed\n";
         cleanup();
         return false;
     }
-    if (!uploadFluidField(
-            seedToSpaceIndexCuda,
-            spaceToFragmentIndexCuda,
-            seedCount,
-            spaceFragmentCount)) {
-        std::cerr << "[CFDSystem] Fluid field publication failed\n";
-        cleanup();
-        return false;
-    }
+
     if (!streamlineStage) {
-        streamlineStage = std::make_unique<CFDStreamlineStage>(
-            vulkanDevice, memoryAllocator, commandPool, maxFramesInFlight);
+        streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice);
     }
-    if (streamlineSeedCount == 0u || streamlineSeedBuffer == VK_NULL_HANDLE) {
-        streamlineStage->cleanup();
-    } else if (!streamlineStage->initialize(
-            domainMin,
-            domainMax,
-            volumeGridMin,
-            volumeGridDim,
-            volumeGridCellSize,
-            streamlineSeedBuffer,
-            0,
-            streamlineSeedCount,
-            seedToFluidNodeBuffer,
-            seedToFluidNodeBufferOffset,
-            seedToFluidNodeCount,
-            fluidCentroidBuffer,
-            fluidCentroidBufferOffset)) {
-        std::cerr << "[CFDSystem] Streamline stage unavailable; streamlines disabled\n";
+    streamlineStage->cleanup();
+    if (streamlineSeedCount > 0u &&
+        d_streamlineSeeds.get() != nullptr &&
+        d_streamlineSeedFragments.get() != nullptr) {
+        if (!streamlineStage->initialize(streamlineSeedCount, solver.getCudaDevice())) {
+            std::cerr << "[CFDSystem] Streamline stage unavailable; streamlines disabled\n";
+        }
     }
 
     const VkDeviceSize positionAlignment =
         vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
 
-    if (displayVelocityBufferHandle != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, displayVelocityBufferHandle, displayVelocityOffset);
-        displayVelocityBufferHandle = VK_NULL_HANDLE;
-        displayVelocityOffset = 0;
+    if (outVelocityBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, outVelocityBuffer, outVelocityBufferOffset);
+        outVelocityBuffer = VK_NULL_HANDLE;
+        outVelocityBufferOffset = 0;
     }
     auto [displayBuffer, displayOffset] = memoryAllocator.allocate(
         static_cast<VkDeviceSize>(fluidCount) * sizeof(glm::vec4),
@@ -313,16 +283,16 @@ bool CFDSystem::configure(
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         positionAlignment);
     if (displayBuffer != VK_NULL_HANDLE) {
-        displayVelocityBufferHandle = displayBuffer;
-        displayVelocityOffset = displayOffset;
+        outVelocityBuffer = displayBuffer;
+        outVelocityBufferOffset = displayOffset;
     } else {
         std::cerr << "[CFDSystem] Failed to allocate display velocity buffer\n";
     }
 
-    if (displayGradientBufferHandle != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, displayGradientBufferHandle, displayGradientOffset);
-        displayGradientBufferHandle = VK_NULL_HANDLE;
-        displayGradientOffset = 0;
+    if (outGradientBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, outGradientBuffer, outGradientBufferOffset);
+        outGradientBuffer = VK_NULL_HANDLE;
+        outGradientBufferOffset = 0;
     }
     auto [gradBuffer, gradOffset] = memoryAllocator.allocate(
         static_cast<VkDeviceSize>(fluidCount) * 3 * sizeof(glm::vec4),
@@ -330,35 +300,12 @@ bool CFDSystem::configure(
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         positionAlignment);
     if (gradBuffer != VK_NULL_HANDLE) {
-        displayGradientBufferHandle = gradBuffer;
-        displayGradientOffset = gradOffset;
+        outGradientBuffer = gradBuffer;
+        outGradientBufferOffset = gradOffset;
     } else {
         std::cerr << "[CFDSystem] Failed to allocate display gradient buffer\n";
     }
 
-    const uint32_t requestedPlaybackFrames = computeHistoryFrameCapacity();
-    const VkDeviceSize playbackAlignment = vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
-    const VkDeviceSize rawPlaybackStride = static_cast<VkDeviceSize>(fluidCount) * sizeof(glm::vec4);
-    const VkDeviceSize playbackStride = (rawPlaybackStride + playbackAlignment - 1u) & ~(playbackAlignment - 1u);
-    const size_t playbackReserveBytes = size_t(512u) * 1024u * 1024u;
-    size_t playbackFreeBytes = 0u;
-    size_t cudaTotalBytes = 0u;
-    if (!cudaUtils::cudaCheck(
-            cudaMemGetInfo(&playbackFreeBytes, &cudaTotalBytes),
-            "query free device memory")) {
-        playbackFreeBytes = 0u;
-    }
-    const size_t playbackAvailableBytes =
-        playbackFreeBytes > playbackReserveBytes
-            ? playbackFreeBytes - playbackReserveBytes
-            : 0u;
-    playbackCapacity = playbackStride > 0u
-        ? static_cast<uint32_t>(
-              std::min<uint64_t>(
-                  requestedPlaybackFrames,
-                  static_cast<uint64_t>(playbackAvailableBytes) /
-                      static_cast<uint64_t>(playbackStride)))
-        : 0u;
     playbackAllocationFailed = false;
 
     simulatedTime = 0.0f;
@@ -382,8 +329,9 @@ bool CFDSystem::configure(
     return true;
 }
 bool CFDSystem::createSyncObjects() {
-    if (cfdReadyVkSemaphore != VK_NULL_HANDLE && cfdVulkanReleaseVkSemaphore != VK_NULL_HANDLE) {
-            return true;
+    if (cfdReadyVkSemaphore != VK_NULL_HANDLE &&
+        cfdVulkanReleaseVkSemaphore != VK_NULL_HANDLE) {
+        return true;
     }
 
     cleanupSyncObjects();
@@ -393,25 +341,23 @@ bool CFDSystem::createSyncObjects() {
         std::cerr << "[CFDSystem] Failed to create cfdReadyVkSemaphore\n";
         return false;
     }
-
     if (!cudaVulkan::importTimelineSemaphoreToCuda(
             device, cfdReadyVkSemaphore, cfdReadyCudaSemaphore)) {
         std::cerr << "[CFDSystem] Failed to import cfdReadyVkSemaphore to CUDA\n";
         return false;
     }
-
     if (!cudaVulkan::createTimelineSemaphore(device, cfdVulkanReleaseVkSemaphore)) {
         std::cerr << "[CFDSystem] Failed to create cfdVulkanReleaseVkSemaphore\n";
         return false;
     }
-
     if (!cudaVulkan::importTimelineSemaphoreToCuda(
             device, cfdVulkanReleaseVkSemaphore, cfdVulkanReleaseCudaSemaphore)) {
         std::cerr << "[CFDSystem] Failed to import cfdVulkanReleaseVkSemaphore to CUDA\n";
         return false;
     }
 
-    cfdReadyCounter = 0;
+    cfdPublicationCounter = 0;
+    completedSimulationSteps = 0;
     cfdPublishedValue = 0;
     cfdVulkanReleaseCounter = 0;
     cfdReleaseWaitValue = 0;
@@ -427,7 +373,6 @@ void CFDSystem::cleanupSyncObjects() {
         cudaDestroyExternalSemaphore(cfdVulkanReleaseCudaSemaphore);
         cfdVulkanReleaseCudaSemaphore = nullptr;
     }
-    solver.bindCompletionSemaphore(nullptr);
     solver.bindReleaseSemaphore(nullptr);
     cfdReleaseWaitValue = 0;
 
@@ -443,7 +388,6 @@ void CFDSystem::cleanupSyncObjects() {
         }
     }
 }
-
 bool CFDSystem::createComputeCommandBuffers(uint32_t count) {
     computeCommandBuffers.resize(count);
 
@@ -461,7 +405,11 @@ bool CFDSystem::createComputeCommandBuffers(uint32_t count) {
 }
 
 void CFDSystem::cleanup() {
+    solver.cleanup();
     cleanupSyncObjects();
+    if (vulkanDevice.getDevice() != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(vulkanDevice.getDevice());
+    }
 
     if (!computeCommandBuffers.empty()) {
         vkFreeCommandBuffers(
@@ -472,37 +420,25 @@ void CFDSystem::cleanup() {
         computeCommandBuffers.clear();
     }
 
-    if (displayVelocityBufferHandle != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, displayVelocityBufferHandle, displayVelocityOffset);
-        displayVelocityBufferHandle = VK_NULL_HANDLE;
-        displayVelocityOffset = 0;
+    if (outVelocityBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, outVelocityBuffer, outVelocityBufferOffset);
+        outVelocityBuffer = VK_NULL_HANDLE;
+        outVelocityBufferOffset = 0;
     }
-    if (displayGradientBufferHandle != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, displayGradientBufferHandle, displayGradientOffset);
-        displayGradientBufferHandle = VK_NULL_HANDLE;
-        displayGradientOffset = 0;
+    if (outGradientBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, outGradientBuffer, outGradientBufferOffset);
+        outGradientBuffer = VK_NULL_HANDLE;
+        outGradientBufferOffset = 0;
     }
-    streamlineSeedCuda.cleanup();
-    streamlineSeedExternal.cleanup();
-    seedToFluidNodeCuda.cleanup();
-    seedToFluidNodeExternal.cleanup();
-    seedToFluidNodeBuffer = VK_NULL_HANDLE;
-    seedToFluidNodeBufferOffset = 0;
-    seedToFluidNodeCount = 0;
-    fluidCentroidCuda.cleanup();
-    fluidCentroidExternal.cleanup();
-    fluidCentroidBuffer = VK_NULL_HANDLE;
-    fluidCentroidBufferOffset = 0;
+    d_streamlineSeeds.reset();
+    d_streamlineSeedFragments.reset();
     playback.cleanup();
     if (streamlineStage) {
         streamlineStage->cleanup();
         streamlineStage.reset();
     }
     streamlineStepLength = 0.0f;
-    seedIdGridBuffer = VK_NULL_HANDLE;
-    seedIdGridBufferOffset = 0;
-
-    solver.cleanup();
+    streamlineSeedCount = 0;
     runtime.cleanup();
     initialized = false;
 }
@@ -541,14 +477,28 @@ void CFDSystem::releaseWaits() {
     vkSignalSemaphore(vulkanDevice.getDevice(), &signalInfo);
     cfdReleaseWaitValue = 0;
 }
+bool CFDSystem::setTargetCourant(float value) {
+    if (!std::isfinite(value) || value <= 0.0f) {
+        return false;
+    }
+    targetCourant = value;
+    return true;
+}
 
 bool CFDSystem::resetSimulationState(uint64_t releaseWaitValue) {
     cfdPublishedValue = 0;
+    completedSimulationSteps = 0;
     pendingSubmission = false;
     simulatedTime = 0.0f;
     physicsAccumulator = 0.0f;
     needsInitialCapture = true;
     displayDirty = true;
+    currentDisplayFrame = 0;
+    currentReplayFromHistory = false;
+    currentHistoryUnavailable = false;
+    lastDisplayFrame = 0;
+    lastReplayFromHistory = false;
+    lastHistoryUnavailable = false;
     playback.reset();
     playbackAllocationFailed = false;
     if (!initialized) return true;
@@ -567,7 +517,6 @@ bool CFDSystem::resetSimulationState(uint64_t releaseWaitValue) {
     }
     return true;
 }
-
 uint32_t CFDSystem::computeTimelineFrameCount() const {
     if (simulationDuration <= 0.0f || fixedTimeStep <= 0.0f) {
         return 0;
@@ -576,106 +525,157 @@ uint32_t CFDSystem::computeTimelineFrameCount() const {
 }
 
 bool CFDSystem::hasTimelineMetadata() const {
-    return getSimNodeState() != SimNodeState::Inactive && simulationDuration > 0.0f && playback.isValid();
+    return getSimNodeState() != SimNodeState::Inactive && simulationDuration > 0.0f;
 }
 
 uint32_t CFDSystem::getTimelineFrameCount() const {
     return computeTimelineFrameCount();
 }
 
-uint32_t CFDSystem::getPlaybackAvailableFrame() const {
-    const uint32_t recordedFrames = playback.getRecordedFrameCount();
-    if (recordedFrames == 0) {
-        return 0;
+uint32_t CFDSystem::getSimulationAvailableFrame() const {
+    if (fixedTimeStep <= 0.0f) {
+        return 0u;
     }
-    return std::min(recordedFrames - 1u, computeTimelineFrameCount());
-}
-
-bool CFDSystem::uploadFluidField(
-    const uint32_t* seedToSpaceIndex,
-    const uint32_t* spaceToFragmentIndex,
-    uint32_t seedCount,
-    uint32_t spaceFragmentCount) {
-    seedToFluidNodeCuda.cleanup();
-    seedToFluidNodeExternal.cleanup();
-    seedToFluidNodeBuffer = VK_NULL_HANDLE;
-    seedToFluidNodeBufferOffset = 0;
-    seedToFluidNodeCount = 0;
-    fluidCentroidCuda.cleanup();
-    fluidCentroidExternal.cleanup();
-    fluidCentroidBuffer = VK_NULL_HANDLE;
-    fluidCentroidBufferOffset = 0;
-
-    constexpr VkBufferUsageFlags usage =
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-
-    if (seedCount > 0u) {
-        if (!seedToSpaceIndex || !spaceToFragmentIndex ||
-            !seedToFluidNodeExternal.initialize(vulkanDevice, VkDeviceSize(seedCount) * sizeof(uint32_t), usage) ||
-            !seedToFluidNodeCuda.ensureMapped(seedToFluidNodeExternal, solver.getCudaDevice())) {
-            std::cerr << "[CFDSystem] Failed to allocate seedToFluidNode buffer." << std::endl;
-            return false;
-        }
-        uint32_t* deviceSeedToFluid = reinterpret_cast<uint32_t*>(
-            seedToFluidNodeCuda.getPointer());
-        if (!runtime.buildSeedToFluidMapping(
-                seedToSpaceIndex, spaceToFragmentIndex, seedCount,
-                spaceFragmentCount, deviceSeedToFluid, nullptr) ||
-            !cudaUtils::cudaCheck(cudaStreamSynchronize(nullptr), "sync seed to fluid mapping")) {
-            std::cerr << "[CFDSystem] Failed to build seedToFluidNode mapping." << std::endl;
-            return false;
-        }
-        seedToFluidNodeBuffer = seedToFluidNodeExternal.getBuffer();
-        seedToFluidNodeBufferOffset = 0;
-        seedToFluidNodeCount = seedCount;
-    }
-
-    const uint32_t fluidCount = runtime.getFluidNodeCount();
-    if (fluidCount > 0u) {
-        if (!fluidCentroidExternal.initialize(
-            vulkanDevice, VkDeviceSize(fluidCount) * sizeof(glm::vec4), usage) ||
-            !fluidCentroidCuda.ensureMapped(fluidCentroidExternal, solver.getCudaDevice())) {
-            std::cerr << "[CFDSystem] Failed to allocate fluid centroid buffer." << std::endl;
-            return false;
-        }
-        glm::vec4* deviceCentroids = reinterpret_cast<glm::vec4*>(
-            fluidCentroidCuda.getPointer());
-        if (!runtime.writeFluidCentroids(deviceCentroids, nullptr) ||
-            !cudaUtils::cudaCheck(cudaStreamSynchronize(nullptr), "sync fluid centroids")) {
-            std::cerr << "[CFDSystem] Failed to write fluid centroids." << std::endl;
-            return false;
-        }
-        fluidCentroidBuffer = fluidCentroidExternal.getBuffer();
-        fluidCentroidBufferOffset = 0;
-    }
-    return true;
+    const uint32_t frame = static_cast<uint32_t>(
+        std::round(simulatedTime / fixedTimeStep));
+    return std::min(frame, computeTimelineFrameCount());
 }
 
 void CFDSystem::updateDisplayFrameState(const SimTickContext& context) {
     currentDisplayFrame = context.currentFrame;
-    currentReplayFromHistory = currentDisplayFrame < playback.getRecordedFrameCount();
+    const uint32_t recordedFrames = playback.getRecordedFrameCount();
+    currentReplayFromHistory = currentDisplayFrame < recordedFrames;
+    currentHistoryUnavailable = !currentReplayFromHistory &&
+        currentDisplayFrame != getSimulationAvailableFrame();
 
     const bool replayChanged = currentReplayFromHistory != lastReplayFromHistory;
+    const bool unavailableChanged = currentHistoryUnavailable != lastHistoryUnavailable;
     const bool frameChanged = currentReplayFromHistory && currentDisplayFrame != lastDisplayFrame;
-    if (replayChanged || frameChanged) {
+    if (replayChanged || unavailableChanged || frameChanged) {
         displayDirty = true;
     }
 
     lastReplayFromHistory = currentReplayFromHistory;
+    lastHistoryUnavailable = currentHistoryUnavailable;
     lastDisplayFrame = currentDisplayFrame;
 }
 
 bool CFDSystem::initializePlayback() {
-    if (playbackCapacity == 0u || runtime.getFluidNodeCount() == 0u) {
+    const uint32_t fluidNodeCount = runtime.getFluidNodeCount();
+    if (fluidNodeCount == 0u) {
         return false;
     }
-    if (playback.initialize(vulkanDevice, memoryAllocator, runtime.getFluidNodeCount(), playbackCapacity)) {
+
+    const uint32_t requestedPlaybackFrames = computeHistoryFrameCapacity();
+    const VkDeviceSize playbackAlignment =
+        vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
+    const VkDeviceSize rawPlaybackStride =
+        static_cast<VkDeviceSize>(fluidNodeCount) * sizeof(glm::vec4);
+    const VkDeviceSize playbackStride =
+        (rawPlaybackStride + playbackAlignment - 1u) & ~(playbackAlignment - 1u);
+    const size_t playbackReserveBytes = size_t(512u) * 1024u * 1024u;
+    size_t playbackFreeBytes = 0u;
+    size_t cudaTotalBytes = 0u;
+    if (!cudaUtils::cudaCheck(
+            cudaMemGetInfo(&playbackFreeBytes, &cudaTotalBytes),
+            "query free device memory")) {
+        playbackFreeBytes = 0u;
+    }
+    const size_t playbackAvailableBytes =
+        playbackFreeBytes > playbackReserveBytes
+            ? playbackFreeBytes - playbackReserveBytes
+            : 0u;
+    const uint32_t playbackCapacity = playbackStride > 0u
+        ? static_cast<uint32_t>(
+              std::min<uint64_t>(
+                  requestedPlaybackFrames,
+                  static_cast<uint64_t>(playbackAvailableBytes) /
+                      static_cast<uint64_t>(playbackStride)))
+        : 0u;
+
+    if (playbackCapacity == 0u) {
+        std::cerr << "[CFDSystem] Playback disabled: insufficient CUDA memory for velocity history"
+                  << " (freeBytes=" << playbackFreeBytes
+                  << ", reserveBytes=" << playbackReserveBytes
+                  << ", frameStrideBytes=" << playbackStride
+                  << ", requestedFrames=" << requestedPlaybackFrames << ")\n";
+        return false;
+    }
+    if (playback.initialize(vulkanDevice, solver.getCudaDevice(), fluidNodeCount, playbackCapacity)) {
         return true;
     }
-    std::cerr << "[CFDSystem] Failed to allocate velocity history; " "playback disabled\n";
+    std::cerr << "[CFDSystem] Failed to allocate velocity history; playback disabled"
+              << " (capacityFrames=" << playbackCapacity
+              << ", frameStrideBytes=" << playbackStride << ")\n";
     return false;
+}
+
+bool CFDSystem::waitForPublicationRelease(cudaStream_t stream) {
+    if (cfdReleaseWaitValue == 0u) return true;
+    if (cfdVulkanReleaseCudaSemaphore == nullptr) return false;
+    cudaExternalSemaphoreWaitParams waitParams{};
+    waitParams.params.fence.value = cfdReleaseWaitValue;
+    if (!cudaUtils::cudaCheck(
+            cudaWaitExternalSemaphoresAsync(
+                &cfdVulkanReleaseCudaSemaphore, &waitParams, 1u, stream),
+            "wait Vulkan publication release")) {
+        return false;
+    }
+    cfdReleaseWaitValue = 0u;
+    return true;
+}
+bool CFDSystem::publishDisplayState(cudaStream_t stream) {
+    const float4* velocity = reinterpret_cast<const float4*>(runtime.velocityCuda());
+    const float4* gradients = runtime.velocityGradientsCuda();
+    bool clearOutput = false;
+    if (currentHistoryUnavailable) {
+        velocity = nullptr;
+        gradients = nullptr;
+        clearOutput = true;
+    } else if (currentReplayFromHistory) {
+        velocity = playback.frameCuda(currentDisplayFrame);
+        gradients = nullptr;
+        clearOutput = velocity == nullptr;
+    }
+
+    if (streamlineStage && streamlineStage->isValid()) {
+        if (clearOutput || velocity == nullptr) {
+            if (!streamlineStage->clearOutput(stream)) {
+                return false;
+            }
+        } else {
+            cfd::CFDStreamlineLaunch input{};
+            input.geometry = fragmentGeometry;
+            input.fragmentToFluid = runtime.fragmentToFluidCuda();
+            input.seeds = reinterpret_cast<const float4*>(d_streamlineSeeds.get());
+            input.seedFragments = d_streamlineSeedFragments.get();
+            input.velocity = velocity;
+            input.gradients = gradients;
+            input.centroids = reinterpret_cast<const float4*>(runtime.cellCentroidsCuda());
+            input.seedCount = streamlineSeedCount;
+            input.fluidNodeCount = runtime.getFluidNodeCount();
+            input.maxSegmentsPerLine = CFDStreamlineStage::MaxSegmentsPerLine;
+            input.stepLength = streamlineStepLength;
+            if (!streamlineStage->launch(input, stream)) {
+                return false;
+            }
+        }
+    }
+
+    if (cfdReadyCudaSemaphore == nullptr) return false;
+    const uint64_t publicationValue = ++cfdPublicationCounter;
+    cfdPublishedValue = publicationValue;
+    cudaExternalSemaphoreSignalParams signalParams{};
+    signalParams.params.fence.value = publicationValue;
+    if (!cudaUtils::cudaCheck(
+            cudaSignalExternalSemaphoresAsync(
+                &cfdReadyCudaSemaphore, &signalParams, 1u, stream),
+            "signal CUDA publication ready")) {
+        return false;
+    }
+    pendingSubmission = true;
+    displayDirty = true;
+    return true;
 }
 
 void CFDSystem::update(const SimTickContext& context) {
@@ -695,39 +695,70 @@ void CFDSystem::update(const SimTickContext& context) {
 
     updateDisplayFrameState(context);
 
-    if (pendingSubmission) return;
+    if (pendingSubmission || !inputsValid) return;
 
     const bool canAdvance = getSimNodeState() == SimNodeState::Running && context.playing && simulatedTime < simulationDuration;
+    bool publish = false;
+    bool stepped = false;
     if (canAdvance) {
         physicsAccumulator = std::min(physicsAccumulator + context.deltaSeconds, fixedTimeStep);
+        if (physicsAccumulator >= fixedTimeStep) {
+            if (!playback.isValid() && !playbackAllocationFailed) {
+                playbackAllocationFailed = !initializePlayback();
+            }
+            const CFDSolver::StepOutcome stepOutcome = solver.stepCfd(
+                kinematicViscosity, fixedTimeStep, targetCourant, cfdReleaseWaitValue);
+            switch (stepOutcome) {
+            case CFDSolver::StepOutcome::Completed:
+                cfdReleaseWaitValue = 0u;
+                ++completedSimulationSteps;
+                simulatedTime = std::min(simulationDuration, simulatedTime + fixedTimeStep);
+                physicsAccumulator = std::max(0.0f, physicsAccumulator - fixedTimeStep);
+                stepped = true;
+                publish = true;
+                break;
+            case CFDSolver::StepOutcome::Failed:
+                pendingSubmission = false;
+                cfdPublishedValue = 0;
+                cfdReleaseWaitValue = 0;
+                updateLifecycleState(false, false, context.playing);
+                return;
+            }
+        } else if (displayDirty) {
+            publish = true;
+        }
     } else {
         physicsAccumulator = 0.0f;
+        if (displayDirty) publish = true;
     }
-    if (!canAdvance || physicsAccumulator < fixedTimeStep) {
-        return;
-    }
+    if (!publish) return;
 
     if (!playback.isValid() && !playbackAllocationFailed) {
         playbackAllocationFailed = !initializePlayback();
     }
 
-    const uint64_t completionVal = cfdReadyCounter + 1;
-    const CFDSolver::StepOutcome stepOutcome = solver.stepCfd(kinematicViscosity, fixedTimeStep, targetCourant, completionVal, cfdReleaseWaitValue);
-    switch (stepOutcome) {
-    case CFDSolver::StepOutcome::Completed:
-        cfdReadyCounter = completionVal;
-        cfdPublishedValue = completionVal;
-        pendingSubmission = true;
-        cfdReleaseWaitValue = 0;
-        simulatedTime = std::min(simulationDuration, simulatedTime + fixedTimeStep);
-        physicsAccumulator = std::max(0.0f, physicsAccumulator - fixedTimeStep);
-        break;
-    case CFDSolver::StepOutcome::Failed:
+    cudaStream_t stream = solver.stream();
+    if (stream == nullptr) return;
+    if (!stepped && !waitForPublicationRelease(stream)) {
         pendingSubmission = false;
-        cfdPublishedValue = 0;
-        cfdReleaseWaitValue = 0;
+        displayDirty = false;
+        return;
+    }
+
+    if (stepped || needsInitialCapture) {
+        if (playback.isValid()) {
+            playback.recordFrame(
+                reinterpret_cast<const float4*>(runtime.velocityCuda()), stream);
+        }
+        needsInitialCapture = false;
+        updateDisplayFrameState(context);
+    }
+
+    if (!publishDisplayState(stream)) {
+        std::cerr << "[CFDSystem] CUDA publication failed\n";
+        pendingSubmission = false;
+        displayDirty = false;
         updateLifecycleState(false, false, context.playing);
-        break;
     }
 }
 
@@ -739,7 +770,7 @@ bool CFDSystem::isSubmissionReady() const {
 }
 
 uint64_t CFDSystem::completedStepCount() const {
-    return cfdReadyCounter;
+    return completedSimulationSteps;
 }
 
 void CFDSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t currentFrame) {
@@ -806,42 +837,41 @@ void CFDSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t cu
         const VkBuffer liveVelocity = runtime.velocityBuffer();
         const VkDeviceSize velocityBytes = static_cast<VkDeviceSize>(runtime.getFluidNodeCount()) * sizeof(glm::vec4);
 
-        if (needsInitialCapture || pendingSubmission) {
-            displayDirty = true;
-            if (liveVelocity != VK_NULL_HANDLE &&
-                playback.isValid() &&
-                playback.getRecordedFrameCount() < playback.getFrameCapacity()) {
-                playback.recordFrame(commandBuffer, liveVelocity, 0);
-            }
-            needsInitialCapture = false;
-        }
-
-        if (displayDirty && displayVelocityBufferHandle != VK_NULL_HANDLE) {
+        if (displayDirty && outVelocityBuffer != VK_NULL_HANDLE) {
             VkBuffer sourceBuffer = liveVelocity;
             VkDeviceSize sourceOffset = 0;
-            if (currentReplayFromHistory && playback.isValid()) {
+            if (currentHistoryUnavailable) {
+                sourceBuffer = VK_NULL_HANDLE;
+            } else if (currentReplayFromHistory && playback.isValid()) {
                 sourceBuffer = playback.getHistoryBuffer();
                 sourceOffset = playback.getHistoryBufferOffset() + static_cast<VkDeviceSize>(currentDisplayFrame) * playback.getFrameStride();
             }
 
-            if (sourceBuffer != VK_NULL_HANDLE) {
-                VkBufferCopy displayRegion{};
-                displayRegion.srcOffset = sourceOffset;
-                displayRegion.dstOffset = displayVelocityOffset;
-                displayRegion.size = velocityBytes;
-                vkCmdCopyBuffer(commandBuffer, sourceBuffer, displayVelocityBufferHandle, 1, &displayRegion);
-
+            if (currentHistoryUnavailable || sourceBuffer != VK_NULL_HANDLE) {
                 const VkDeviceSize gradientBytes =
                     static_cast<VkDeviceSize>(runtime.getFluidNodeCount()) * 3 * sizeof(glm::vec4);
-                if (displayGradientBufferHandle != VK_NULL_HANDLE && runtime.velocityGradientsBuffer() != VK_NULL_HANDLE) {
-                    if (currentReplayFromHistory) {
-                        vkCmdFillBuffer(commandBuffer, displayGradientBufferHandle, displayGradientOffset, gradientBytes, 0u);
-                    } else {
-                        VkBufferCopy gradientRegion{};
-                        gradientRegion.srcOffset = 0;
-                        gradientRegion.dstOffset = displayGradientOffset;
-                        gradientRegion.size = gradientBytes;
-                        vkCmdCopyBuffer(commandBuffer, runtime.velocityGradientsBuffer(), displayGradientBufferHandle, 1, &gradientRegion);
+                if (currentHistoryUnavailable) {
+                    vkCmdFillBuffer(commandBuffer, outVelocityBuffer, outVelocityBufferOffset, velocityBytes, 0u);
+                    if (outGradientBuffer != VK_NULL_HANDLE) {
+                        vkCmdFillBuffer(commandBuffer, outGradientBuffer, outGradientBufferOffset, gradientBytes, 0u);
+                    }
+                } else {
+                    VkBufferCopy displayRegion{};
+                    displayRegion.srcOffset = sourceOffset;
+                    displayRegion.dstOffset = outVelocityBufferOffset;
+                    displayRegion.size = velocityBytes;
+                    vkCmdCopyBuffer(commandBuffer, sourceBuffer, outVelocityBuffer, 1, &displayRegion);
+
+                    if (outGradientBuffer != VK_NULL_HANDLE && runtime.velocityGradientsBuffer() != VK_NULL_HANDLE) {
+                        if (currentReplayFromHistory) {
+                            vkCmdFillBuffer(commandBuffer, outGradientBuffer, outGradientBufferOffset, gradientBytes, 0u);
+                        } else {
+                            VkBufferCopy gradientRegion{};
+                            gradientRegion.srcOffset = 0;
+                            gradientRegion.dstOffset = outGradientBufferOffset;
+                            gradientRegion.size = gradientBytes;
+                            vkCmdCopyBuffer(commandBuffer, runtime.velocityGradientsBuffer(), outGradientBuffer, 1, &gradientRegion);
+                        }
                     }
                 }
 
@@ -849,17 +879,17 @@ void CFDSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t cu
                 displayBarriers[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 displayBarriers[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 displayBarriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                displayBarriers[0].buffer = displayVelocityBufferHandle;
-                displayBarriers[0].offset = displayVelocityOffset;
+                displayBarriers[0].buffer = outVelocityBuffer;
+                displayBarriers[0].offset = outVelocityBufferOffset;
                 displayBarriers[0].size = velocityBytes;
 
                 uint32_t numDisplayBarriers = 1;
-                if (displayGradientBufferHandle != VK_NULL_HANDLE) {
+                if (outGradientBuffer != VK_NULL_HANDLE) {
                     displayBarriers[1].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                     displayBarriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                     displayBarriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                    displayBarriers[1].buffer = displayGradientBufferHandle;
-                    displayBarriers[1].offset = displayGradientOffset;
+                    displayBarriers[1].buffer = outGradientBuffer;
+                    displayBarriers[1].offset = outGradientBufferOffset;
                     displayBarriers[1].size = gradientBytes;
                     numDisplayBarriers = 2;
                 }
@@ -873,23 +903,6 @@ void CFDSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t cu
                     0, nullptr,
                     numDisplayBarriers, displayBarriers,
                     0, nullptr);
-
-                if (streamlineStage &&
-                    streamlineStage->isValid() &&
-                    seedIdGridBuffer != VK_NULL_HANDLE) {
-
-                    streamlineStage->recordCompute(
-                        commandBuffer,
-                        currentFrame,
-                        seedIdGridBuffer,
-                        seedIdGridBufferOffset,
-                        displayVelocityBufferHandle,
-                        displayVelocityOffset,
-                        displayGradientBufferHandle,
-                        displayGradientOffset,
-                        runtime.getFluidNodeCount(),
-                        streamlineStepLength);
-                }
                 displayDirty = false;
             }
         }
@@ -915,6 +928,11 @@ bool CFDSystem::readStreamlinePolylines(
     std::string& outError) {
     polylines.clear();
     outError.clear();
+    if (solver.stream() != nullptr &&
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(solver.stream()), "sync streamline readback")) {
+        outError = "Failed to synchronize CFD streamlines";
+        return false;
+    }
     if (!streamlineStage || !streamlineStage->isValid()) {
         outError = "CFD streamline stage is unavailable";
         return false;
@@ -969,4 +987,6 @@ ComputePass::Synchronization CFDSystem::getSynchronization() const {
 }
 
 } // namespace cfd
+
+
 

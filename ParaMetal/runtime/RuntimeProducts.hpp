@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <vector>
 
+#include <cuda_runtime.h>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 #include <vulkan/vulkan.h>
 
 #include "hash/HashValues.hpp"
@@ -156,28 +158,24 @@ struct VoronoiProduct {
     VkBuffer candidatePointVertexBuffer = VK_NULL_HANDLE;
     VkDeviceSize candidatePointVertexBufferOffset = 0;
 
-    VkBuffer globalSeedIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize globalSeedIdGridBufferOffset = 0;
+    VkBuffer globalFragmentIdGridBuffer = VK_NULL_HANDLE;
+    VkDeviceSize globalFragmentIdGridBufferOffset = 0;
 
-    const uint32_t* fragmentCellIdsCuda = nullptr;
     const uint32_t* fragmentOwnerModelIdsCuda = nullptr;
     const glm::dvec3* fragmentCentroidsCuda = nullptr;
     const double* fragmentVolumesCuda = nullptr;
     const uint32_t* faceFragmentACuda = nullptr;
     const uint32_t* faceFragmentBCuda = nullptr;
-    const double* faceAreasACuda = nullptr;
-    const double* faceAreasBCuda = nullptr;
-    const glm::dvec3* faceAreaVectorsACuda = nullptr;
-    const glm::dvec3* faceAreaVectorsBCuda = nullptr;
-    const glm::dvec3* faceMomentsACuda = nullptr;
-    const glm::dvec3* faceMomentsBCuda = nullptr;
+    const double* faceAreasCuda = nullptr;
+    const glm::dvec3* faceAreaVectorsCuda = nullptr;
+    const glm::dvec3* faceMomentsCuda = nullptr;
     const uint8_t* faceTypesCuda = nullptr;
     const uint32_t* faceDomainFacesCuda = nullptr;
     const uint32_t* faceLoopOffsetsCuda = nullptr;
     const uint32_t* loopVertexOffsetsCuda = nullptr;
     const glm::dvec3* loopVerticesCuda = nullptr;
-    const uint32_t* cellFragmentOffsetsCuda = nullptr;
-    const uint32_t* cellFragmentsCuda = nullptr;
+    const uint32_t* fragmentFaceOffsetsCuda = nullptr;
+    const uint32_t* fragmentFaceSidesCuda = nullptr;
     uint32_t deviceFragmentCount = 0;
     uint32_t deviceFaceCount = 0;
     uint32_t deviceLoopCount = 0;
@@ -197,10 +195,6 @@ struct VoronoiProduct {
 
     const uint32_t* fragmentToSpaceIndexCuda = nullptr;
     const uint32_t* spaceToFragmentIndexCuda = nullptr;
-    const uint32_t* seedToSpaceIndexCuda = nullptr;
-
-    bool hasUniqueSeedToSpaceMapping = false;
-
     glm::vec3 domainMin{0.0f};
     glm::vec3 domainMax{0.0f};
     glm::vec3 volumeGridMin{0.0f};
@@ -224,17 +218,19 @@ struct VoronoiProduct {
             deviceLoopCount == 0 || deviceLoopVertexCount == 0) {
             return false;
         }
-        if (fragmentCellIdsCuda == nullptr || fragmentOwnerModelIdsCuda == nullptr ||
+        if (fragmentOwnerModelIdsCuda == nullptr ||
             fragmentCentroidsCuda == nullptr || fragmentVolumesCuda == nullptr ||
             faceFragmentACuda == nullptr || faceFragmentBCuda == nullptr ||
-            faceAreasACuda == nullptr || faceAreasBCuda == nullptr ||
-            faceAreaVectorsACuda == nullptr || faceAreaVectorsBCuda == nullptr ||
-            faceMomentsACuda == nullptr || faceMomentsBCuda == nullptr ||
+            faceAreasCuda == nullptr ||
+            faceAreaVectorsCuda == nullptr ||
+            faceMomentsCuda == nullptr ||
             faceTypesCuda == nullptr || faceDomainFacesCuda == nullptr ||
             faceLoopOffsetsCuda == nullptr || loopVertexOffsetsCuda == nullptr ||
-            loopVerticesCuda == nullptr || cellFragmentOffsetsCuda == nullptr ||
-            cellFragmentsCuda == nullptr || fragmentToSpaceIndexCuda == nullptr ||
-            spaceToFragmentIndexCuda == nullptr || seedToSpaceIndexCuda == nullptr) {
+            loopVerticesCuda == nullptr ||
+            fragmentFaceOffsetsCuda == nullptr ||
+            fragmentFaceSidesCuda == nullptr ||
+            fragmentToSpaceIndexCuda == nullptr ||
+            spaceToFragmentIndexCuda == nullptr) {
             return false;
         }
         if (deviceBoundaryFaceCount > 0 && boundaryFaceIndicesCuda == nullptr) {
@@ -325,6 +321,14 @@ struct CFDProduct {
     VkDeviceSize gradientBufferOffset = 0;
     VkBuffer centroidBuffer = VK_NULL_HANDLE;
     VkDeviceSize centroidBufferOffset = 0;
+    const glm::vec4* fluidCentroidsCuda = nullptr;
+    const uint2* faceCellsCuda = nullptr;
+    const uint32_t* cellIncidenceOffsetsCuda = nullptr;
+    const uint32_t* cellIncidenceFacesCuda = nullptr;
+    uint32_t flowFaceCount = 0;
+    const void* boundaryFacesCuda = nullptr;
+    const uint32_t* boundarySourceFaceCuda = nullptr;
+    uint32_t flowBoundaryFaceCount = 0;
 
     HashValues hashes{};
 
@@ -334,3 +338,4 @@ struct CFDProduct {
             (boundaryFluxCount == 0 || boundaryFluxBuffer != VK_NULL_HANDLE);
     }
 };
+

@@ -39,7 +39,6 @@ struct ModelPackage {
     glm::vec3 worldBoundsMax{0.0f};
 
     uint64_t computeHash() const { return hashes.geometry; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
 };
 
@@ -49,7 +48,6 @@ struct GroupPackage {
     std::vector<uint64_t> displayDependencyKeys;
 
     uint64_t computeHash() const { return hashes.full; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return surfaceProduct.isValid(); }
 };
 
@@ -58,10 +56,6 @@ struct RemeshPackage {
         bool showFaceNormals = false;
         bool showVertexNormals = false;
         float normalLength = 0.05f;
-
-        bool anyVisible() const {
-            return showFaceNormals || showVertexNormals;
-        }
     };
 
     HashValues hashes{};
@@ -83,7 +77,6 @@ struct RemeshPackage {
     };
 
     uint64_t computeHash() const { return hashes.geometry; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
 };
 
@@ -92,10 +85,6 @@ struct VoronoiPackage {
     struct DisplaySettings {
         bool showVoronoi = false;
         bool showPoints = false;
-
-        bool anyVisible() const {
-            return showVoronoi || showPoints;
-        }
     };
 
     HashValues hashes{};
@@ -117,7 +106,6 @@ struct VoronoiPackage {
     std::vector<std::array<float, 16>> globalRemeshLocalToWorld;
 
     uint64_t computeHash() const { return hashes.simulation; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
 };
 
@@ -128,7 +116,6 @@ struct PointPackage {
     std::vector<glm::vec4> positions;
     glm::vec3 domainMinimum{0.0f};
     glm::vec3 domainMaximum{0.0f};
-    uint32_t pointCount = 0;
     std::array<float, 16> localToWorld{
         1.0f, 0.0f, 0.0f, 0.0f,
         0.0f, 1.0f, 0.0f, 0.0f,
@@ -137,7 +124,6 @@ struct PointPackage {
     };
 
     uint64_t computeHash() const { return hashes.geometry; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
 };
 
@@ -229,13 +215,7 @@ struct HeatPackage {
     };
 
     uint64_t computeHash() const { return hashes.simulation; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
-};
-
-struct CFDFluidProperties {
-    float density = 1.225f;
-    float kinematicViscosity = 1.516e-5f;
 };
 
 struct CFDPackage {
@@ -247,9 +227,10 @@ struct CFDPackage {
         int sliceAxis = 0;
         float slicePosition = 0.5f;
         bool showSliceWireframe = false;
+        bool showEmbeddedWalls = false;
 
         bool anyVisible() const {
-            return showStreamlines || showDomainBox || showVelocityPalette || showSlice;
+            return showStreamlines || showDomainBox || showVelocityPalette || showSlice || showEmbeddedWalls;
         }
     };
 
@@ -258,7 +239,7 @@ struct CFDPackage {
     std::vector<uint64_t> displayDependencyKeys;
 
     ProductHandle domainVoronoiProduct{};
-    CFDFluidProperties fluid{};
+    float kinematicViscosity = 1.516e-5f;
     glm::vec3 initialVelocity{0.0f};
 
     uint32_t domainBoundaryTypes[6] = {};
@@ -279,7 +260,6 @@ struct CFDPackage {
     DisplaySettings display{};
 
     uint64_t computeHash() const { return hashes.simulation; }
-    uint64_t displayHash() const { return hashes.display; }
     bool hasValidProduct() const { return productHandle.isValid(); }
 };
 
@@ -292,5 +272,12 @@ inline uint64_t packageUpdateHash(const HeatPackage& package) {
     uint64_t hash = HashBuilder::start();
     HashBuilder::combine(hash, package.computeHash());
     HashBuilder::combine(hash, package.probeConfigHash);
+    return hash;
+}
+
+inline uint64_t packageUpdateHash(const CFDPackage& package) {
+    uint64_t hash = HashBuilder::start();
+    HashBuilder::combine(hash, package.computeHash());
+    HashBuilder::combineFloat(hash, package.targetCourant);
     return hash;
 }

@@ -18,7 +18,7 @@ public:
     struct BufferPushConstant {
         alignas(16) glm::mat4 modelMatrix{1.0f};
         alignas(16) glm::vec4 sourceParams{0.0f};
-        uint32_t palette = 0;
+        uint32_t palette = 4;
         float minTemperature = 0.0f;
         float maxTemperature = 100.0f;
         float isocontourSpacing = 0.0f;
@@ -103,7 +103,7 @@ private:
     VkDeviceMemory isocontourTextureMemory = VK_NULL_HANDLE;
     VkImageView isocontourTextureView = VK_NULL_HANDLE;
     VkSampler isocontourTextureSampler = VK_NULL_HANDLE;
-    uint32_t palette = 0;
+    uint32_t palette = 4;
     float minTemperature = 0.0f;
     float maxTemperature = 100.0f;
     float isocontourSpacing = 0.0f;

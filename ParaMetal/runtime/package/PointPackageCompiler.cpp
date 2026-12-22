@@ -164,7 +164,6 @@ static void sealPointPackage(PointPackage& package, const HashValues& sourceHash
     uint64_t geometryHash = HashBuilder::start();
     HashBuilder::combine(geometryHash, sourceHashes.geometry);
     HashBuilder::combinePodVector(geometryHash, package.positions);
-    HashBuilder::combine(geometryHash, static_cast<uint64_t>(package.pointCount));
     HashBuilder::combinePod(geometryHash, package.domainMinimum);
     HashBuilder::combinePod(geometryHash, package.domainMaximum);
     for (float value : package.localToWorld) {
@@ -663,7 +662,6 @@ bool compilePointPackage(
         return false;
     }
 
-    package.pointCount = static_cast<uint32_t>(package.positions.size());
     sealPointPackage(package, sourceHashes);
     context.packages.apply<PointPackage>(context.outputSocketKey, std::move(package));
     return true;

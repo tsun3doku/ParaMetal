@@ -132,8 +132,6 @@ void HashProduct::seal(VoronoiProduct& p) {
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceContactCouplingCount));
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSpaceFragmentCount));
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSeedCount));
-    HashBuilder::combine(geometryHash,
-        static_cast<uint64_t>(p.hasUniqueSeedToSpaceMapping ? 1u : 0u));
     combineVec3(geometryHash, p.domainMin);
     combineVec3(geometryHash, p.domainMax);
     combineVec3(geometryHash, p.volumeGridMin);
@@ -234,3 +232,4 @@ void HashProduct::seal(
     p.hashes.display = displayHash;
     p.hashes.properties = 0;
 }
+

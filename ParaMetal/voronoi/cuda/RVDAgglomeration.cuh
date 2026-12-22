@@ -17,24 +17,16 @@ namespace voronoi {
 bool agglomerateFragments(
     const BaseCellDomain &baseDomain,
     uint32_t totalBaseFragmentFaces,
-    const FragmentGpu *inputFragments,
-    uint32_t inputFragmentCount,
-    const FragmentFaceGpu *inputFaces,
-    uint32_t inputFaceCount,
-    RVDBuildScratch &result,
+    RVDBuildScratch &build,
     cudaUtils::CudaBuffer<FragmentFaceGpu> &fragmentFacesScratch,
     cudaUtils::CudaBuffer<uint32_t> &outFaceFragmentA,
     cudaUtils::CudaBuffer<uint32_t> &outFaceFragmentB,
-    cudaUtils::CudaBuffer<double> &outFaceAreasA,
-    cudaUtils::CudaBuffer<double> &outFaceAreasB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectorsA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectorsB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMomentsA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMomentsB,
+    cudaUtils::CudaBuffer<double> &outFaceAreas,
+    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectors,
+    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMoments,
     cudaUtils::CudaBuffer<uint8_t> &outFaceTypes,
     cudaUtils::CudaBuffer<uint32_t> &outFaceDomainFaces,
     uint32_t &outFaceCount,
-    cudaUtils::CudaBuffer<uint32_t> &outFragmentCellIds,
     cudaUtils::CudaBuffer<uint32_t> &outFragmentOwnerModelIds,
     cudaUtils::CudaBuffer<glm::dvec3> &outFragmentCentroids,
     cudaUtils::CudaBuffer<double> &outFragmentVolumes,
@@ -50,3 +42,4 @@ bool agglomerateFragments(
     cudaStream_t stream = nullptr);
 
 } // namespace voronoi
+

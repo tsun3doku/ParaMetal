@@ -30,13 +30,11 @@ static void sealCFDPackage(CFDPackage& package, const HashValues& authoredHashes
     uint64_t simulationHash = HashBuilder::start();
     HashBuilder::combine(simulationHash, authoredHashes.simulation);
     combineProductHandleHash(simulationHash, package.domainVoronoiProduct, HashDomain::Geometry);
-    HashBuilder::combineFloat(simulationHash, package.fluid.density);
-    HashBuilder::combineFloat(simulationHash, package.fluid.kinematicViscosity);
+    HashBuilder::combineFloat(simulationHash, package.kinematicViscosity);
     HashBuilder::combineFloat(simulationHash, package.initialVelocity.x);
     HashBuilder::combineFloat(simulationHash, package.initialVelocity.y);
     HashBuilder::combineFloat(simulationHash, package.initialVelocity.z);
     HashBuilder::combineFloat(simulationHash, package.fixedTimeStep);
-    HashBuilder::combineFloat(simulationHash, package.targetCourant);
     HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.timeScheme));
     HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.momentumFlux));
     HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.viscosityModel));
@@ -51,6 +49,8 @@ static void sealCFDPackage(CFDPackage& package, const HashValues& authoredHashes
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showSlice ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.sliceAxis));
     HashBuilder::combineFloat(displayHash, package.display.slicePosition);
+    HashBuilder::combine(displayHash, package.display.showSliceWireframe ? 1u : 0u);
+    HashBuilder::combine(displayHash, package.display.showEmbeddedWalls ? 1u : 0u);
     HashBuilder::combineFloat(displayHash, package.canonicalToWorldScale);
 
     uint64_t fullHash = HashBuilder::start();
@@ -94,6 +94,7 @@ bool compileCFDPackage(const PackageCompileContext& context) {
     package.display.sliceAxis = params.preview.sliceAxis;
     package.display.slicePosition = static_cast<float>(params.preview.slicePosition);
     package.display.showSliceWireframe = params.preview.showSliceWireframe;
+    package.display.showEmbeddedWalls = params.preview.showEmbeddedWalls;
 
     const BoundaryData* boundary = cfd->boundaryHandle.key != 0
         ? context.payloads.get<BoundaryData>(cfd->boundaryHandle)
@@ -153,8 +154,7 @@ bool compileCFDPackage(const PackageCompileContext& context) {
                 return false;
             }
         } else {
-            package.fluid.density = fluid->density;
-            package.fluid.kinematicViscosity = fluid->kinematicViscosity;
+            package.kinematicViscosity = fluid->kinematicViscosity;
         }
     }
 

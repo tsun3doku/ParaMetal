@@ -5,7 +5,7 @@
 #include "../../cuda/Triangle.cuh"
 #include "../../cuda/VoxelGrid.cuh"
 #include "RVD.hpp"
-#include "RVDPredicates.cuh"
+#include "../../cuda/RobustPredicates.cuh"
 
 #include <cuda_runtime.h>
 #include <cfloat>
@@ -217,18 +217,18 @@ __device__ inline PointRay castPointRay(
         const double3 ac = sub3(c, a);
         const double3 ao = sub3(origin, a);
         const int denominatorSign =
-            rvdDevice::det3x3ExactSign(ab, direction, ac);
-        const int tSign = rvdDevice::det3x3ExactSign(ac, ao, ab);
+            cudaRobust::det3x3ExactSign(ab, direction, ac);
+        const int tSign = cudaRobust::det3x3ExactSign(ac, ao, ab);
         if (denominatorSign != 0) {
           const bool ahead =
               tSign != 0 && ((tSign > 0) == (denominatorSign > 0));
           const bool inPlane = detectSurface && tSign == 0;
           if (ahead || inPlane) {
             const int crossing = classifyRayCrossing(
-                rvdDevice::det3x3ExactSign(ab, ao, direction),
-                rvdDevice::det3x3ExactSign(
+                cudaRobust::det3x3ExactSign(ab, ao, direction),
+                cudaRobust::det3x3ExactSign(
                     sub3(c, b), sub3(origin, b), direction),
-                rvdDevice::det3x3ExactSign(
+                cudaRobust::det3x3ExactSign(
                     sub3(a, c), sub3(origin, c), direction));
             if (inPlane) {
               if (crossing != 0) {
@@ -324,7 +324,7 @@ __device__ inline SideWinding computeSideWinding(
                    normal.z - tangentB.z * step)};
 
   for (const double3 &direction : candidates) {
-    if (rvdDevice::dot3FilteredExact(normal, direction).sign <= 0) continue;
+    if (cudaRobust::dot3FilteredExact(normal, direction).sign <= 0) continue;
     const PointRay ray = castPointRay(
         triangles, nodes, root, origin, direction, excludedTriangle, false);
     if (ray.ambiguous) continue;
@@ -356,15 +356,6 @@ DeviceVoxelGrid makeRVDVoxelGrid(
     const glm::vec3& meshMin,
     const glm::vec3& meshMax,
     uint32_t voxelResolution);
-
-bool buildWindingSolidMask(
-    const DeviceModelGeometryView* views,
-    uint32_t viewCount,
-    float3 gridMin,
-    int3 gridDim,
-    float cellSize,
-    uint8_t* outMask,
-    cudaStream_t stream = nullptr);
 
 bool uploadModelGeometry(
     const std::vector<glm::vec3>& positions,

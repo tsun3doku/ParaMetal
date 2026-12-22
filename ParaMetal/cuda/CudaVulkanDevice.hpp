@@ -13,4 +13,5 @@ bool importTimelineSemaphoreToCuda(
     VkDevice device, VkSemaphore vkSemaphore,
     cudaExternalSemaphore_t& outCudaSemaphore);
 
+
 } // namespace cudaVulkan

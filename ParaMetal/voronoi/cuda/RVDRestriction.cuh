@@ -20,14 +20,16 @@ enum class FaceCutSegmentType : uint32_t {
   Coplanar = 1,
 };
 
-struct FaceCutVertexKey {
-  uint32_t triangleId = InvalidId;
+constexpr uint32_t RvdGeneratedVertexIdBit = 0x40000000u;
+constexpr uint32_t RvdCadVertexIdBit = 0x80000000u;
+
+struct RestrictedVertexIndices {
+  uint32_t runtimeModelId = InvalidId;
   uint32_t cadVertexId = InvalidId;
   uint32_t cadEdgeVertexA = InvalidId;
   uint32_t cadEdgeVertexB = InvalidId;
-  uint32_t basePlaneA = InvalidId;
-  uint32_t basePlaneB = InvalidId;
-  uint32_t basePlaneC = InvalidId;
+  uint32_t cadTriangleId = InvalidId;
+  uint32_t baseSites[4] = {InvalidId, InvalidId, InvalidId, InvalidId};
 };
 
 struct FaceBoundarySegment {
@@ -40,8 +42,8 @@ struct FaceBoundarySegment {
   uint32_t canonicalB = InvalidId;
   uint32_t segmentType = uint32_t(FaceCutSegmentType::Crossing);
   uint32_t triangleId = InvalidId;
-  FaceCutVertexKey keyA;
-  FaceCutVertexKey keyB;
+  uint32_t vertexA = InvalidId;
+  uint32_t vertexB = InvalidId;
 };
 
 enum class RVDRestrictionError : uint32_t {
@@ -75,6 +77,8 @@ struct ModelRestriction {
   cudaUtils::CudaBuffer<double3> devSurfaceNormals;
   cudaUtils::CudaBuffer<RestrictedSurface> devSurfaces;
   cudaUtils::CudaBuffer<double3> devRestrictedVertices;
+  cudaUtils::CudaBuffer<RestrictedVertexIndices> devRestrictedVertexKeys;
+  cudaUtils::CudaBuffer<uint32_t> devRestrictedVertexIds;
   cudaUtils::CudaBuffer<uint32_t> devFaceSegmentOffsets;
   cudaUtils::CudaBuffer<FaceBoundarySegment> devFaceSegments;
   uint32_t totalPatches = 0;

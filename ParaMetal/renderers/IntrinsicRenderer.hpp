@@ -33,16 +33,9 @@ public:
     bool initializeGeometry(VkRenderPass renderPass, uint32_t maxFramesInFlight, uint32_t subpassIndex);
     bool initializeOverlay(VkRenderPass renderPass, uint32_t maxFramesInFlight, uint32_t subpassIndex);
     bool initializePick(VkRenderPass renderPass, uint32_t subpassIndex);
-    void renderGeometry(
-        VkCommandBuffer commandBuffer,
-        uint32_t currentFrame,
-        int wireframeMode,
-        const ModelSelection* modelSelection);
+    void renderGeometry(VkCommandBuffer commandBuffer, uint32_t currentFrame, int wireframeMode, const ModelSelection* modelSelection);
     void renderOverlay(VkCommandBuffer commandBuffer, uint32_t currentFrame);
-    void renderXRayWireframe(
-        VkCommandBuffer commandBuffer,
-        uint32_t currentFrame,
-        const ModelSelection& modelSelection);
+    void renderXRayWireframe(VkCommandBuffer commandBuffer, uint32_t currentFrame, const ModelSelection& modelSelection);
     void renderElementPick(
         VkCommandBuffer commandBuffer,
         uint32_t currentFrame,
@@ -74,10 +67,7 @@ private:
     bool createWireframeTexture();
     void releaseDescriptorSetsForSocket(uint64_t socketKey);
     bool allocateSupportingHalfedgeDescriptorSets(uint64_t socketKey, uint32_t maxFramesInFlight);
-    bool allocateNormalDescriptorSets(
-        uint64_t socketKey,
-        uint32_t maxFramesInFlight,
-        std::unordered_map<uint64_t, std::vector<VkDescriptorSet>>& sets);
+    bool allocateNormalDescriptorSets(uint64_t socketKey, uint32_t maxFramesInFlight, std::unordered_map<uint64_t, std::vector<VkDescriptorSet>>& sets);
     bool updateSupportingHalfedgeDescriptorSet(uint64_t socketKey, const RemeshDisplayController::Config& config, uint32_t currentFrame);
     bool updateNormalDescriptorSet(
         uint64_t socketKey,
@@ -133,8 +123,7 @@ private:
         const std::unordered_map<uint64_t, std::vector<VkDescriptorSet>>& descriptorSetsBySocket,
         bool faceNormals);
     glm::mat4 resolveModelMatrix(const RemeshDisplayController::Config& config) const;
-    float resolveVertexMarkerRadius(
-        const RemeshDisplayController::Config& config) const;
+    float resolveVertexMarkerRadius(const RemeshDisplayController::Config& config) const;
 
     VulkanDevice& vulkanDevice;
     MemoryAllocator& allocator;

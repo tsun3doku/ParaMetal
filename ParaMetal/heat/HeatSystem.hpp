@@ -88,17 +88,13 @@ public:
 
     bool setGlobalVoronoiInput(
         const std::vector<uint32_t>& fragmentInstanceIds,
-        const std::vector<uint32_t>& fragmentSeedIds,
         const std::vector<glm::dvec3>& fragmentCentroids,
         const std::vector<double>& fragmentVolumes,
         const std::vector<uint32_t>& faceFragmentA,
         const std::vector<uint32_t>& faceFragmentB,
-        const std::vector<double>& faceAreasA,
-        const std::vector<double>& faceAreasB,
-        const std::vector<glm::dvec3>& faceAreaVectorsA,
-        const std::vector<glm::dvec3>& faceAreaVectorsB,
-        const std::vector<glm::dvec3>& faceMomentsA,
-        const std::vector<glm::dvec3>& faceMomentsB,
+        const std::vector<double>& faceAreas,
+        const std::vector<glm::dvec3>& faceAreaVectors,
+        const std::vector<glm::dvec3>& faceMoments,
         const std::vector<uint8_t>& faceTypes,
         const std::vector<uint32_t>& faceDomainFaces,
         const std::vector<uint32_t>& boundaryFaceIndices,
@@ -108,11 +104,8 @@ public:
         const std::vector<uint32_t>& contactFragmentB,
         const std::vector<double>& contactAreas,
         const std::unordered_map<uint32_t, std::array<float, 16>>& modelLocalToWorld,
-        VkBuffer seedIdGridBuffer,
-        VkDeviceSize seedIdGridBufferOffset,
-        const std::vector<uint32_t>& seedToSpaceIndex,
-        const std::vector<uint32_t>& spaceToFragmentIndex,
-        bool hasUniqueSeedToSpaceMapping,
+        VkBuffer fragmentIdGridBuffer,
+        VkDeviceSize fragmentIdGridBufferOffset,
         const glm::ivec3& volumeGridDim);
 
     void resetSimulationState();
@@ -146,7 +139,7 @@ public:
     uint32_t getRecordedTimelineFrames() const override;
     uint32_t getTimelineFrameCount() const override;
     float getSimulationDurationSeconds() const override { return simulationDuration; }
-    uint32_t getPlaybackAvailableFrame() const override;
+    uint32_t getSimulationAvailableFrame() const override;
 
     const std::vector<VkCommandBuffer>& getComputeCommandBuffers() const override { return computeCommandBuffers; }
     ComputePass::Synchronization getSynchronization() const override;
@@ -253,14 +246,17 @@ private:
 
     std::unordered_map<uint32_t, uint32_t> simNodeCounts;
     std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
-    std::unordered_map<uint32_t, VkBuffer> modelGMLSSurfaceStencilBufferByModelId;
-    std::unordered_map<uint32_t, VkDeviceSize> modelGMLSSurfaceStencilBufferOffsetByModelId;
-    std::unordered_map<uint32_t, VkBuffer> modelGMLSSurfaceWeightBufferByModelId;
-    std::unordered_map<uint32_t, VkDeviceSize> modelGMLSSurfaceWeightBufferOffsetByModelId;
-    std::unordered_map<uint32_t, size_t> modelGMLSSurfaceWeightCountByModelId;
-    std::unordered_map<uint32_t, VkBuffer> modelGMLSSurfaceGradientWeightBufferByModelId;
-    std::unordered_map<uint32_t, VkDeviceSize> modelGMLSSurfaceGradientWeightBufferOffsetByModelId;
-    std::unordered_map<uint32_t, size_t> modelGMLSSurfaceGradientWeightCountByModelId;
+    struct ModelGMLSSurfaceBuffers {
+        VkBuffer stencilBuffer = VK_NULL_HANDLE;
+        VkDeviceSize stencilBufferOffset = 0;
+        VkBuffer valueWeightBuffer = VK_NULL_HANDLE;
+        VkDeviceSize valueWeightBufferOffset = 0;
+        size_t valueWeightCount = 0;
+        VkBuffer gradientWeightBuffer = VK_NULL_HANDLE;
+        VkDeviceSize gradientWeightBufferOffset = 0;
+        size_t gradientWeightCount = 0;
+    };
+    std::unordered_map<uint32_t, ModelGMLSSurfaceBuffers> modelGMLSSurfaceBuffersByModelId;
 
     std::unique_ptr<HeatFluidVolumeStage> fluidVolumeStage;
     bool fluidVolumeDirty = false;
@@ -270,4 +266,6 @@ private:
     bool surfaceDataDirty = true;
     uint64_t renderedFrameCounter = 0;
 };
+
+
 

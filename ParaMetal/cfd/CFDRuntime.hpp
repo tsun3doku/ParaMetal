@@ -32,16 +32,14 @@ public:
         const double* fragmentVolumes,
         const uint32_t* faceFragmentA,
         const uint32_t* faceFragmentB,
-        const double* faceAreasA,
-        const double* faceAreasB,
-        const glm::dvec3* faceAreaVectorsA,
-        const glm::dvec3* faceAreaVectorsB,
-        const glm::dvec3* faceMomentsA,
-        const glm::dvec3* faceMomentsB,
+        const double* faceAreas,
+        const glm::dvec3* faceAreaVectors,
+        const glm::dvec3* faceMoments,
         const uint8_t* faceTypes,
         const uint32_t* faceDomainFaces,
         const uint32_t* boundaryFaceIndices,
-        const uint32_t* spaceToFragmentIndex,
+        const uint32_t* inFragmentToFluid,
+        const uint32_t* inFluidToFragment,
         uint32_t fragmentCount,
         uint32_t faceCount,
         uint32_t boundaryFaceCount,
@@ -50,26 +48,28 @@ public:
 
     void cleanup();
 
-    uint32_t pressureComponentCount() const { return outPressureComponentCount; }
+    uint32_t getPressureComponentCount() const { return pressureComponentCount; }
 
-    const uint2* faceCellsCuda() const { return d_faceCells.get(); }
+    const uint2* faceCellsCuda() const { return outFaceCells.get(); }
     const float4* faceAreaVectorsCuda() const {
         return d_faceAreaVectors.get();
     }
     const uint32_t* faceGlobalIndexCuda() const { return d_faceGlobalIndex.get(); }
-    const CFDBoundaryFaceGpu* boundaryFacesCuda() const { return d_boundaryFaces.get(); }
+    const CFDBoundaryFaceGpu* boundaryFacesCuda() const { return outBoundaryFaces.get(); }
     const uint32_t* boundaryGlobalIndexCuda() const { return d_boundaryGlobalIndex.get(); }
-    const uint32_t* boundarySourceFaceCuda() const { return d_boundarySourceFace.get(); }
+    const uint32_t* boundarySourceFaceCuda() const { return outBoundarySourceFace.get(); }
     const float* cellVolumesCuda() const { return d_cellVolumes.get(); }
-    const glm::vec4* cellCentroidsCuda() const { return d_cellCentroids.get(); }
+    const glm::vec4* cellCentroidsCuda() const {
+        return reinterpret_cast<const glm::vec4*>(centroidMapping.getPointer());
+    }
     const float4* viscousFaceGeometryCuda() const {
         return d_viscousFaceGeometry.get();
     }
     const uint32_t* pressureComponentsCuda() const { return d_pressureComponents.get(); }
-    const uint32_t* fragmentToFluidCuda() const { return d_fragmentToFluid.get(); }
-    const uint32_t* fluidToFragmentCuda() const { return d_fluidToFragment.get(); }
-    const uint32_t* incidenceOffsetsCuda() const { return d_incidenceOffsets.get(); }
-    const uint32_t* incidenceFacesCuda() const { return d_incidenceFaces.get(); }
+    const uint32_t* fragmentToFluidCuda() const { return inFragmentToFluid; }
+    const uint32_t* fluidToFragmentCuda() const { return inFluidToFragment; }
+    const uint32_t* incidenceOffsetsCuda() const { return outIncidenceOffsets.get(); }
+    const uint32_t* incidenceFacesCuda() const { return outIncidenceFaces.get(); }
     uint32_t flowFaceCount() const { return outFaceCount; }
     uint32_t flowBoundaryFaceCount() const { return outBoundaryFaceCount; }
 
@@ -77,9 +77,9 @@ public:
         const uint32_t* boundaryFaceIndices,
         const uint32_t* faceFragmentA,
         const uint32_t* faceDomainFaces,
-        const double* faceAreasA,
-        const glm::dvec3* faceAreaVectorsA,
-        const glm::dvec3* faceMomentsA,
+        const double* faceAreas,
+        const glm::dvec3* faceAreaVectors,
+        const glm::dvec3* faceMoments,
         const uint32_t* boundaryTypesHost,
         uint32_t boundaryFaceCount,
         uint32_t boundaryTypeCount,
@@ -87,22 +87,13 @@ public:
         uint32_t seedCapacity,
         uint32_t& outSeedCount,
         float& outStepLength,
+        uint32_t* outSeedFragments = nullptr,
         cudaStream_t stream = nullptr);
-
-    bool buildSeedToFluidMapping(
-        const uint32_t* seedToSpaceIndex,
-        const uint32_t* spaceToFragmentIndex,
-        uint32_t seedCount,
-        uint32_t spaceFragmentCount,
-        uint32_t* outSeedToFluid,
-        cudaStream_t stream = nullptr);
-
-    bool writeFluidCentroids(glm::vec4* outCentroids, cudaStream_t stream = nullptr);
-
+    
     void clearTopology();
 
     glm::vec4* velocityCuda() {
-        return reinterpret_cast<glm::vec4*>(outVelocityMapping.getPointer());
+        return reinterpret_cast<glm::vec4*>(velocityMapping.getPointer());
     }
 
     float* faceFluxCuda() {
@@ -113,30 +104,29 @@ public:
         return outBoundaryFluxMapping.getPointer();
     }
 
-    VkBuffer velocityBuffer() const { return outVelocity.getBuffer(); }
+    VkBuffer velocityBuffer() const { return velocityExternal.getBuffer(); }
     VkBuffer faceFluxBuffer() const { return outFaceFlux.getBuffer(); }
     VkBuffer boundaryFluxBuffer() const { return outBoundaryFlux.getBuffer(); }
-    VkBuffer velocityGradientsBuffer() const { return outVelocityGradients.getBuffer(); }
+    VkBuffer velocityGradientsBuffer() const { return velocityGradientsExternal.getBuffer(); }
+    VkBuffer cellCentroidBuffer() const { return centroidExternal.getBuffer(); }
 
     float4* velocityGradientsCuda() {
-        return reinterpret_cast<float4*>(outVelocityGradientsMapping.getPointer());
+        return reinterpret_cast<float4*>(velocityGradientsMapping.getPointer());
     }
 
-    const VulkanExternalBuffer& getVelocityExternalBuffer() const { return outVelocity; }
     const VulkanExternalBuffer& getFaceFluxExternalBuffer() const { return outFaceFlux; }
     const VulkanExternalBuffer& getBoundaryFluxExternalBuffer() const { return outBoundaryFlux; }
-    const VulkanExternalBuffer& getVelocityGradientsExternalBuffer() const { return outVelocityGradients; }
 
     uint32_t getFluidNodeCount() const { return inFluidNodeCount; }
     uint32_t getGlobalFaceCount() const { return inGlobalFaceCount; }
     uint32_t getGlobalBoundaryFaceCount() const { return inGlobalBoundaryFaceCount; }
 
 private:
-    VulkanExternalBuffer outVelocity;
-    CudaExternalBuffer outVelocityMapping;
+    VulkanExternalBuffer velocityExternal;
+    CudaExternalBuffer velocityMapping;
 
-    VulkanExternalBuffer outVelocityGradients;
-    CudaExternalBuffer outVelocityGradientsMapping;
+    VulkanExternalBuffer velocityGradientsExternal;
+    CudaExternalBuffer velocityGradientsMapping;
 
     VulkanExternalBuffer outFaceFlux;
     CudaExternalBuffer outFaceFluxMapping;
@@ -144,31 +134,34 @@ private:
     VulkanExternalBuffer outBoundaryFlux;
     CudaExternalBuffer outBoundaryFluxMapping;
 
+    VulkanExternalBuffer centroidExternal;
+    CudaExternalBuffer centroidMapping;
+
+    const uint32_t* inFragmentToFluid = nullptr;
+    const uint32_t* inFluidToFragment = nullptr;
+
     uint32_t inFluidNodeCount = 0;
     uint32_t inFragmentCount = 0;
     uint32_t inGlobalFaceCount = 0;
     uint32_t inGlobalBoundaryFaceCount = 0;
 
-    uint32_t outPressureComponentCount = 0;
+    uint32_t pressureComponentCount = 0;
 
-    cudaUtils::CudaBuffer<uint2> d_faceCells;
+    cudaUtils::CudaBuffer<uint2> outFaceCells;
     cudaUtils::CudaBuffer<float4> d_faceAreaVectors;
     cudaUtils::CudaBuffer<uint32_t> d_faceGlobalIndex;
-    cudaUtils::CudaBuffer<CFDBoundaryFaceGpu> d_boundaryFaces;
+    cudaUtils::CudaBuffer<CFDBoundaryFaceGpu> outBoundaryFaces;
     cudaUtils::CudaBuffer<uint32_t> d_boundaryGlobalIndex;
-    cudaUtils::CudaBuffer<uint32_t> d_boundarySourceFace;
+    cudaUtils::CudaBuffer<uint32_t> outBoundarySourceFace;
     cudaUtils::CudaBuffer<float> d_cellVolumes;
-    cudaUtils::CudaBuffer<glm::vec4> d_cellCentroids;
     cudaUtils::CudaBuffer<float4> d_viscousFaceGeometry;
     cudaUtils::CudaBuffer<uint32_t> d_pressureComponents;
-    cudaUtils::CudaBuffer<uint32_t> d_fragmentToFluid;
-    cudaUtils::CudaBuffer<uint32_t> d_fluidToFragment;
-    cudaUtils::CudaBuffer<uint32_t> d_incidenceCounts;
-    cudaUtils::CudaBuffer<uint32_t> d_incidenceOffsets;
-    cudaUtils::CudaBuffer<uint32_t> d_incidenceCursor;
-    cudaUtils::CudaBuffer<uint32_t> d_incidenceFaces;
+    cudaUtils::CudaBuffer<uint32_t> outIncidenceOffsets;
+    cudaUtils::CudaBuffer<uint32_t> outIncidenceFaces;
     uint32_t outFaceCount = 0;
     uint32_t outBoundaryFaceCount = 0;
 };
 
 } // namespace cfd
+
+

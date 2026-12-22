@@ -103,6 +103,7 @@ private:
         outConfig.showDomainBox = package.display.showDomainBox;
         outConfig.showVelocityPalette = package.display.showVelocityPalette;
         outConfig.showSlice = package.display.showSlice;
+        outConfig.showEmbeddedWalls = package.display.showEmbeddedWalls;
         outConfig.sliceAxis = package.display.sliceAxis;
         outConfig.slicePosition = package.display.slicePosition;
         outConfig.showSliceWireframe = package.display.showSliceWireframe;
@@ -119,6 +120,14 @@ private:
         outConfig.gradientBufferOffset = product->gradientBufferOffset;
         outConfig.centroidBuffer = product->centroidBuffer;
         outConfig.centroidBufferOffset = product->centroidBufferOffset;
+        outConfig.fluidCentroidsCuda = product->fluidCentroidsCuda;
+        outConfig.faceCellsCuda = product->faceCellsCuda;
+        outConfig.cellIncidenceOffsetsCuda = product->cellIncidenceOffsetsCuda;
+        outConfig.cellIncidenceFacesCuda = product->cellIncidenceFacesCuda;
+        outConfig.flowFaceCount = product->flowFaceCount;
+        outConfig.boundaryFacesCuda = product->boundaryFacesCuda;
+        outConfig.boundarySourceFaceCuda = product->boundarySourceFaceCuda;
+        outConfig.flowBoundaryFaceCount = product->flowBoundaryFaceCount;
 
         uint64_t productDisplayHash = product->hashes.display;
 
@@ -135,36 +144,50 @@ private:
                 outConfig.hasGlobalDomain = true;
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.geometry);
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.display);
+                if (outConfig.showSlice || outConfig.showEmbeddedWalls) {
+                    outConfig.inFaceLoopOffsetsCuda = voronoi->faceLoopOffsetsCuda;
+                    outConfig.inLoopVertexOffsetsCuda = voronoi->loopVertexOffsetsCuda;
+                    outConfig.inLoopVerticesCuda = voronoi->loopVerticesCuda;
+                    outConfig.inFaceCount = voronoi->deviceFaceCount;
+                    outConfig.inLoopCount = voronoi->deviceLoopCount;
+                    outConfig.inLoopVertexCount = voronoi->deviceLoopVertexCount;
+                    if (!outConfig.inFaceLoopOffsetsCuda ||
+                        !outConfig.inLoopVertexOffsetsCuda ||
+                        !outConfig.inLoopVerticesCuda ||
+                        outConfig.inFaceCount == 0u ||
+                        outConfig.inLoopCount == 0u ||
+                        outConfig.inLoopVertexCount == 0u) {
+                        return false;
+                    }
+                }
                 if (outConfig.showSlice) {
                     outConfig.sliceFaceFragmentACuda = voronoi->faceFragmentACuda;
                     outConfig.sliceFaceFragmentBCuda = voronoi->faceFragmentBCuda;
-                    outConfig.sliceFaceAreaVectorACuda = voronoi->faceAreaVectorsACuda;
-                    outConfig.sliceFaceAreaVectorBCuda = voronoi->faceAreaVectorsBCuda;
-                    outConfig.sliceFaceLoopOffsetsCuda = voronoi->faceLoopOffsetsCuda;
-                    outConfig.sliceLoopVertexOffsetsCuda = voronoi->loopVertexOffsetsCuda;
-                    outConfig.sliceLoopVerticesCuda = voronoi->loopVerticesCuda;
+                    outConfig.sliceFaceAreaVectorCuda = voronoi->faceAreaVectorsCuda;
                     outConfig.sliceFragmentToSpaceIndexCuda = voronoi->fragmentToSpaceIndexCuda;
                     outConfig.sliceFragmentCount = voronoi->deviceFragmentCount;
-                    outConfig.sliceFaceCount = voronoi->deviceFaceCount;
-                    outConfig.sliceLoopCount = voronoi->deviceLoopCount;
-                    outConfig.sliceLoopVertexCount = voronoi->deviceLoopVertexCount;
                     outConfig.sliceGeometryHash = voronoi->hashes.geometry;
                     if (!outConfig.sliceFaceFragmentACuda ||
                         !outConfig.sliceFaceFragmentBCuda ||
-                        !outConfig.sliceFaceAreaVectorACuda ||
-                        !outConfig.sliceFaceAreaVectorBCuda ||
-                        !outConfig.sliceFaceLoopOffsetsCuda ||
-                        !outConfig.sliceLoopVertexOffsetsCuda ||
-                        !outConfig.sliceLoopVerticesCuda ||
+                        !outConfig.sliceFaceAreaVectorCuda ||
                         !outConfig.sliceFragmentToSpaceIndexCuda ||
-                        outConfig.sliceFragmentCount == 0 ||
-                        outConfig.sliceFaceCount == 0 ||
-                        outConfig.sliceLoopCount == 0 ||
-                        outConfig.sliceLoopVertexCount == 0) {
+                        outConfig.sliceFragmentCount == 0u) {
+                        return false;
+                    }
+                }
+                if (outConfig.showEmbeddedWalls) {
+                    outConfig.surfaceGeometryHash = voronoi->hashes.geometry;
+                    HashBuilder::combine(outConfig.surfaceGeometryHash, package.productHandle.publicationId);
+                    if (outConfig.flowBoundaryFaceCount != 0u &&
+                        (!outConfig.boundaryFacesCuda || !outConfig.boundarySourceFaceCuda)) {
                         return false;
                     }
                 }
             }
+        }
+
+        if (outConfig.showEmbeddedWalls && !outConfig.hasGlobalDomain) {
+            return false;
         }
 
         outConfig.displayHash = buildCFDDisplayHash(outConfig, productDisplayHash);

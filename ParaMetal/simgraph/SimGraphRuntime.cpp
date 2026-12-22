@@ -511,7 +511,7 @@ uint32_t SimGraphRuntime::getSimulationRecordedTimelineFrames() const {
     return recordedFrames;
 }
 
-uint32_t SimGraphRuntime::getPlaybackAvailableFrame() const {
+uint32_t SimGraphRuntime::getSimulationAvailableFrame() const {
     uint32_t availableFrame = UINT32_MAX;
     for (const RegisteredNode& registered : nodes) {
         if (registered.node == nullptr ||
@@ -519,7 +519,7 @@ uint32_t SimGraphRuntime::getPlaybackAvailableFrame() const {
             !registered.node->hasTimelineMetadata()) {
             continue;
         }
-        const uint32_t nodeFrame = registered.node->getPlaybackAvailableFrame();
+        const uint32_t nodeFrame = registered.node->getSimulationAvailableFrame();
         if (nodeFrame != UINT32_MAX) {
             availableFrame = std::min(availableFrame, nodeFrame);
         }

@@ -32,6 +32,14 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
     if (configIt != configuredHashes.end() &&
         configIt->second.first == config.geometryHash &&
         configIt->second.second == config.computeHash) {
+        if (!std::isfinite(config.targetCourant) || config.targetCourant <= 0.0f) {
+            return false;
+        }
+        const auto slotIt = generationSlots.find(socketKey);
+        if (slotIt != generationSlots.end() && slotIt->second.current &&
+            !slotIt->second.current->setTargetCourant(config.targetCourant)) {
+            return false;
+        }
         cancelCandidate(socketKey);
         return true;
     }
@@ -51,18 +59,7 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
         return false;
     }
 
-    if (!config.hasUniqueSeedToSpaceMapping) {
-        failedHashes[socketKey] = {config.geometryHash, config.computeHash};
-        std::cerr << "[CFDSystemComputeController] CFD requires a unique seed-to-Space mapping for socket "
-                  << socketKey << std::endl;
-        return false;
-    }
-
-    auto candidate = std::make_unique<CFDSystem>(
-        vulkanDevice,
-        memoryAllocator,
-        commandPool,
-        maxFramesInFlight);
+    auto candidate = std::make_unique<CFDSystem>(vulkanDevice, memoryAllocator, commandPool, maxFramesInFlight);
 
     if (!candidate->configure(
             config.inFragmentOwnerModelIds,
@@ -70,30 +67,25 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
             config.inFragmentVolumes,
             config.inFaceFragmentA,
             config.inFaceFragmentB,
-            config.inFaceAreasA,
-            config.inFaceAreasB,
-            config.inFaceAreaVectorsA,
-            config.inFaceAreaVectorsB,
-            config.inFaceMomentsA,
-            config.inFaceMomentsB,
+            config.inFaceAreas,
+            config.inFaceAreaVectors,
+            config.inFaceMoments,
             config.inFaceTypes,
             config.inFaceDomainFaces,
             config.inBoundaryFaceIndices,
             config.inFaceLoopOffsets,
             config.inLoopVertexOffsets,
             config.inLoopVertices,
-            config.inSeedToSpaceIndex,
-            config.inSpaceToFragmentIndex,
+            config.inFragmentToFluid,
+            config.inFluidToFragment,
+            config.inFragmentFaceOffsets,
+            config.inFragmentFaceSides,
             config.inFragmentCount,
             config.inFaceCount,
             config.inLoopCount,
             config.inLoopVertexCount,
             config.inBoundaryFaceCount,
-            config.inSeedCount,
             config.inSpaceFragmentCount,
-            config.hasUniqueSeedToSpaceMapping,
-            config.seedIdGridBuffer,
-            config.seedIdGridBufferOffset,
             config.kinematicViscosity,
             config.initialVelocity,
             config.domainBoundaryTypes,
@@ -106,16 +98,10 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
             config.reconstructionScheme,
             config.pressureIterations,
             config.pressureTolerance,
-            config.simulationDuration,
-            config.domainMin,
-            config.domainMax,
-            config.volumeGridMin,
-            config.volumeGridDim,
-            config.volumeGridCellSize)) {
+            config.simulationDuration)) {
         generationSlots[socketKey].retiring = std::move(candidate);
         failedHashes[socketKey] = {config.geometryHash, config.computeHash};
-        std::cerr << "[CFDSystemComputeController] Failed to configure CFDSystem for socket "
-                  << socketKey << std::endl;
+        std::cerr << "[CFDSystemComputeController] Failed to configure CFDSystem for socket " << socketKey << std::endl;
         return false;
     }
 
@@ -261,19 +247,24 @@ bool CFDSystemComputeController::buildProduct(uint64_t socketKey, CFDProduct& ou
     outProduct.streamlineVertexBuffer = systemPtr->streamlineVertexBuffer();
     outProduct.streamlineVertexBufferOffset = systemPtr->streamlineVertexBufferOffset();
     outProduct.streamlineVertexCount = systemPtr->streamlineVertexCount();
-
     outProduct.velocityBuffer = systemPtr->getDisplayVelocityBuffer();
     outProduct.velocityBufferOffset = systemPtr->getDisplayVelocityBufferOffset();
     outProduct.gradientBuffer = systemPtr->getDisplayGradientBuffer();
     outProduct.gradientBufferOffset = systemPtr->getDisplayGradientBufferOffset();
     outProduct.centroidBuffer = systemPtr->getFluidCentroidBuffer();
     outProduct.centroidBufferOffset = systemPtr->getFluidCentroidBufferOffset();
-
+    outProduct.fluidCentroidsCuda = runtime.cellCentroidsCuda();
+    outProduct.faceCellsCuda = runtime.faceCellsCuda();
+    outProduct.cellIncidenceOffsetsCuda = runtime.incidenceOffsetsCuda();
+    outProduct.cellIncidenceFacesCuda = runtime.incidenceFacesCuda();
+    outProduct.flowFaceCount = runtime.flowFaceCount();
+    outProduct.boundaryFacesCuda = runtime.boundaryFacesCuda();
+    outProduct.boundarySourceFaceCuda = runtime.boundarySourceFaceCuda();
+    outProduct.flowBoundaryFaceCount = runtime.flowBoundaryFaceCount();
     outProduct.faceFluxBuffer = runtime.faceFluxBuffer();
     outProduct.faceFluxBufferSize = runtime.getFaceFluxExternalBuffer().getBufferSize();
     outProduct.faceFluxBufferOffset = 0;
     outProduct.faceFluxCount = runtime.getGlobalFaceCount();
-
     outProduct.boundaryFluxBuffer = runtime.boundaryFluxBuffer();
     outProduct.boundaryFluxBufferSize = runtime.getBoundaryFluxExternalBuffer().getBufferSize();
     outProduct.boundaryFluxBufferOffset = 0;
@@ -325,5 +316,6 @@ bool CFDSystemComputeController::getBuildHashes(
 }
 
 } // namespace cfd
+
 
 

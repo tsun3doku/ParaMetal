@@ -24,7 +24,7 @@
 #include "vulkan/VulkanBuffer.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "spatial/SpatialNodeIndex.hpp"
-#include "util/GMLS.hpp"
+#include "heat/HeatGmls.hpp"
 #include "util/GeometryUtils.hpp"
 #include "spatial/TriangleHashGrid.hpp"
 
@@ -248,29 +248,18 @@ uint32_t HeatSystem::computeTimelineFrameCount() const {
 }
 
 void HeatSystem::releaseGmlsBuffers() {
-    for (auto& [runtimeModelId, buffer] : modelGMLSSurfaceStencilBufferByModelId) {
-        if (buffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffer, modelGMLSSurfaceStencilBufferOffsetByModelId[runtimeModelId]);
+    for (auto& [runtimeModelId, buffers] : modelGMLSSurfaceBuffersByModelId) {
+        if (buffers.stencilBuffer != VK_NULL_HANDLE) {
+            freeBuffer(memoryAllocator, buffers.stencilBuffer, buffers.stencilBufferOffset);
+        }
+        if (buffers.valueWeightBuffer != VK_NULL_HANDLE) {
+            freeBuffer(memoryAllocator, buffers.valueWeightBuffer, buffers.valueWeightBufferOffset);
+        }
+        if (buffers.gradientWeightBuffer != VK_NULL_HANDLE) {
+            freeBuffer(memoryAllocator, buffers.gradientWeightBuffer, buffers.gradientWeightBufferOffset);
         }
     }
-    for (auto& [runtimeModelId, buffer] : modelGMLSSurfaceWeightBufferByModelId) {
-        if (buffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffer, modelGMLSSurfaceWeightBufferOffsetByModelId[runtimeModelId]);
-        }
-    }
-    for (auto& [runtimeModelId, buffer] : modelGMLSSurfaceGradientWeightBufferByModelId) {
-        if (buffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffer, modelGMLSSurfaceGradientWeightBufferOffsetByModelId[runtimeModelId]);
-        }
-    }
-    modelGMLSSurfaceStencilBufferByModelId.clear();
-    modelGMLSSurfaceStencilBufferOffsetByModelId.clear();
-    modelGMLSSurfaceWeightBufferByModelId.clear();
-    modelGMLSSurfaceWeightBufferOffsetByModelId.clear();
-    modelGMLSSurfaceWeightCountByModelId.clear();
-    modelGMLSSurfaceGradientWeightBufferByModelId.clear();
-    modelGMLSSurfaceGradientWeightBufferOffsetByModelId.clear();
-    modelGMLSSurfaceGradientWeightCountByModelId.clear();
+    modelGMLSSurfaceBuffersByModelId.clear();
 }
 
 void HeatSystem::clearGlobalVoronoiInput() {
@@ -325,17 +314,13 @@ void HeatSystem::clearAdvectionInput() {
 
 bool HeatSystem::setGlobalVoronoiInput(
     const std::vector<uint32_t>& fragmentInstanceIds,
-    const std::vector<uint32_t>& fragmentSeedIds,
     const std::vector<glm::dvec3>& fragmentCentroids,
     const std::vector<double>& fragmentVolumes,
     const std::vector<uint32_t>& faceFragmentA,
     const std::vector<uint32_t>& faceFragmentB,
-    const std::vector<double>& faceAreasA,
-    const std::vector<double>& faceAreasB,
-    const std::vector<glm::dvec3>& faceAreaVectorsA,
-    const std::vector<glm::dvec3>& faceAreaVectorsB,
-    const std::vector<glm::dvec3>& faceMomentsA,
-    const std::vector<glm::dvec3>& faceMomentsB,
+    const std::vector<double>& faceAreas,
+    const std::vector<glm::dvec3>& faceAreaVectors,
+    const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
     const std::vector<uint32_t>& faceDomainFaces,
     const std::vector<uint32_t>& boundaryFaceIndices,
@@ -345,32 +330,19 @@ bool HeatSystem::setGlobalVoronoiInput(
     const std::vector<uint32_t>& contactFragmentB,
     const std::vector<double>& contactAreas,
     const std::unordered_map<uint32_t, std::array<float, 16>>& modelLocalToWorld,
-    VkBuffer seedIdGridBuffer,
-    VkDeviceSize seedIdGridBufferOffset,
-    const std::vector<uint32_t>& seedToSpaceIndex,
-    const std::vector<uint32_t>& spaceToFragmentIndex,
-    bool hasUniqueSeedToSpaceMapping,
+    VkBuffer fragmentIdGridBuffer,
+    VkDeviceSize fragmentIdGridBufferOffset,
     const glm::ivec3& volumeGridDim) {
-    if (!hasUniqueSeedToSpaceMapping ||
-        seedToSpaceIndex.empty() ||
-        spaceToFragmentIndex.empty()) {
-        std::cerr << "[HeatSystem] Heat requires a unique seed-to-Space mapping\n";
-        return false;
-    }
     modelLocalToWorldByModelId = modelLocalToWorld;
     if (!domainRuntime.configureGlobalDomain(
             fragmentInstanceIds,
-            fragmentSeedIds,
             fragmentCentroids,
             fragmentVolumes,
             faceFragmentA,
             faceFragmentB,
-            faceAreasA,
-            faceAreasB,
-            faceAreaVectorsA,
-            faceAreaVectorsB,
-            faceMomentsA,
-            faceMomentsB,
+            faceAreas,
+            faceAreaVectors,
+            faceMoments,
             faceTypes,
             faceDomainFaces,
             boundaryFaceIndices,
@@ -378,12 +350,8 @@ bool HeatSystem::setGlobalVoronoiInput(
             contactFragmentA,
             contactFaceB,
             contactFragmentB,
-            contactAreas,
-            seedToSpaceIndex,
-            spaceToFragmentIndex,
-            hasUniqueSeedToSpaceMapping,
-            seedIdGridBuffer,
-            seedIdGridBufferOffset,
+            contactAreas,fragmentIdGridBuffer,
+            fragmentIdGridBufferOffset,
             volumeGridDim)) {
         std::cerr << "[HeatSystem] Failed to configure VEM topology\n";
         return false;
@@ -397,7 +365,7 @@ bool HeatSystem::fluidVolumeReady() const {
     return fluidVolumeStage && fluidVolumeStage->isValid() &&
         domainRuntime.hasGlobalDomain() &&
         fluidRuntime && fluidRuntime->getNodeCount() > 0 &&
-        domainRuntime.getSeedIdGridBuffer() != VK_NULL_HANDLE;
+        domainRuntime.getFragmentIdGridBuffer() != VK_NULL_HANDLE;
 }
 
 void HeatSystem::update(const SimTickContext& context) {
@@ -608,7 +576,7 @@ bool HeatSystem::hasTimelineMetadata() const {
     return getSimNodeState() != SimNodeState::Inactive && simulationDuration > 0.0f;
 }
 
-uint32_t HeatSystem::getPlaybackAvailableFrame() const {
+uint32_t HeatSystem::getSimulationAvailableFrame() const {
     if (simulatedTime <= 0.0f) {
         return 0;
     }
@@ -702,10 +670,7 @@ bool HeatSystem::ensureConfigured() {
         if (fluidVolumeStage) {
             if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
                 if (!fluidVolumeStage->initialize(domainRuntime.getVolumeGridDim()) ||
-                    !fluidVolumeStage->updateSeedToFluidNode(
-                        domainRuntime.getSeedToSpaceIndex(),
-                        domainRuntime.getSpaceToFragmentIndex(),
-                        domainRuntime.getGlobalFragmentToFluidNode())) {
+                    !fluidVolumeStage->updateFragmentToThermalNode(domainRuntime.getGlobalFragmentToFluidNode())) {
                     std::cerr << "[HeatSystem] fluidVolumeStage configuration failed" << std::endl;
                 }
             } else {
@@ -873,24 +838,21 @@ void HeatSystem::configureGMLSSurfaceWeights(bool heatVoronoiReady) {
             continue;
         }
 
-        const auto stencilIt = modelGMLSSurfaceStencilBufferByModelId.find(runtimeModelId);
-        const auto stencilOffsetIt = modelGMLSSurfaceStencilBufferOffsetByModelId.find(runtimeModelId);
-        const auto valueWeightIt = modelGMLSSurfaceWeightBufferByModelId.find(runtimeModelId);
-        const auto valueWeightOffsetIt = modelGMLSSurfaceWeightBufferOffsetByModelId.find(runtimeModelId);
-        const auto valueWeightCountIt = modelGMLSSurfaceWeightCountByModelId.find(runtimeModelId);
-        const auto gradientWeightIt = modelGMLSSurfaceGradientWeightBufferByModelId.find(runtimeModelId);
-        const auto gradientWeightOffsetIt = modelGMLSSurfaceGradientWeightBufferOffsetByModelId.find(runtimeModelId);
-        const auto gradientWeightCountIt = modelGMLSSurfaceGradientWeightCountByModelId.find(runtimeModelId);
-
+        const auto buffersIt = modelGMLSSurfaceBuffersByModelId.find(runtimeModelId);
+        if (buffersIt == modelGMLSSurfaceBuffersByModelId.end()) {
+            heatModel->setGMLSSurfaceWeights(VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0, 0, VK_NULL_HANDLE, 0, 0);
+            continue;
+        }
+        const ModelGMLSSurfaceBuffers& buffers = buffersIt->second;
         heatModel->setGMLSSurfaceWeights(
-            stencilIt != modelGMLSSurfaceStencilBufferByModelId.end() ? stencilIt->second : VK_NULL_HANDLE,
-            stencilOffsetIt != modelGMLSSurfaceStencilBufferOffsetByModelId.end() ? stencilOffsetIt->second : 0,
-            valueWeightIt != modelGMLSSurfaceWeightBufferByModelId.end() ? valueWeightIt->second : VK_NULL_HANDLE,
-            valueWeightOffsetIt != modelGMLSSurfaceWeightBufferOffsetByModelId.end() ? valueWeightOffsetIt->second : 0,
-            valueWeightCountIt != modelGMLSSurfaceWeightCountByModelId.end() ? valueWeightCountIt->second : 0,
-            gradientWeightIt != modelGMLSSurfaceGradientWeightBufferByModelId.end() ? gradientWeightIt->second : VK_NULL_HANDLE,
-            gradientWeightOffsetIt != modelGMLSSurfaceGradientWeightBufferOffsetByModelId.end() ? gradientWeightOffsetIt->second : 0,
-            gradientWeightCountIt != modelGMLSSurfaceGradientWeightCountByModelId.end() ? gradientWeightCountIt->second : 0);
+            buffers.stencilBuffer,
+            buffers.stencilBufferOffset,
+            buffers.valueWeightBuffer,
+            buffers.valueWeightBufferOffset,
+            buffers.valueWeightCount,
+            buffers.gradientWeightBuffer,
+            buffers.gradientWeightBufferOffset,
+            buffers.gradientWeightCount);
     }
 }
 
@@ -1366,8 +1328,8 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
                 fluidVolumeStage->recordCompute(
                     commandBuffer,
                     renderFrameSlot,
-                    domainRuntime.getSeedIdGridBuffer(),
-                    domainRuntime.getSeedIdGridBufferOffset(),
+                    domainRuntime.getFragmentIdGridBuffer(),
+                    domainRuntime.getFragmentIdGridBufferOffset(),
                     sourceBuf,
                     sourceOff);
                 fluidVolumeDirty = false;
@@ -1493,10 +1455,17 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         uint32_t currentStamp = 0;
 
         std::vector<heat::GMLSSurfaceStencil> stencils(surfaceVertexCount);
-        std::vector<heat::GMLSSurfaceWeight> valueWeights;
-        std::vector<heat::GMLSSurfaceGradientWeight> gradientWeights;
-        valueWeights.reserve(surfaceVertexCount * SupportCount);
-        gradientWeights.reserve(surfaceVertexCount * SupportCount);
+        std::vector<glm::dvec3> gmlsTargetPositions(surfaceVertexCount);
+        std::vector<glm::vec4> gmlsSamplePositions;
+        gmlsSamplePositions.reserve(fragmentPositions.size());
+        for (const glm::vec3& position : fragmentPositions) {
+            gmlsSamplePositions.push_back(glm::vec4(position, 1.0f));
+        }
+        std::vector<uint32_t> gmlsSupportOffsets;
+        gmlsSupportOffsets.reserve(surfaceVertexCount + 1u);
+        gmlsSupportOffsets.push_back(0u);
+        std::vector<uint32_t> gmlsSupportIndices;
+        gmlsSupportIndices.reserve(surfaceVertexCount * targetSupportCount);
 
         uint32_t modelIndex = UINT32_MAX;
         for (size_t c = 0; c < modelRuntimeModelIds.size(); ++c) {
@@ -1538,11 +1507,9 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
                 cellSize);
         }
 
-        uint32_t failedStencilCount = 0;
-        uint32_t reportedStencilFailures = 0;
-
         for (size_t vertexId = 0; vertexId < surfaceVertexCount; ++vertexId) {
             const glm::vec3 worldPos = glm::vec3(localToWorld * glm::vec4(surfacePositions[vertexId], 1.0f));
+            gmlsTargetPositions[vertexId] = glm::dvec3(worldPos);
 
             std::vector<uint32_t> nearestNodeIds;
             std::vector<float> distanceSquared;
@@ -1624,88 +1591,54 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
                 }
             }
 
-            std::vector<uint32_t> sourceLocalIds;
-            std::vector<glm::dvec3> sourcePositions;
-            std::vector<double> computedValueWeights;
-            std::vector<glm::dvec3> computedGradientWeights;
-            double maxDistSq = 0.0;
+            gmlsSupportIndices.insert(
+                gmlsSupportIndices.end(), supportLocalIds.begin(), supportLocalIds.end());
+            gmlsSupportOffsets.push_back(
+                static_cast<uint32_t>(gmlsSupportIndices.size()));
+        }
 
-            const uint32_t count = static_cast<uint32_t>(supportLocalIds.size());
-            sourceLocalIds.reserve(count);
-            sourcePositions.reserve(count);
+        heat::GmlsWeightResult gmlsResult;
+        if (!heat::computeGmlsWeightsCuda(
+                gmlsTargetPositions,
+                gmlsSamplePositions,
+                gmlsSupportOffsets,
+                gmlsSupportIndices,
+                1.0e-6,
+                true,
+                gmlsResult)) {
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: CUDA GMLS weights id="
+                      << runtimeModelId << std::endl;
+            return false;
+        }
+        if (gmlsResult.targetStatus.size() != surfaceVertexCount ||
+            gmlsResult.valueWeights.size() != gmlsSupportIndices.size() ||
+            gmlsResult.gradientWeights.size() != gmlsSupportIndices.size()) {
+            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: CUDA GMLS result size id="
+                      << runtimeModelId << std::endl;
+            return false;
+        }
 
-            for (uint32_t i = 0; i < count; ++i) {
-                const uint32_t localFrag = supportLocalIds[i];
-                const glm::vec3 nodePos = fragmentPositions[localFrag];
-
-                sourceLocalIds.push_back(localFrag);
-                sourcePositions.push_back(glm::dvec3(nodePos));
-
-                const glm::dvec3 delta = glm::dvec3(nodePos) - glm::dvec3(worldPos);
-                maxDistSq = std::max(maxDistSq, glm::dot(delta, delta));
+        uint32_t failedStencilCount = 0;
+        uint32_t reportedStencilFailures = 0;
+        for (size_t vertexId = 0; vertexId < surfaceVertexCount; ++vertexId) {
+            const uint32_t offset = gmlsSupportOffsets[vertexId];
+            const uint32_t count = gmlsSupportOffsets[vertexId + 1u] - offset;
+            const uint32_t status = gmlsResult.targetStatus[vertexId];
+            if (status == static_cast<uint32_t>(gmls::TargetStatus::Ok)) {
+                stencils[vertexId].valueWeightOffset = offset;
+                stencils[vertexId].valueWeightCount = count;
+                stencils[vertexId].gradientWeightOffset = offset;
+                stencils[vertexId].gradientWeightCount = count;
+                continue;
             }
-
-            const double kernelRadius = std::max(std::sqrt(maxDistSq) * 2.0, 1e-6);
-
-            const bool gmlsSuccess = !sourcePositions.empty() &&
-                GMLS::computeSurfaceWeights(
-                    glm::dvec3(worldPos),
-                    sourcePositions,
-                    kernelRadius,
-                    computedValueWeights,
-                    computedGradientWeights);
-
-            bool weightsFinite = true;
-            double weightSum = 0.0;
-            for (double w : computedValueWeights) {
-                if (!std::isfinite(w)) {
-                    weightsFinite = false;
-                }
-                weightSum += w;
+            ++failedStencilCount;
+            if (reportedStencilFailures < 10u) {
+                ++reportedStencilFailures;
+                std::cerr << "[HeatSystem] GMLS stencil failed: model=" << runtimeModelId
+                          << " vertex=" << vertexId
+                          << " status=" << status
+                          << " support=" << count << std::endl;
             }
-
-            const bool valid = gmlsSuccess &&
-                computedValueWeights.size() == count &&
-                computedGradientWeights.size() == count &&
-                weightsFinite && std::isfinite(weightSum);
-
-            heat::GMLSSurfaceStencil stencil{};
-            if (valid) {
-                stencil.valueWeightOffset = static_cast<uint32_t>(valueWeights.size());
-                stencil.gradientWeightOffset = static_cast<uint32_t>(gradientWeights.size());
-                stencil.valueWeightCount = count;
-                stencil.gradientWeightCount = count;
-
-                for (uint32_t k = 0; k < count; ++k) {
-                    valueWeights.push_back({sourceLocalIds[k], static_cast<float>(computedValueWeights[k])});
-                    gradientWeights.push_back({
-                        sourceLocalIds[k],
-                        static_cast<float>(computedGradientWeights[k].x),
-                        static_cast<float>(computedGradientWeights[k].y),
-                        static_cast<float>(computedGradientWeights[k].z)
-                    });
-                }
-            } else {
-                ++failedStencilCount;
-                if (reportedStencilFailures < 10) {
-                    ++reportedStencilFailures;
-                    std::cerr << "[HeatSystem] GMLS stencil failed: model=" << runtimeModelId
-                              << " vertex=" << vertexId
-                              << " position=(" << worldPos.x << ", " << worldPos.y << ", " << worldPos.z << ")"
-                              << " support=" << count
-                              << " solve=" << (gmlsSuccess ? "ok" : "failed")
-                              << " valueWeights=" << computedValueWeights.size()
-                              << " gradientWeights=" << computedGradientWeights.size()
-                              << " weightSum=" << weightSum
-                              << " finite=" << (weightsFinite ? "yes" : "no")
-                              << std::endl;
-                }
-                stencil.valueWeightOffset = 0;
-                stencil.gradientWeightOffset = 0;
-                stencil.valueWeightCount = 0;
-                stencil.gradientWeightCount = 0;
-            }
-            stencils[vertexId] = stencil;
         }
 
         if (failedStencilCount > 0) {
@@ -1722,11 +1655,11 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         if (uploadDeviceBuffer(memoryAllocator, transferCommandPool, stencils.data(),
                 stencils.size() * sizeof(heat::GMLSSurfaceStencil), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 alignment, stencilBuffer, stencilBufferOffset) != VK_SUCCESS ||
-            uploadDeviceBuffer(memoryAllocator, transferCommandPool, valueWeights.data(),
-                valueWeights.size() * sizeof(heat::GMLSSurfaceWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            uploadDeviceBuffer(memoryAllocator, transferCommandPool, gmlsResult.valueWeights.data(),
+                gmlsResult.valueWeights.size() * sizeof(heat::GMLSSurfaceWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 alignment, valueWeightBuffer, valueWeightBufferOffset) != VK_SUCCESS ||
-            uploadDeviceBuffer(memoryAllocator, transferCommandPool, gradientWeights.data(),
-                gradientWeights.size() * sizeof(heat::GMLSSurfaceGradientWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            uploadDeviceBuffer(memoryAllocator, transferCommandPool, gmlsResult.gradientWeights.data(),
+                gmlsResult.gradientWeights.size() * sizeof(heat::GMLSSurfaceGradientWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 alignment, gradientWeightBuffer, gradientWeightBufferOffset) != VK_SUCCESS) {
             std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: gmls upload id=" << runtimeModelId << std::endl;
             freeBuffer(memoryAllocator, stencilBuffer, stencilBufferOffset);
@@ -1735,14 +1668,16 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
             return false;
         }
 
-        modelGMLSSurfaceStencilBufferByModelId[runtimeModelId] = stencilBuffer;
-        modelGMLSSurfaceStencilBufferOffsetByModelId[runtimeModelId] = stencilBufferOffset;
-        modelGMLSSurfaceWeightBufferByModelId[runtimeModelId] = valueWeightBuffer;
-        modelGMLSSurfaceWeightBufferOffsetByModelId[runtimeModelId] = valueWeightBufferOffset;
-        modelGMLSSurfaceWeightCountByModelId[runtimeModelId] = valueWeights.size();
-        modelGMLSSurfaceGradientWeightBufferByModelId[runtimeModelId] = gradientWeightBuffer;
-        modelGMLSSurfaceGradientWeightBufferOffsetByModelId[runtimeModelId] = gradientWeightBufferOffset;
-        modelGMLSSurfaceGradientWeightCountByModelId[runtimeModelId] = gradientWeights.size();
+        ModelGMLSSurfaceBuffers& buffers =
+            modelGMLSSurfaceBuffersByModelId[runtimeModelId];
+        buffers.stencilBuffer = stencilBuffer;
+        buffers.stencilBufferOffset = stencilBufferOffset;
+        buffers.valueWeightBuffer = valueWeightBuffer;
+        buffers.valueWeightBufferOffset = valueWeightBufferOffset;
+        buffers.valueWeightCount = gmlsResult.valueWeights.size();
+        buffers.gradientWeightBuffer = gradientWeightBuffer;
+        buffers.gradientWeightBufferOffset = gradientWeightBufferOffset;
+        buffers.gradientWeightCount = gmlsResult.gradientWeights.size();
     }
 
     std::vector<HeatProbeRuntime::FragmentCentroid> probeCentroids;
@@ -1943,6 +1878,9 @@ void HeatSystem::cleanup() {
     playbackRuntime.cleanup(memoryAllocator);
     domainRuntime.cleanup();
 }
+
+
+
 
 
 

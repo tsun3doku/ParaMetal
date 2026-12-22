@@ -80,18 +80,14 @@ public:
         std::unordered_map<uint64_t, uint32_t> serialBaudRatesBySourceKey;
         std::unordered_map<uint64_t, HeatProbeConfig> heatProbesBySourceKey;
         const uint32_t* inFragmentOwnerModelIds = nullptr;
-        const uint32_t* inFragmentCellIds = nullptr;
         const glm::dvec3* inFragmentCentroids = nullptr;
         const double* inFragmentVolumes = nullptr;
 
         const uint32_t* inFaceFragmentA = nullptr;
         const uint32_t* inFaceFragmentB = nullptr;
-        const double* inFaceAreasA = nullptr;
-        const double* inFaceAreasB = nullptr;
-        const glm::dvec3* inFaceAreaVectorsA = nullptr;
-        const glm::dvec3* inFaceAreaVectorsB = nullptr;
-        const glm::dvec3* inFaceMomentsA = nullptr;
-        const glm::dvec3* inFaceMomentsB = nullptr;
+        const double* inFaceAreas = nullptr;
+        const glm::dvec3* inFaceAreaVectors = nullptr;
+        const glm::dvec3* inFaceMoments = nullptr;
         const uint8_t* inFaceTypes = nullptr;
         const uint32_t* inFaceDomainFaces = nullptr;
 
@@ -102,26 +98,18 @@ public:
         const uint32_t* inContactCouplingFaceB = nullptr;
         const uint32_t* inContactCouplingFragmentB = nullptr;
         const double* inContactCouplingAreas = nullptr;
-
-        const uint32_t* inSeedToSpaceIndex = nullptr;
-        const uint32_t* inSpaceToFragmentIndex = nullptr;
-
         uint32_t inFragmentCount = 0;
         uint32_t inFaceCount = 0;
         uint32_t inBoundaryFaceCount = 0;
         uint32_t inContactCouplingCount = 0;
-        uint32_t inSeedCount = 0;
-        uint32_t inSpaceFragmentCount = 0;
-
         glm::vec3 domainMin{0.0f};
         glm::vec3 domainMax{0.0f};
         glm::vec3 volumeGridMin{0.0f};
         glm::ivec3 volumeGridDim{0, 0, 0};
         float volumeGridCellSize = 0.0f;
 
-        VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
-        VkDeviceSize seedIdGridBufferOffset = 0;
-        bool hasUniqueSeedToSpaceMapping = false;
+        VkBuffer fragmentIdGridBuffer = VK_NULL_HANDLE;
+        VkDeviceSize fragmentIdGridBufferOffset = 0;
         std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
         std::unordered_map<uint32_t, bool> modelPrescribedTemperatureEnabledByRuntimeId;
         std::unordered_map<uint32_t, float> modelPrescribedTemperaturesCByRuntimeId;
@@ -186,4 +174,5 @@ private:
     std::unordered_map<uint64_t, std::unique_ptr<SerialTemperatureRuntime>> serialRuntimes;
     std::unordered_map<uint64_t, uint64_t> lastSerialRevisions;
 };
+
 

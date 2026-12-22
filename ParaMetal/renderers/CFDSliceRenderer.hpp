@@ -25,10 +25,6 @@ public:
 
         VkBuffer velocityBuffer = VK_NULL_HANDLE;
         VkDeviceSize velocityBufferOffset = 0;
-        VkBuffer gradientBuffer = VK_NULL_HANDLE;
-        VkDeviceSize gradientBufferOffset = 0;
-        VkBuffer centroidBuffer = VK_NULL_HANDLE;
-        VkDeviceSize centroidBufferOffset = 0;
 
         uint32_t fluidNodeCount = 0;
         glm::vec3 domainMin{0.0f};
@@ -40,12 +36,16 @@ public:
 
         const uint32_t* faceFragmentACuda = nullptr;
         const uint32_t* faceFragmentBCuda = nullptr;
-        const glm::dvec3* faceAreaVectorACuda = nullptr;
-        const glm::dvec3* faceAreaVectorBCuda = nullptr;
+        const glm::dvec3* faceAreaVectorCuda = nullptr;
         const uint32_t* faceLoopOffsetsCuda = nullptr;
         const uint32_t* loopVertexOffsetsCuda = nullptr;
         const glm::dvec3* loopVerticesCuda = nullptr;
         const uint32_t* fragmentToSpaceIndexCuda = nullptr;
+        const glm::vec4* nodeCentroidsCuda = nullptr;
+        const uint2* faceCellsCuda = nullptr;
+        const uint32_t* cellIncidenceOffsetsCuda = nullptr;
+        const uint32_t* cellIncidenceFacesCuda = nullptr;
+        uint32_t flowFaceCount = 0;
         uint32_t fragmentCount = 0;
         uint32_t faceCount = 0;
         uint32_t loopCount = 0;
@@ -72,6 +72,26 @@ public:
     void cleanup();
 
 private:
+    struct SliceGeometryBuffer {
+        VulkanExternalBuffer triangleBuffer;
+        CudaExternalBuffer triangleMapping;
+        uint32_t triangleVertexCount = 0;
+        VulkanExternalBuffer lineBuffer;
+        CudaExternalBuffer lineMapping;
+        uint32_t lineVertexCount = 0;
+        VulkanExternalBuffer vertexNodeOffsetBuffer;
+        CudaExternalBuffer vertexNodeOffsetMapping;
+        VulkanExternalBuffer vertexWeightBuffer;
+        CudaExternalBuffer vertexWeightMapping;
+        uint32_t sharedVertexCount = 0;
+        uint32_t supportCount = 0;
+        uint64_t sourceHash = 0;
+        uint32_t axis = UINT32_MAX;
+        double coordinate = 0.0;
+        uint32_t loopVertexCount = 0;
+        bool failed = false;
+    };
+
     bool createPaletteTextures();
     void destroyPaletteTextures();
     bool createDescriptorSetLayout();
@@ -81,7 +101,8 @@ private:
     bool createPipeline(VkRenderPass renderPass, uint32_t subpass, bool wireframe, VkPipeline& outPipeline);
 
     bool isRenderable(const RenderBinding& binding) const;
-    void updateDescriptorSet(VkDescriptorSet set, uint32_t frameIndex, const RenderBinding& binding);
+    void updateDescriptorSet(VkDescriptorSet set, uint32_t frameIndex, const RenderBinding& binding,
+                             const SliceGeometryBuffer& buffers);
     bool updateGeometry(uint64_t key, uint32_t frameIndex, const RenderBinding& binding,
                         uint32_t axis, double coordinate);
 
@@ -98,20 +119,7 @@ private:
     VkPipeline fillPipeline = VK_NULL_HANDLE;
     VkPipeline wireframePipeline = VK_NULL_HANDLE;
 
-    struct GeometryBuffers {
-        VulkanExternalBuffer triangleBuffer;
-        CudaExternalBuffer triangleMapping;
-        uint32_t triangleVertexCount = 0;
-        VulkanExternalBuffer lineBuffer;
-        CudaExternalBuffer lineMapping;
-        uint32_t lineVertexCount = 0;
-        uint64_t sourceHash = 0;
-        uint32_t axis = UINT32_MAX;
-        double coordinate = 0.0;
-        uint32_t loopVertexCount = 0;
-        bool failed = false;
-    };
-    std::unordered_map<uint64_t, std::vector<std::unique_ptr<GeometryBuffers>>> geometryByBinding;
+    std::unordered_map<uint64_t, std::vector<std::unique_ptr<SliceGeometryBuffer>>> geometryBuffersByBinding;
 
     VkImage infernoImage = VK_NULL_HANDLE;
     VkDeviceMemory infernoMemory = VK_NULL_HANDLE;
@@ -135,3 +143,4 @@ private:
 };
 
 } // namespace render
+

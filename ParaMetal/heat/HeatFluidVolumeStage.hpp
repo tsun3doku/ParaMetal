@@ -24,16 +24,14 @@ public:
     bool initialize(const glm::ivec3& gridDim);
     void cleanup();
 
-    bool updateSeedToFluidNode(
-        const std::vector<uint32_t>& seedToSpaceIndex,
-        const std::vector<uint32_t>& spaceToFragmentIndex,
-        const std::vector<uint32_t>& globalFragmentToFluidNode);
+    bool updateFragmentToThermalNode(
+        const std::vector<uint32_t>& fragmentToThermalNode);
 
     void recordCompute(
         VkCommandBuffer cmd,
         uint32_t currentFrame,
-        VkBuffer fluidSeedGridBuffer,
-        VkDeviceSize fluidSeedGridOffset,
+        VkBuffer fragmentIdGridBuffer,
+        VkDeviceSize fragmentIdGridOffset,
         VkBuffer temperatureSourceBuffer,
         VkDeviceSize temperatureSourceOffset);
 
@@ -44,7 +42,7 @@ public:
     bool isValid() const {
         return ready &&
             temperatureVolumeView != VK_NULL_HANDLE &&
-            seedToFluidNodeBuffer != VK_NULL_HANDLE;
+            fragmentToThermalNodeBuffer != VK_NULL_HANDLE;
     }
 
 private:
@@ -63,9 +61,9 @@ private:
     VkSampler temperatureVolumeSampler = VK_NULL_HANDLE;
     VkImageLayout temperatureVolumeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    VkBuffer seedToFluidNodeBuffer = VK_NULL_HANDLE;
-    VkDeviceSize seedToFluidNodeBufferOffset = 0;
-    uint32_t seedToFluidNodeCount = 0;
+    VkBuffer fragmentToThermalNodeBuffer = VK_NULL_HANDLE;
+    VkDeviceSize fragmentToThermalNodeBufferOffset = 0;
+    uint32_t fragmentToThermalNodeCount = 0;
 
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;

@@ -94,7 +94,8 @@ public:
     const std::vector<uint32_t>& getSurfaceTriangleIndices() const { return surfaceTriangleIndices; }
 
     bool initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
-    void cleanupPlayback();    HeatSystemPlayback* getPlayback() const { return playback.get(); }
+    void cleanupPlayback();
+    HeatSystemPlayback* getPlayback() const { return playback.get(); }
 
     bool ensureSimulationBuffers(uint32_t nodeCount);
     void cleanupSimulationBuffers();

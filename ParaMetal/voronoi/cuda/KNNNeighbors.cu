@@ -270,7 +270,7 @@ bool KNNNeighbors::Implementation::buildGrid(
   for (uint32_t seed = 0; seed < seedCountValue; ++seed) {
     const glm::vec4 &point = seedsIn[seed];
     const int3 cellIndex =
-        cellIndexOf(make_float3(point.x, point.y, point.z), grid);
+        cellIndexOf(make_double3(point.x, point.y, point.z), grid);
     const uint32_t cell =
         linearCell(cellIndex.x, cellIndex.y, cellIndex.z, grid);
 

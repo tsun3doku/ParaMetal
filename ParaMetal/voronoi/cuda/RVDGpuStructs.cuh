@@ -16,12 +16,9 @@ struct FragmentGpu {
 struct FragmentFaceGpu {
   uint32_t fragmentA;
   uint32_t fragmentB;
-  double areaA;
-  double areaB;
-  double3 areaVectorA;
-  double3 areaVectorB;
-  double3 momentA;
-  double3 momentB;
+  double area;
+  double3 areaVector;
+  double3 moment;
   uint8_t type;
   uint32_t domainFace;
 };

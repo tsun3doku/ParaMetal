@@ -20,7 +20,6 @@ bool validateMesh(const VEMMesh& mesh, const std::vector<float>& cellConductivit
 
         std::cerr << "[VEMMesh] invalid cell=" << cellIndex
                   << " owner=" << cell.ownerModelId
-                  << " seed=" << cell.seedId
                   << " volume=" << cell.volume
                   << " faces=" << cell.faceCount << std::endl;
         if (reason) {
@@ -34,17 +33,13 @@ bool validateMesh(const VEMMesh& mesh, const std::vector<float>& cellConductivit
 
 VEMMesh VEMMeshBuilder::buildFromArrays(
     const std::vector<uint32_t>& fragmentInstanceIds,
-    const std::vector<uint32_t>& fragmentSeedIds,
     const std::vector<glm::dvec3>& fragmentCentroids,
     const std::vector<double>& fragmentVolumes,
     const std::vector<uint32_t>& faceFragmentA,
     const std::vector<uint32_t>& faceFragmentB,
-    const std::vector<double>& faceAreasA,
-    const std::vector<double>& faceAreasB,
-    const std::vector<glm::dvec3>& faceAreaVectorsA,
-    const std::vector<glm::dvec3>& faceAreaVectorsB,
-    const std::vector<glm::dvec3>& faceMomentsA,
-    const std::vector<glm::dvec3>& faceMomentsB,
+    const std::vector<double>& faceAreas,
+    const std::vector<glm::dvec3>& faceAreaVectors,
+    const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
     const std::vector<uint32_t>& faceDomainFaces,
     const std::vector<uint32_t>& contactFaceA,
@@ -55,11 +50,10 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
     VEMMesh mesh;
     const size_t numFrags = fragmentInstanceIds.size();
     const size_t numFaces = faceFragmentA.size();
-    if (fragmentSeedIds.size() != numFrags || fragmentCentroids.size() != numFrags ||
-        fragmentVolumes.size() != numFrags || faceFragmentB.size() != numFaces ||
-        faceAreasA.size() != numFaces || faceAreasB.size() != numFaces ||
-        faceAreaVectorsA.size() != numFaces || faceAreaVectorsB.size() != numFaces ||
-        faceMomentsA.size() != numFaces || faceMomentsB.size() != numFaces ||
+    if (fragmentCentroids.size() != numFrags ||
+        fragmentVolumes.size() != numFrags || faceFragmentB.size() != numFaces ||faceAreas.size() != numFaces ||
+        faceAreaVectors.size() != numFaces ||
+        faceMoments.size() != numFaces ||
         faceTypes.size() != numFaces || faceDomainFaces.size() != numFaces ||
         contactFaceA.size() != contactFaceB.size() ||
         contactFaceA.size() != contactFragmentA.size() ||
@@ -143,30 +137,20 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
             const uint32_t dst = currentFragOffset[faceFragmentA[fIdx]]++;
             FaceGeometry& geometry = mesh.faceIncidences[dst];
             geometry.traceIndex = mesh.faceSideToTrace[fIdx * 2];
-            geometry.neighborCellId = faceFragmentB[fIdx] < numFrags ? faceFragmentB[fIdx] : UINT32_MAX;
-            if (geometry.neighborCellId < numFrags) {
-                geometry.neighborOwnerModelId = fragmentInstanceIds[geometry.neighborCellId];
-                geometry.neighborSeedId = fragmentSeedIds[geometry.neighborCellId];
-            }
             geometry.boundaryCondition = (faceTypes[fIdx] == 1u) ? faceDomainFaces[fIdx] : UINT32_MAX;
-            geometry.area = faceAreasA[fIdx];
-            geometry.areaVector = faceAreaVectorsA[fIdx];
-            geometry.moment = faceMomentsA[fIdx];
+            geometry.area = faceAreas[fIdx];
+            geometry.areaVector = faceAreaVectors[fIdx];
+            geometry.moment = faceMoments[fIdx];
         }
 
         if (faceFragmentB[fIdx] < numFrags) {
             const uint32_t dst = currentFragOffset[faceFragmentB[fIdx]]++;
             FaceGeometry& geometry = mesh.faceIncidences[dst];
             geometry.traceIndex = mesh.faceSideToTrace[fIdx * 2 + 1];
-            geometry.neighborCellId = faceFragmentA[fIdx] < numFrags ? faceFragmentA[fIdx] : UINT32_MAX;
-            if (geometry.neighborCellId < numFrags) {
-                geometry.neighborOwnerModelId = fragmentInstanceIds[geometry.neighborCellId];
-                geometry.neighborSeedId = fragmentSeedIds[geometry.neighborCellId];
-            }
             geometry.boundaryCondition = UINT32_MAX;
-            geometry.area = faceAreasB[fIdx];
-            geometry.areaVector = faceAreaVectorsB[fIdx];
-            geometry.moment = faceMomentsB[fIdx];
+            geometry.area = faceAreas[fIdx];
+            geometry.areaVector = -faceAreaVectors[fIdx];
+            geometry.moment = faceMoments[fIdx];
         }
     }
 
@@ -209,7 +193,6 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
     for (uint32_t c = 0; c < numFrags; ++c) {
         CellGeometry& cell = mesh.cells[c];
         cell.ownerModelId = fragmentInstanceIds[c];
-        cell.seedId = fragmentSeedIds[c];
         cell.volume = fragmentVolumes[c];
         cell.centroid = fragmentCentroids[c];
         cell.faceOffset = fragFaceOffsets[c];
@@ -220,3 +203,4 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
 }
 
 } // namespace vem
+

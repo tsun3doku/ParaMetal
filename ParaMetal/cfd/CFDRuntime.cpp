@@ -28,21 +28,30 @@ bool CFDRuntime::initialize(
 
     if (fluidNodeCount > 0) {
         const VkDeviceSize size = static_cast<VkDeviceSize>(fluidNodeCount) * sizeof(glm::vec4);
-        if (!outVelocity.initialize(device, size, usage)) {
+        if (!velocityExternal.initialize(device, size, usage)) {
             cleanup();
             return false;
         }
-        if (!outVelocityMapping.ensureMapped(outVelocity, cudaDevice)) {
+        if (!velocityMapping.ensureMapped(velocityExternal, cudaDevice)) {
             cleanup();
             return false;
         }
 
         const VkDeviceSize gradSize = static_cast<VkDeviceSize>(fluidNodeCount) * 3 * sizeof(glm::vec4);
-        if (!outVelocityGradients.initialize(device, gradSize, usage)) {
+        if (!velocityGradientsExternal.initialize(device, gradSize, usage)) {
             cleanup();
             return false;
         }
-        if (!outVelocityGradientsMapping.ensureMapped(outVelocityGradients, cudaDevice)) {
+        if (!velocityGradientsMapping.ensureMapped(velocityGradientsExternal, cudaDevice)) {
+            cleanup();
+            return false;
+        }
+
+        if (!centroidExternal.initialize(device, size, usage)) {
+            cleanup();
+            return false;
+        }
+        if (!centroidMapping.ensureMapped(centroidExternal, cudaDevice)) {
             cleanup();
             return false;
         }
@@ -77,15 +86,17 @@ bool CFDRuntime::initialize(
 
 void CFDRuntime::cleanup() {
     clearTopology();
-    outVelocityMapping.cleanup();
-    outVelocityGradientsMapping.cleanup();
+    velocityMapping.cleanup();
+    velocityGradientsMapping.cleanup();
     outFaceFluxMapping.cleanup();
     outBoundaryFluxMapping.cleanup();
+    centroidMapping.cleanup();
 
-    outVelocity.cleanup();
-    outVelocityGradients.cleanup();
+    velocityExternal.cleanup();
+    velocityGradientsExternal.cleanup();
     outFaceFlux.cleanup();
     outBoundaryFlux.cleanup();
+    centroidExternal.cleanup();
 
     inFluidNodeCount = 0;
     inGlobalFaceCount = 0;

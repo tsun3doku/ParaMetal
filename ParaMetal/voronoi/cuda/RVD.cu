@@ -60,26 +60,47 @@ __global__ void scatterSpaceFragmentsKernel(
   spaceToFragmentIndex[space] = fragment;
 }
 
-__global__ void emitSeedSpaceMappingKernel(
-    uint32_t seedCount,
-    const uint32_t *cellFragmentOffsets,
-    const uint32_t *cellFragments,
-    const uint32_t *ownerModelIds,
-    const uint32_t *fragmentToSpaceIndex,
-    uint32_t *seedToSpaceIndex,
-    uint32_t *multipleCount) {
-  const uint32_t seed = blockIdx.x * blockDim.x + threadIdx.x;
-  if (seed >= seedCount) return;
-  uint32_t space = InvalidId;
-  uint32_t count = 0u;
-  for (uint32_t entry = cellFragmentOffsets[seed]; entry < cellFragmentOffsets[seed + 1u]; ++entry) {
-    const uint32_t fragment = cellFragments[entry];
-    if (ownerModelIds[fragment] != InvalidId) continue;
-    ++count;
-    if (count == 1u) space = fragmentToSpaceIndex[fragment];
+__global__ void countFragmentFaceSidesKernel(
+    uint32_t faceCount,
+    const uint32_t *faceFragmentA,
+    const uint32_t *faceFragmentB,
+    uint32_t fragmentCount,
+    uint32_t *counts) {
+  const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
+  if (face >= faceCount) return;
+  const uint32_t a = faceFragmentA[face];
+  const uint32_t b = faceFragmentB[face];
+  if (a < fragmentCount) atomicAdd(&counts[a], 1u);
+  if (b < fragmentCount) atomicAdd(&counts[b], 1u);
+}
+
+__global__ void initializeFragmentFaceCursorKernel(
+    uint32_t fragmentCount,
+    const uint32_t *offsets,
+    uint32_t *cursor) {
+  const uint32_t fragment = blockIdx.x * blockDim.x + threadIdx.x;
+  if (fragment < fragmentCount) cursor[fragment] = offsets[fragment];
+}
+
+__global__ void scatterFragmentFaceSidesKernel(
+    uint32_t faceCount,
+    const uint32_t *faceFragmentA,
+    const uint32_t *faceFragmentB,
+    uint32_t fragmentCount,
+    uint32_t *cursor,
+    uint32_t *faceSides) {
+  const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
+  if (face >= faceCount) return;
+  const uint32_t a = faceFragmentA[face];
+  if (a < fragmentCount) {
+    const uint32_t slot = atomicAdd(&cursor[a], 1u);
+    faceSides[slot] = face * 2u;
   }
-  if (count > 1u) atomicAdd(multipleCount, 1u);
-  seedToSpaceIndex[seed] = space;
+  const uint32_t b = faceFragmentB[face];
+  if (b < fragmentCount) {
+    const uint32_t slot = atomicAdd(&cursor[b], 1u);
+    faceSides[slot] = face * 2u + 1u;
+  }
 }
 
 __global__ void markBoundaryFacesKernel(
@@ -108,9 +129,10 @@ enum TopologyErrorCategory : uint32_t {
   TopologyErrorLoop = 2u,
   TopologyErrorBoundary = 3u,
   TopologyErrorCellCsr = 4u,
-  TopologyErrorSeedMapping = 5u,
+  TopologyErrorSpaceMapping = 5u,
   TopologyErrorLoopOffset = 6u,
   TopologyErrorFaceLoop = 7u,
+  TopologyErrorFragmentFace = 8u,
 };
 
 __device__ inline void reportTopologyError(
@@ -164,20 +186,20 @@ __global__ void validatePublishedFaceLoopsKernel(
     const uint32_t *faceLoopOffsets,
     const uint32_t *loopVertexOffsets,
     const double3 *loopVertices,
-    const double *faceAreasA,
-    const double3 *faceAreaVectorsA,
-    const double3 *faceMomentsA,
+    const double *faceAreas,
+    const double3 *faceAreaVectors,
+    const double3 *faceMoments,
     unsigned long long *invalid) {
   const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
   if (face >= faceCount) return;
 
-  const double area = faceAreasA[face];
+  const double area = faceAreas[face];
   if (!(area > 0.0) || !isfinite(area)) {
     reportTopologyError(invalid, TopologyErrorFaceLoop, face);
     return;
   }
-  const double3 normal = cudaMath::mul3(faceAreaVectorsA[face], 1.0 / area);
-  const double3 centroid = cudaMath::mul3(faceMomentsA[face], 1.0 / area);
+  const double3 normal = cudaMath::mul3(faceAreaVectors[face], 1.0 / area);
+  const double3 centroid = cudaMath::mul3(faceMoments[face], 1.0 / area);
   const uint32_t loopBegin = faceLoopOffsets[face];
   const uint32_t loopEnd = faceLoopOffsets[face + 1u];
   if (loopBegin > loopEnd || loopEnd > loopCount) {
@@ -231,7 +253,7 @@ __global__ void validatePublishedFaceLoopsKernel(
   const double areaTolerance = 1.0e-9 * area + extent * lengthTolerance;
   const double centroidTolerance = 1.0e-6 * extent + 1.0e-11 * centroidLength;
   if (!(cudaMath::length3(
-            cudaMath::sub3(loopAreaVector, faceAreaVectorsA[face])) <= areaTolerance)) {
+            cudaMath::sub3(loopAreaVector, faceAreaVectors[face])) <= areaTolerance)) {
     reportTopologyError(invalid, TopologyErrorFaceLoop, face);
     return;
   }
@@ -249,8 +271,6 @@ __global__ void validatePublishedFaceLoopsKernel(
 
 __global__ void validatePublishedFragmentsKernel(
     uint32_t fragmentCount,
-    uint32_t seedCount,
-    const uint32_t *cellIds,
     const double3 *centroids,
     const double *volumes,
     unsigned long long *invalid) {
@@ -258,8 +278,7 @@ __global__ void validatePublishedFragmentsKernel(
   if (fragment >= fragmentCount) return;
   const double volume = volumes[fragment];
   const double3 centroid = centroids[fragment];
-  if (cellIds[fragment] >= seedCount ||
-      !(volume > 0.0) || !isfinite(volume) ||
+  if (!(volume > 0.0) || !isfinite(volume) ||
       !isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
     reportTopologyError(invalid, TopologyErrorFragment, fragment);
   }
@@ -270,47 +289,28 @@ __global__ void validatePublishedFacesKernel(
     uint32_t fragmentCount,
     const uint32_t *fragmentA,
     const uint32_t *fragmentB,
-    const double *areasA,
-    const double *areasB,
-    const double3 *areaVectorsA,
-    const double3 *areaVectorsB,
-    const double3 *momentsA,
-    const double3 *momentsB,
+    const double *areas,
+    const double3 *areaVectors,
+    const double3 *moments,
     const uint8_t *types,
     unsigned long long *invalid) {
   const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
   if (face >= faceCount) return;
   const uint32_t a = fragmentA[face];
   const uint32_t b = fragmentB[face];
-  const double areaA = areasA[face];
-  const double areaB = areasB[face];
-  const double3 vectorA = areaVectorsA[face];
-  const double3 vectorB = areaVectorsB[face];
-  const double3 momentA = momentsA[face];
-  const double3 momentB = momentsB[face];
+  const double area = areas[face];
+  const double3 vector = areaVectors[face];
+  const double3 moment = moments[face];
   const uint8_t type = types[face];
   const bool hasA = a != InvalidId && a < fragmentCount;
   const bool hasB = b != InvalidId && b < fragmentCount;
   const bool finite =
-      isfinite(areaA) && isfinite(areaB) &&
-      isfinite(vectorA.x) && isfinite(vectorA.y) && isfinite(vectorA.z) &&
-      isfinite(vectorB.x) && isfinite(vectorB.y) && isfinite(vectorB.z) &&
-      isfinite(momentA.x) && isfinite(momentA.y) && isfinite(momentA.z) &&
-      isfinite(momentB.x) && isfinite(momentB.y) && isfinite(momentB.z);
-  bool valid = hasA && finite && areaA > 0.0;
+      isfinite(area) &&
+      isfinite(vector.x) && isfinite(vector.y) && isfinite(vector.z) &&
+      isfinite(moment.x) && isfinite(moment.y) && isfinite(moment.z);
+  bool valid = hasA && finite && area > 0.0;
   if (type == uint8_t(FaceType::Shared)) {
-    valid = valid && hasB && a != b && areaB > 0.0;
-    if (valid) {
-      const double scale = fmax(areaA, areaB);
-      const double areaTolerance = 1.0e-9 * scale + 1.0e-30;
-      const double vectorTolerance = 1.0e-9 * scale + 1.0e-30;
-      const double momentScale =
-          fmax(cudaMath::length3(momentA), cudaMath::length3(momentB));
-      const double momentTolerance = 1.0e-8 * momentScale + 1.0e-30;
-      valid = fabs(areaA - areaB) <= areaTolerance &&
-              cudaMath::length3(cudaMath::add3(vectorA, vectorB)) <= vectorTolerance &&
-              cudaMath::length3(cudaMath::sub3(momentA, momentB)) <= momentTolerance;
-    }
+    valid = valid && hasB && a != b;
   } else if (type == uint8_t(FaceType::DomainBoundary) ||
              type == uint8_t(FaceType::MaterialBoundary)) {
     valid = valid && !hasB && b == InvalidId;
@@ -319,7 +319,6 @@ __global__ void validatePublishedFacesKernel(
   }
   if (!valid) reportTopologyError(invalid, TopologyErrorFace, face);
 }
-
 __global__ void validatePublishedBoundaryFacesKernel(
     uint32_t boundaryCount,
     uint32_t faceCount,
@@ -346,21 +345,31 @@ __global__ void validateCellFragmentCsrKernel(
     unsigned long long *invalid) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index > seedCount) return;
-  const uint32_t value = cellFragmentOffsets[index];
-  if (value > membershipCount ||
-      (index == 0u && value != 0u) ||
-      (index > 0u && value < cellFragmentOffsets[index - 1u]) ||
-      (index == seedCount && value != membershipCount)) {
+  if (index == seedCount) {
+    if (cellFragmentOffsets[index] != membershipCount) {
+      reportTopologyError(invalid, TopologyErrorCellCsr, index);
+    }
+    return;
+  }
+  const uint32_t begin = cellFragmentOffsets[index];
+  const uint32_t end = cellFragmentOffsets[index + 1u];
+  if (begin > end || end > membershipCount ||
+      (index == 0u && begin != 0u) ||
+      (index > 0u && begin < cellFragmentOffsets[index - 1u])) {
     reportTopologyError(invalid, TopologyErrorCellCsr, index);
     return;
   }
-  if (index == seedCount) return;
-  for (uint32_t entry = cellFragmentOffsets[index];
-       entry < cellFragmentOffsets[index + 1u]; ++entry) {
+  for (uint32_t entry = begin; entry < end; ++entry) {
     const uint32_t fragment = cellFragments[entry];
     if (fragment >= fragmentCount) {
       reportTopologyError(invalid, TopologyErrorCellCsr, index);
       return;
+    }
+    for (uint32_t previous = begin; previous < entry; ++previous) {
+      if (cellFragments[previous] == fragment) {
+        reportTopologyError(invalid, TopologyErrorCellCsr, index);
+        return;
+      }
     }
     atomicOr(&seenFragments[fragment], 1u);
   }
@@ -377,31 +386,125 @@ __global__ void validateCellFragmentCoverageKernel(
   }
 }
 
-__global__ void validateSeedMappingKernel(
-    uint32_t seedCount,
+__global__ void validateSpaceMappingKernel(
     uint32_t spaceCount,
     uint32_t fragmentCount,
-    const uint32_t *seedToSpace,
     const uint32_t *spaceToFragment,
     const uint32_t *fragmentToSpace,
+    const uint32_t *fragmentOwnerModelIds,
     unsigned long long *invalid) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t limit = seedCount > spaceCount ? seedCount : spaceCount;
+  const uint32_t limit = spaceCount > fragmentCount ? spaceCount : fragmentCount;
   if (index >= limit) return;
   if (index < spaceCount) {
     const uint32_t fragment = spaceToFragment[index];
     if (fragment >= fragmentCount || fragmentToSpace[fragment] != index) {
-      reportTopologyError(invalid, TopologyErrorSeedMapping, index);
+      reportTopologyError(invalid, TopologyErrorSpaceMapping, index);
     }
   }
-  if (index < seedCount) {
-    const uint32_t space = seedToSpace[index];
-    if (space != InvalidId && space >= spaceCount) {
-      reportTopologyError(invalid, TopologyErrorSeedMapping, index);
+  if (index < fragmentCount) {
+    const uint32_t space = fragmentToSpace[index];
+    if (fragmentOwnerModelIds[index] == InvalidId) {
+      if (space >= spaceCount || spaceToFragment[space] != index) {
+        reportTopologyError(invalid, TopologyErrorSpaceMapping, index);
+      }
+    } else if (space != InvalidId) {
+      reportTopologyError(invalid, TopologyErrorSpaceMapping, index);
     }
   }
 }
 
+__global__ void validateFragmentFaceOffsetsKernel(
+    uint32_t fragmentCount,
+    uint32_t sideCount,
+    const uint32_t *fragmentFaceOffsets,
+    unsigned long long *invalid) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index > fragmentCount) return;
+  const uint32_t value = fragmentFaceOffsets[index];
+  if (value > sideCount ||
+      (index == 0u && value != 0u) ||
+      (index > 0u && value < fragmentFaceOffsets[index - 1u]) ||
+      (index == fragmentCount && value != sideCount)) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, index);
+  }
+}
+
+__global__ void validateFragmentFaceSidesKernel(
+    uint32_t sideCount,
+    uint32_t faceCount,
+    uint32_t fragmentCount,
+    const uint32_t *fragmentFaceSides,
+    const uint32_t *faceFragmentA,
+    const uint32_t *faceFragmentB,
+    uint32_t *seenSides,
+    unsigned long long *invalid) {
+  const uint32_t entry = blockIdx.x * blockDim.x + threadIdx.x;
+  if (entry >= sideCount) return;
+  const uint32_t sideId = fragmentFaceSides[entry];
+  const uint32_t face = sideId >> 1u;
+  if (face >= faceCount) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, entry);
+    return;
+  }
+  const uint32_t owner = (sideId & 1u) == 0u ? faceFragmentA[face] : faceFragmentB[face];
+  if (owner >= fragmentCount) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, entry);
+    return;
+  }
+  if (atomicOr(&seenSides[sideId], 1u) != 0u) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, entry);
+  }
+}
+
+__global__ void validateFragmentFaceCsrKernel(
+    uint32_t fragmentCount,
+    uint32_t faceCount,
+    uint32_t sideCount,
+    const uint32_t *fragmentFaceOffsets,
+    const uint32_t *fragmentFaceSides,
+    const uint32_t *faceFragmentA,
+    const uint32_t *faceFragmentB,
+    unsigned long long *invalid) {
+  const uint32_t fragment = blockIdx.x * blockDim.x + threadIdx.x;
+  if (fragment >= fragmentCount) return;
+  const uint32_t begin = fragmentFaceOffsets[fragment];
+  const uint32_t end = fragmentFaceOffsets[fragment + 1u];
+  if (begin > end || end > sideCount) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, fragment);
+    return;
+  }
+  for (uint32_t entry = begin; entry < end; ++entry) {
+    const uint32_t sideId = fragmentFaceSides[entry];
+    const uint32_t face = sideId >> 1u;
+    if (face >= faceCount) {
+      reportTopologyError(invalid, TopologyErrorFragmentFace, entry);
+      return;
+    }
+    const uint32_t owner = (sideId & 1u) == 0u ? faceFragmentA[face] : faceFragmentB[face];
+    if (owner != fragment) {
+      reportTopologyError(invalid, TopologyErrorFragmentFace, entry);
+      return;
+    }
+  }
+}
+
+__global__ void validateFragmentFaceCoverageKernel(
+    uint32_t faceCount,
+    uint32_t fragmentCount,
+    const uint32_t *faceFragmentA,
+    const uint32_t *faceFragmentB,
+    const uint32_t *seenSides,
+    unsigned long long *invalid) {
+  const uint32_t sideId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (sideId >= 2u * faceCount) return;
+  const uint32_t face = sideId >> 1u;
+  const uint32_t owner = (sideId & 1u) == 0u ? faceFragmentA[face] : faceFragmentB[face];
+  const bool expected = owner < fragmentCount;
+  if (expected != (seenSides[sideId] != 0u)) {
+    reportTopologyError(invalid, TopologyErrorFragmentFace, sideId);
+  }
+}
 } // namespace
 
 class RVD::Implementation {
@@ -513,9 +616,7 @@ public:
               return false;
             }
             const glm::vec3 domainSize = lloydDomain.domainMax - lloydDomain.domainMin;
-            const double meanSpacing = std::cbrt(
-                double(domainSize.x) * double(domainSize.y) * double(domainSize.z) /
-                double(lloydDomain.count));
+            const double meanSpacing = std::cbrt(double(domainSize.x) * double(domainSize.y) * double(domainSize.z) / double(lloydDomain.count));
             const double lloydConvergenceTolerance = 1e-4 * meanSpacing;
 
             uint32_t movedCount = 0;
@@ -553,11 +654,21 @@ public:
 
     if (!baseDomainReady) {
       if (!stage([&] {
-            return prepareBaseDomain(effectiveInput, baseDomain) &&
-                buildBaseCells(effectiveInput, config, baseDomain, stream);
+            return prepareBaseDomain(effectiveInput, baseDomain) && buildBaseCells(effectiveInput, config, baseDomain, stream);
           })) {
         return false;
       }
+    }
+
+    if (!stage([&] {
+          const uint32_t initial = RvdGeneratedVertexIdBit;
+          return baseDomain.devGeneratedVertexCursor.allocate(1u) &&
+              cudaUtils::cudaCheck(
+                  cudaMemcpyAsync(baseDomain.devGeneratedVertexCursor.get(), &initial,
+                                  sizeof(uint32_t), cudaMemcpyHostToDevice, stream),
+                  "initialize generated vertex cursor");
+        })) {
+      return false;
     }
 
     BaseFaceTopology faceTopology;
@@ -570,9 +681,11 @@ public:
 
     std::vector<ModelRestriction> models;
     if (!stage([&] {
-          if (!restrictModels(effectiveInput, config, geometries, baseDomain, models)) {
-            return false;
-          }
+          return restrictModels(effectiveInput, config, geometries, baseDomain, models);
+        })) {
+      return false;
+    }
+    if (!stage([&] {
           if (!canonicalizeFaceCutVertices(models, stream)) {
             std::cerr << "[RVD] face cut canonicalization failed" << std::endl;
             return false;
@@ -650,25 +763,13 @@ public:
     if (!stage([&] {
           if (!agglomerateFragments(
                   baseDomain,
-                  totalBaseFragmentFaces,
-                  candidate.devFragments.get(),
-                  candidate.devFragmentCount,
-                  candidate.devFaces.get(),
-                  candidate.devFaceCount,
-                  candidate,
+                  totalBaseFragmentFaces, candidate,
                   fragmentFacesScratch,
                   outFaceFragmentA,
                   outFaceFragmentB,
-                  outFaceAreasA,
-                  outFaceAreasB,
-                  outFaceAreaVectorsA,
-                  outFaceAreaVectorsB,
-                  outFaceMomentsA,
-                  outFaceMomentsB,
-                  outFaceTypes,
+                  outFaceAreas, outFaceAreaVectors, outFaceMoments, outFaceTypes,
                   outFaceDomainFaces,
                   outFaceCount,
-                  outFragmentCellIds,
                   outFragmentOwnerModelIds,
                   outFragmentCentroids,
                   outFragmentVolumes,
@@ -741,18 +842,14 @@ private:
   friend class RVD;
 
   void clearGpuTopology() {
-    outFragmentCellIds.reset();
     outFragmentOwnerModelIds.reset();
     outFragmentCentroids.reset();
     outFragmentVolumes.reset();
     outFaceFragmentA.reset();
     outFaceFragmentB.reset();
-    outFaceAreasA.reset();
-    outFaceAreasB.reset();
-    outFaceAreaVectorsA.reset();
-    outFaceAreaVectorsB.reset();
-    outFaceMomentsA.reset();
-    outFaceMomentsB.reset();
+    outFaceAreas.reset();
+    outFaceAreaVectors.reset();
+    outFaceMoments.reset();
     outFaceTypes.reset();
     outFaceDomainFaces.reset();
     outFaceLoopOffsets.reset();
@@ -760,6 +857,8 @@ private:
     outLoopVertices.reset();
     outCellFragmentOffsets.reset();
     outCellFragments.reset();
+    outFragmentFaceOffsets.reset();
+    outFragmentFaceSides.reset();
     outBoundaryFaceIndices.reset();
     outContactCouplingFaceA.reset();
     outContactCouplingFragmentA.reset();
@@ -768,7 +867,6 @@ private:
     outContactCouplingAreas.reset();
     outFragmentToSpaceIndex.reset();
     outSpaceToFragmentIndex.reset();
-    outSeedToSpaceIndex.reset();
     outFragmentCount = 0;
     outFaceCount = 0;
     outLoopCount = 0;
@@ -778,7 +876,6 @@ private:
     outContactCount = 0;
     outSpaceFragmentCount = 0;
     outSeedCount = 0;
-    outHasUniqueSeedToSpaceMapping = false;
   }
 
   bool publishDerivedTopology(uint32_t seedCount) {
@@ -819,6 +916,42 @@ private:
 
     if (outFragmentCount == 0u || seedCount == 0u) return true;
 
+    {
+      cudaUtils::CudaBuffer<uint32_t> counts, offsets, cursor;
+      if (!counts.allocate(outFragmentCount) ||
+          !offsets.allocate(size_t(outFragmentCount) + 1u) ||
+          !rvdHost::zero(counts.get(), size_t(outFragmentCount) * sizeof(uint32_t), stream,
+                         "clear fragment face side counts")) {
+        return false;
+      }
+      countFragmentFaceSidesKernel<<<
+          rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
+          outFaceCount, outFaceFragmentA.get(), outFaceFragmentB.get(),
+          outFragmentCount, counts.get());
+      if (!rvdHost::checkLaunch("launch countFragmentFaceSidesKernel") ||
+          !rvdHost::inclusiveSum(counts.get(), offsets.get() + 1u, int(outFragmentCount), scratch, stream) ||
+          !cudaUtils::cudaCheck(cudaMemsetAsync(offsets.get(), 0, sizeof(uint32_t), stream),
+                                "initialize fragment face offsets")) {
+        return false;
+      }
+      uint32_t sideCount = 0u;
+      if (!rvdHost::readAt(sideCount, offsets.get(), outFragmentCount, stream,
+                           "read fragment face side count") ||
+          !outFragmentFaceSides.allocate(sideCount) ||
+          !cursor.allocate(outFragmentCount)) {
+        return false;
+      }
+      initializeFragmentFaceCursorKernel<<<
+          rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
+          outFragmentCount, offsets.get(), cursor.get());
+      scatterFragmentFaceSidesKernel<<<
+          rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
+          outFaceCount, outFaceFragmentA.get(), outFaceFragmentB.get(),
+          outFragmentCount, cursor.get(), outFragmentFaceSides.get());
+      if (!rvdHost::checkLaunch("launch scatterFragmentFaceSidesKernel")) return false;
+      outFragmentFaceOffsets = std::move(offsets);
+    }
+
     if (outCellFragmentOffsets.size() != size_t(seedCount) + 1u ||
         outCellFragments.size() != outCellMembershipCount) {
       std::cerr << "[RVD] cell fragment membership table is inconsistent"
@@ -857,29 +990,6 @@ private:
       return false;
     }
 
-    cudaUtils::CudaBuffer<uint32_t> multipleCount;
-    if (!outSeedToSpaceIndex.allocate(seedCount) ||
-        !multipleCount.allocate(1) ||
-        !rvdHost::zero(
-            multipleCount.get(), sizeof(uint32_t), stream,
-            "clear seed space multiple count")) {
-      return false;
-    }
-    emitSeedSpaceMappingKernel<<<
-        rvdHost::blockCount(seedCount), rvdHost::BlockSize, 0, stream>>>(
-        seedCount, outCellFragmentOffsets.get(), outCellFragments.get(),
-        outFragmentOwnerModelIds.get(), outFragmentToSpaceIndex.get(),
-        outSeedToSpaceIndex.get(), multipleCount.get());
-    if (!rvdHost::checkLaunch("launch emitSeedSpaceMappingKernel")) {
-      return false;
-    }
-    uint32_t multiple = 0;
-    if (!rvdHost::readAt(
-            multiple, multipleCount.get(), 0, stream,
-            "read seed space multiple count")) {
-      return false;
-    }
-    outHasUniqueSeedToSpaceMapping = multiple == 0u;
     outSpaceFragmentCount = spaceFragmentCount;
     outSeedCount = seedCount;
     return true;
@@ -912,26 +1022,23 @@ private:
           outFaceCount, outLoopCount, outLoopVertexCount,
           outFaceLoopOffsets.get(), outLoopVertexOffsets.get(),
           reinterpret_cast<const double3 *>(outLoopVertices.get()),
-          outFaceAreasA.get(),
-          reinterpret_cast<const double3 *>(outFaceAreaVectorsA.get()),
-          reinterpret_cast<const double3 *>(outFaceMomentsA.get()),
+          outFaceAreas.get(),
+          reinterpret_cast<const double3 *>(outFaceAreaVectors.get()),
+          reinterpret_cast<const double3 *>(outFaceMoments.get()),
           invalid.get());
       validatePublishedFacesKernel<<<
           rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
           outFaceCount, outFragmentCount,
           outFaceFragmentA.get(), outFaceFragmentB.get(),
-          outFaceAreasA.get(), outFaceAreasB.get(),
-          reinterpret_cast<const double3 *>(outFaceAreaVectorsA.get()),
-          reinterpret_cast<const double3 *>(outFaceAreaVectorsB.get()),
-          reinterpret_cast<const double3 *>(outFaceMomentsA.get()),
-          reinterpret_cast<const double3 *>(outFaceMomentsB.get()),
+          outFaceAreas.get(),
+          reinterpret_cast<const double3 *>(outFaceAreaVectors.get()),
+          reinterpret_cast<const double3 *>(outFaceMoments.get()),
           outFaceTypes.get(), invalid.get());
     }
     if (outFragmentCount > 0u) {
       validatePublishedFragmentsKernel<<<
           rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-          outFragmentCount, seedCount,
-          outFragmentCellIds.get(),
+          outFragmentCount,
           reinterpret_cast<const double3 *>(outFragmentCentroids.get()),
           outFragmentVolumes.get(), invalid.get());
     }
@@ -942,6 +1049,48 @@ private:
           outBoundaryFaceIndices.get(), outFaceTypes.get(), invalid.get());
     }
 
+    cudaUtils::CudaBuffer<uint32_t> seenSides;
+    if (outFragmentCount > 0u) {
+      if (outFragmentFaceOffsets.size() != size_t(outFragmentCount) + 1u ||
+          outFaceCount > std::numeric_limits<uint32_t>::max() / 2u ||
+          outFragmentFaceSides.size() >
+              size_t(std::numeric_limits<uint32_t>::max()) ||
+          outFragmentFaceSides.size() > size_t(2u) * outFaceCount) {
+        std::cerr << "[RVD] published fragment face table is inconsistent"
+                  << std::endl;
+        return false;
+      }
+      const uint32_t fragmentFaceSideCount =
+          uint32_t(outFragmentFaceSides.size());
+      if (!seenSides.allocate(2u * outFaceCount) ||
+          !rvdHost::zero(
+              seenSides.get(), size_t(2u * outFaceCount) * sizeof(uint32_t),
+              stream, "clear fragment face validation")) {
+        return false;
+      }
+      validateFragmentFaceOffsetsKernel<<<
+          rvdHost::blockCount(outFragmentCount + 1u), rvdHost::BlockSize, 0, stream>>>(
+          outFragmentCount, fragmentFaceSideCount,
+          outFragmentFaceOffsets.get(), invalid.get());
+      if (fragmentFaceSideCount > 0u) {
+        validateFragmentFaceSidesKernel<<<
+            rvdHost::blockCount(fragmentFaceSideCount), rvdHost::BlockSize, 0, stream>>>(
+            fragmentFaceSideCount, outFaceCount, outFragmentCount,
+            outFragmentFaceSides.get(), outFaceFragmentA.get(),
+            outFaceFragmentB.get(), seenSides.get(), invalid.get());
+      }
+      validateFragmentFaceCsrKernel<<<
+          rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
+          outFragmentCount, outFaceCount, fragmentFaceSideCount,
+          outFragmentFaceOffsets.get(), outFragmentFaceSides.get(),
+          outFaceFragmentA.get(), outFaceFragmentB.get(), invalid.get());
+      if (outFaceCount > 0u) {
+        validateFragmentFaceCoverageKernel<<<
+            rvdHost::blockCount(2u * outFaceCount), rvdHost::BlockSize, 0, stream>>>(
+            outFaceCount, outFragmentCount, outFaceFragmentA.get(),
+            outFaceFragmentB.get(), seenSides.get(), invalid.get());
+      }
+    }
 
     cudaUtils::CudaBuffer<uint32_t> seenFragments;
     if (seedCount > 0u && outFragmentCount > 0u) {
@@ -961,14 +1110,15 @@ private:
           outFragmentCount, seenFragments.get(), invalid.get());
     }
 
-    if (seedCount > 0u || outSpaceFragmentCount > 0u) {
-      const uint32_t limit =
-          seedCount > outSpaceFragmentCount ? seedCount : outSpaceFragmentCount;
-      validateSeedMappingKernel<<<
-          rvdHost::blockCount(limit), rvdHost::BlockSize, 0, stream>>>(
-          seedCount, outSpaceFragmentCount, outFragmentCount,
-          outSeedToSpaceIndex.get(), outSpaceToFragmentIndex.get(),
-          outFragmentToSpaceIndex.get(), invalid.get());
+    if (outSpaceFragmentCount > 0u || outFragmentCount > 0u) {
+      const uint32_t maxCount =
+          outSpaceFragmentCount > outFragmentCount
+              ? outSpaceFragmentCount : outFragmentCount;
+      validateSpaceMappingKernel<<<
+          rvdHost::blockCount(maxCount), rvdHost::BlockSize, 0, stream>>>(
+          outSpaceFragmentCount, outFragmentCount,
+          outSpaceToFragmentIndex.get(), outFragmentToSpaceIndex.get(),
+          outFragmentOwnerModelIds.get(), invalid.get());
     }
 
     unsigned long long hostInvalid[2] = {0ull, ~0ull};
@@ -988,7 +1138,8 @@ private:
         case TopologyErrorFaceLoop: name = "face-loop"; break;
         case TopologyErrorBoundary: name = "boundary"; break;
         case TopologyErrorCellCsr: name = "cell-csr"; break;
-        case TopologyErrorSeedMapping: name = "seed-mapping"; break;
+        case TopologyErrorSpaceMapping: name = "space-mapping"; break;
+        case TopologyErrorFragmentFace: name = "fragment-face"; break;
         default: break;
       }
       std::cerr << "[RVD] published topology validation failed category="
@@ -1000,50 +1151,12 @@ private:
   }
 
   bool finalizeTopology(uint32_t seedCount) {
-    const uint32_t faceCount = outFaceCount;
-    if (outLoopCount > 0u && outLoopVertexOffsets.size() < size_t(outLoopCount) + 1u) {
+    if ((outLoopCount > 0u && outLoopVertexOffsets.size() != size_t(outLoopCount) + 1u) ||
+        (outFaceCount > 0u && outFaceLoopOffsets.size() != size_t(outFaceCount) + 1u)) {
       return false;
     }
-    if (faceCount > 0u && outFaceLoopOffsets.size() < size_t(faceCount) + 1u) {
-      return false;
-    }
-
-    uint32_t faceLoopTotal = 0u;
-    uint32_t loopVertexTotal = 0u;
-    if (faceCount > 0u &&
-        !rvdHost::readAt(
-            faceLoopTotal, outFaceLoopOffsets.get(), faceCount, stream,
-            "read final face loop total")) {
-      return false;
-    }
-    if (outLoopCount > 0u &&
-        !rvdHost::readAt(
-            loopVertexTotal, outLoopVertexOffsets.get(), outLoopCount, stream,
-            "read final loop vertex total")) {
-      return false;
-    }
-    if (faceLoopTotal != outLoopCount || loopVertexTotal != outLoopVertexCount) {
-      std::cerr << "[RVD] final loop table mismatch faces=" << faceCount
-                << " loops=" << faceLoopTotal << "/" << outLoopCount
-                << " vertices=" << loopVertexTotal << "/" << outLoopVertexCount
-                << std::endl;
-      return false;
-    }
-    if (!cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "publish RVD CUDA topology")) {
-      clearGpuTopology();
-      return false;
-    }
-
-    if (!publishDerivedTopology(seedCount)) {
-      clearGpuTopology();
-      return false;
-    }
-    if (!validatePublishedTopology(seedCount)) {
-      clearGpuTopology();
-      return false;
-    }
-    return cudaUtils::cudaCheck(
-        cudaStreamSynchronize(stream), "publish RVD derived topology");
+    return publishDerivedTopology(seedCount) &&
+           validatePublishedTopology(seedCount);
   }
 
   static bool validateInput(const RVDInput &input, std::string &reason) {
@@ -1096,25 +1209,23 @@ private:
   cudaStream_t stream = nullptr;
   bool initialized = false;
 
-  cudaUtils::CudaBuffer<uint32_t> outFragmentCellIds;
   cudaUtils::CudaBuffer<uint32_t> outFragmentOwnerModelIds;
   cudaUtils::CudaBuffer<glm::dvec3> outFragmentCentroids;
   cudaUtils::CudaBuffer<double> outFragmentVolumes;
   cudaUtils::CudaBuffer<uint32_t> outFaceFragmentA;
   cudaUtils::CudaBuffer<uint32_t> outFaceFragmentB;
-  cudaUtils::CudaBuffer<double> outFaceAreasA;
-  cudaUtils::CudaBuffer<double> outFaceAreasB;
-  cudaUtils::CudaBuffer<glm::dvec3> outFaceAreaVectorsA;
-  cudaUtils::CudaBuffer<glm::dvec3> outFaceAreaVectorsB;
-  cudaUtils::CudaBuffer<glm::dvec3> outFaceMomentsA;
-  cudaUtils::CudaBuffer<glm::dvec3> outFaceMomentsB;
-  cudaUtils::CudaBuffer<uint8_t> outFaceTypes;
+  cudaUtils::CudaBuffer<double> outFaceAreas;
+    cudaUtils::CudaBuffer<glm::dvec3> outFaceAreaVectors;
+    cudaUtils::CudaBuffer<glm::dvec3> outFaceMoments;
+    cudaUtils::CudaBuffer<uint8_t> outFaceTypes;
   cudaUtils::CudaBuffer<uint32_t> outFaceDomainFaces;
   cudaUtils::CudaBuffer<uint32_t> outFaceLoopOffsets;
   cudaUtils::CudaBuffer<uint32_t> outLoopVertexOffsets;
   cudaUtils::CudaBuffer<glm::dvec3> outLoopVertices;
   cudaUtils::CudaBuffer<uint32_t> outCellFragmentOffsets;
   cudaUtils::CudaBuffer<uint32_t> outCellFragments;
+  cudaUtils::CudaBuffer<uint32_t> outFragmentFaceOffsets;
+  cudaUtils::CudaBuffer<uint32_t> outFragmentFaceSides;
   cudaUtils::CudaBuffer<uint32_t> outBoundaryFaceIndices;
   cudaUtils::CudaBuffer<uint32_t> outContactCouplingFaceA;
   cudaUtils::CudaBuffer<uint32_t> outContactCouplingFragmentA;
@@ -1123,8 +1234,6 @@ private:
   cudaUtils::CudaBuffer<double> outContactCouplingAreas;
   cudaUtils::CudaBuffer<uint32_t> outFragmentToSpaceIndex;
   cudaUtils::CudaBuffer<uint32_t> outSpaceToFragmentIndex;
-  cudaUtils::CudaBuffer<uint32_t> outSeedToSpaceIndex;
-
   uint32_t outFragmentCount = 0;
   uint32_t outFaceCount = 0;
   uint32_t outLoopCount = 0;
@@ -1134,8 +1243,7 @@ private:
   uint32_t outContactCount = 0;
   uint32_t outSpaceFragmentCount = 0;
   uint32_t outSeedCount = 0;
-  bool outHasUniqueSeedToSpaceMapping = false;
-};
+  };
 
 RVD::RVD() : implementation(std::make_unique<Implementation>()) {}
 RVD::~RVD() = default;
@@ -1150,10 +1258,6 @@ bool RVD::build(const RVDInput &input, const RVDConfig &config, RVDResult &resul
 
 void RVD::cleanup() {
   implementation->cleanup();
-}
-
-const uint32_t *RVD::fragmentCellIdsCuda() const {
-  return implementation->outFragmentCellIds.get();
 }
 
 const uint32_t *RVD::fragmentOwnerModelIdsCuda() const {
@@ -1176,28 +1280,16 @@ const uint32_t *RVD::faceFragmentBCuda() const {
   return implementation->outFaceFragmentB.get();
 }
 
-const double *RVD::faceAreasACuda() const {
-  return implementation->outFaceAreasA.get();
+const double *RVD::faceAreasCuda() const {
+  return implementation->outFaceAreas.get();
 }
 
-const double *RVD::faceAreasBCuda() const {
-  return implementation->outFaceAreasB.get();
+const glm::dvec3 *RVD::faceAreaVectorsCuda() const {
+  return implementation->outFaceAreaVectors.get();
 }
 
-const glm::dvec3 *RVD::faceAreaVectorsACuda() const {
-  return implementation->outFaceAreaVectorsA.get();
-}
-
-const glm::dvec3 *RVD::faceAreaVectorsBCuda() const {
-  return implementation->outFaceAreaVectorsB.get();
-}
-
-const glm::dvec3 *RVD::faceMomentsACuda() const {
-  return implementation->outFaceMomentsA.get();
-}
-
-const glm::dvec3 *RVD::faceMomentsBCuda() const {
-  return implementation->outFaceMomentsB.get();
+const glm::dvec3 *RVD::faceMomentsCuda() const {
+  return implementation->outFaceMoments.get();
 }
 
 const uint8_t *RVD::faceTypesCuda() const {
@@ -1226,6 +1318,14 @@ const uint32_t *RVD::cellFragmentOffsetsCuda() const {
 
 const uint32_t *RVD::cellFragmentsCuda() const {
   return implementation->outCellFragments.get();
+}
+
+const uint32_t *RVD::fragmentFaceOffsetsCuda() const {
+  return implementation->outFragmentFaceOffsets.get();
+}
+
+const uint32_t *RVD::fragmentFaceSidesCuda() const {
+  return implementation->outFragmentFaceSides.get();
 }
 
 const uint32_t *RVD::boundaryFaceIndicesCuda() const {
@@ -1260,10 +1360,6 @@ const uint32_t *RVD::spaceToFragmentIndexCuda() const {
   return implementation->outSpaceToFragmentIndex.get();
 }
 
-const uint32_t *RVD::seedToSpaceIndexCuda() const {
-  return implementation->outSeedToSpaceIndex.get();
-}
-
 uint32_t RVD::fragmentCountCuda() const {
   return implementation->outFragmentCount;
 }
@@ -1296,8 +1392,5 @@ uint32_t RVD::seedCountCuda() const {
   return implementation->outSeedCount;
 }
 
-bool RVD::hasUniqueSeedToSpaceMapping() const {
-  return implementation->outHasUniqueSeedToSpaceMapping;
-}
-
 } // namespace voronoi
+

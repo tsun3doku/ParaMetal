@@ -25,7 +25,7 @@ const char *restrictionFailureName(uint32_t code) {
 }
 
 using DeviceTriangle = cudaGeometry::DeviceTriangle;
-using rvdDevice::ClipVertexProvenance;
+using rvdDevice::ClipVertexIndices;
 using rvdDevice::ConvexCell;
 using rvdDevice::CellClipOverflowWorkspace;
 using rvdDevice::ConvexCellOverflowStorage;
@@ -35,7 +35,7 @@ using rvdDevice::NoPlaneNeighbor;
 using rvdDevice::PlaneClippedSegment;
 using rvdDevice::clipTriangleToCellSegments;
 using rvdDevice::determinant3Double;
-using rvdDevice::planeEvaluateFilteredExact;
+using cudaRobust::planeEvaluateFilteredExact;
 using cudaMath::finite3;
 using rvdDevice::integrateCell;
 using rvdDevice::integratePolygonArea;
@@ -76,6 +76,7 @@ struct RestrictedDeviceOutput {
   RestrictedSurface *outSurfaces = nullptr;
   double3 *outSurfaceNormals = nullptr;
   double3 *outRestrictedVertices = nullptr;
+  RestrictedVertexIndices *outRestrictedVertexKeys = nullptr;
   const uint32_t *restrictedPlaneOffsets = nullptr;
   double *restrictedPlaneAreas = nullptr;
   uint32_t *faceSegmentCounts = nullptr;
@@ -126,25 +127,46 @@ __device__ inline double3 toCanonical(float4 point, float3 origin, double scale)
       (double(point.z) - double(origin.z)) * scale);
 }
 
+__device__ inline uint32_t siteFromNeighborTag(int tag) {
+  if (tag >= 0) return uint32_t(tag);
+  const int domain = rvdDevice::domainFaceFromTag(tag);
+  return 0xFFFFFF00u | uint32_t(domain < 0 ? 0 : domain);
+}
+
+__device__ inline void sortSites(uint32_t sites[4]) {
+  for (int i = 1; i < 4; ++i) {
+    const uint32_t value = sites[i];
+    int j = i - 1;
+    while (j >= 0 && sites[j] > value) { sites[j + 1] = sites[j]; --j; }
+    sites[j + 1] = value;
+  }
+}
+
 __device__ inline void fillFaceCutKey(
-    FaceCutVertexKey &key, const ClipVertexProvenance &provenance,
-    uint32_t triangleId, uint32_t planeBase) {
-  key.triangleId = triangleId;
-  if (provenance.triangleVertexB != InvalidId) {
-    key.cadEdgeVertexA = provenance.triangleVertexA;
-    key.cadEdgeVertexB = provenance.triangleVertexB;
-  } else {
+    RestrictedVertexIndices &key, const ClipVertexIndices &provenance,
+    uint32_t runtimeModelId, uint32_t cellId, uint32_t triangleId,
+    const int *planeNeighborIds) {
+  key = RestrictedVertexIndices{};
+  key.runtimeModelId = runtimeModelId;
+  if (provenance.triangleVertexB == InvalidId && provenance.triangleVertexA != InvalidId) {
     key.cadVertexId = provenance.triangleVertexA;
+    return;
   }
-  if (provenance.planeA != InvalidId) {
-    key.basePlaneA = planeBase + provenance.planeA;
+  if (provenance.triangleVertexB != InvalidId) {
+    key.cadEdgeVertexA = min(provenance.triangleVertexA, provenance.triangleVertexB);
+    key.cadEdgeVertexB = max(provenance.triangleVertexA, provenance.triangleVertexB);
+  } else {
+    key.cadTriangleId = triangleId;
   }
-  if (provenance.planeB != InvalidId) {
-    key.basePlaneB = planeBase + provenance.planeB;
+  uint32_t sites[4] = {cellId, InvalidId, InvalidId, InvalidId};
+  uint32_t siteCount = 1u;
+  const uint32_t planes[3] = {provenance.planeA, provenance.planeB, provenance.planeC};
+  for (int i = 0; i < 3; ++i) {
+    if (planes[i] == InvalidId || planeNeighborIds == nullptr || siteCount >= 4u) continue;
+    sites[siteCount++] = siteFromNeighborTag(planeNeighborIds[planes[i]]);
   }
-  if (provenance.planeC != InvalidId) {
-    key.basePlaneC = planeBase + provenance.planeC;
-  }
+  sortSites(sites);
+  for (int i = 0; i < 4; ++i) key.baseSites[i] = sites[i];
 }
 
 
@@ -481,6 +503,7 @@ __device__ bool emitSurfacePatch(
     double3 v2D,
     const double3 *polygon,
     int polygonCount,
+    const ClipVertexIndices *polygonProvenance,
     const PlaneClippedSegment *planeSegments,
     int planeSegmentCount,
     const RestrictedDeviceInput &input,
@@ -489,6 +512,9 @@ __device__ bool emitSurfacePatch(
     RestrictedCellWork &work) {
   double3 triangleCross = make_double3(0.0, 0.0, 0.0);
   double triangleNormalLength = 0.0;
+  const uint32_t vertexDst = output.planarVertexOffsets != nullptr
+      ? output.planarVertexOffsets[seedId] + work.planarVertexCount
+      : 0u;
   if (surfaceOnly) {
     triangleCross = cross3(sub3(v1D, v0D), sub3(v2D, v0D));
     triangleNormalLength = sqrt(dot3(triangleCross, triangleCross));
@@ -518,9 +544,13 @@ __device__ bool emitSurfacePatch(
       const uint32_t dst =
           output.faceSegmentOffsets[slot] + work.planeSegmentCursor[plane]++;
 
+      const uint32_t localA = planeSegments[s].vertexA;
+      const uint32_t localB = planeSegments[s].vertexB;
       FaceBoundarySegment segment{};
-      segment.a = cudaGeometry::canonicalToWorld(planeSegments[s].a, input.domainMin, invBaseScale);
-      segment.b = cudaGeometry::canonicalToWorld(planeSegments[s].b, input.domainMin, invBaseScale);
+      segment.a = cudaGeometry::canonicalToWorld(polygon[localA], input.domainMin, invBaseScale);
+      segment.b = cudaGeometry::canonicalToWorld(polygon[localB], input.domainMin, invBaseScale);
+      segment.vertexA = vertexDst + localA;
+      segment.vertexB = vertexDst + localB;
       segment.planeNormal = triangleNormalLength > 0.0
           ? make_double3(
                 triangleCross.x / triangleNormalLength,
@@ -538,17 +568,12 @@ __device__ bool emitSurfacePatch(
       if (coplanar) {
         segment.segmentType = uint32_t(FaceCutSegmentType::Coplanar);
       }
-      fillFaceCutKey(segment.keyA, planeSegments[s].provenanceA, triangleId, planeBase);
-      fillFaceCutKey(segment.keyB, planeSegments[s].provenanceB, triangleId, planeBase);
       output.outFaceSegments[dst] = segment;
     }
   }
 
   if (output.planarPatchOffsets != nullptr) {
     const uint32_t patchDst = output.planarPatchOffsets[seedId] + work.planarPatchCount;
-    const uint32_t vertexDst = output.planarVertexOffsets != nullptr
-        ? output.planarVertexOffsets[seedId] + work.planarVertexCount
-        : 0u;
 
     if (!(triangleNormalLength > 0.0) || !isfinite(triangleNormalLength)) {
       failCell(seedId, RVDStatus::NonFiniteGeometry, output);
@@ -572,6 +597,14 @@ __device__ bool emitSurfacePatch(
     if (output.outRestrictedVertices != nullptr) {
       for (int v = 0; v < polygonCount; ++v) {
         output.outRestrictedVertices[vertexDst + v] = polygon[v];
+      }
+    }
+    if (output.outRestrictedVertexKeys != nullptr) {
+      for (int v = 0; v < polygonCount; ++v) {
+        RestrictedVertexIndices key{};
+        fillFaceCutKey(key, polygonProvenance[v], input.winding.runtimeModelId,
+                       work.seedId, uint32_t(triangleIndex), work.cell.planeNeighborIds);
+        output.outRestrictedVertexKeys[vertexDst + v] = key;
       }
     }
   }
@@ -687,9 +720,10 @@ __device__ bool processTriangle(
   }
 
   double3 polygon[MaxClippedPolygonVertices];
+  ClipVertexIndices polygonProvenance[MaxClippedPolygonVertices];
   PlaneClippedSegment planeSegments[MaxTrianglePlaneSegments];
   int planeSegmentCount = 0;
-  ClipVertexProvenance inputProvenance[3];
+  ClipVertexIndices inputProvenance[3];
   if (input.triangleVertexIds != nullptr) {
     const uint3 vertexIds = input.triangleVertexIds[triangleIndex];
     inputProvenance[0].triangleVertexA = vertexIds.x;
@@ -699,7 +733,7 @@ __device__ bool processTriangle(
   const int polygonCount = clipTriangleToCellSegments(
       v0D, v1D, v2D, work.cell, work.basePlaneCount, polygon,
       MaxClippedPolygonVertices, planeSegments, &planeSegmentCount,
-      MaxTrianglePlaneSegments, inputProvenance);
+      MaxTrianglePlaneSegments, inputProvenance, polygonProvenance);
   if (polygonCount < 0) {
     failCell(seedId, planeSegmentCount >= MaxTrianglePlaneSegments
         ? RVDStatus::SegmentOverflow
@@ -718,7 +752,7 @@ __device__ bool processTriangle(
       work.surfacePatchArea += area;
       if (!emitSurfacePatch(
               seedId, triangleIndex, v0D, v1D, v2D, polygon,
-              polygonCount,
+              polygonCount, polygonProvenance,
               planeSegments, planeSegmentCount, input, output, surfaceOnly,
               work)) {
         return false;
@@ -1169,6 +1203,7 @@ struct RestrictionPassBuffers {
   cudaUtils::CudaBuffer<RestrictedSurface> surfaces;
   cudaUtils::CudaBuffer<double3> surfaceNormals;
   cudaUtils::CudaBuffer<double3> restrictedVertices;
+  cudaUtils::CudaBuffer<RestrictedVertexIndices> restrictedVertexKeys;
   cudaUtils::CudaBuffer<FaceBoundarySegment> faceSegments;
 };
 
@@ -1333,7 +1368,9 @@ bool allocateSurfaceBuffers(const RestrictionTotals &totals, RestrictionPassBuff
        !buffers.surfaceNormals.allocate(totals.patches))) {
     return false;
   }
-  if (totals.vertices > 0 && !buffers.restrictedVertices.allocate(totals.vertices)) {
+  if (totals.vertices > 0 &&
+      (!buffers.restrictedVertices.allocate(totals.vertices) ||
+       !buffers.restrictedVertexKeys.allocate(totals.vertices))) {
     return false;
   }
   if (totals.faceSegments > 0 && !buffers.faceSegments.allocate(totals.faceSegments)) {
@@ -1355,6 +1392,7 @@ RestrictedDeviceOutput makeWritePassOutput(
   output.outSurfaces = buffers.surfaces.get();
   output.outSurfaceNormals = buffers.surfaceNormals.get();
   output.outRestrictedVertices = buffers.restrictedVertices.get();
+  output.outRestrictedVertexKeys = buffers.restrictedVertexKeys.get();
   output.faceSegmentOffsets = buffers.faceSegmentOffsets.get();
   output.outFaceSegments = buffers.faceSegments.get();
   output.restrictedPlaneOffsets = baseDomain.devCellPlaneOffsets.get();
@@ -1370,6 +1408,7 @@ void moveRestrictionOutputs(RestrictionPassBuffers &buffers, const RestrictionTo
   restriction.devSurfaces = std::move(buffers.surfaces);
   restriction.devSurfaceNormals = std::move(buffers.surfaceNormals);
   restriction.devRestrictedVertices = std::move(buffers.restrictedVertices);
+  restriction.devRestrictedVertexKeys = std::move(buffers.restrictedVertexKeys);
   restriction.devFaceSegmentOffsets = std::move(buffers.faceSegmentOffsets);
   restriction.devFaceSegments = std::move(buffers.faceSegments);
   restriction.totalPatches = totals.patches;

@@ -66,15 +66,13 @@ __global__ void publishVelocityGradientsKernel(
     const double h = geometry[cell].h;
     if (!(h > 0.0) || !isfinite(h)) {
         for (uint32_t component = 0u; component < 3u; ++component) {
-            gradients[size_t(cell) * 3u + component] =
-                make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            gradients[size_t(cell) * 3u + component] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
         return;
     }
     const double invH = 1.0 / h;
     for (uint32_t component = 0u; component < 3u; ++component) {
-        const float* coefficient = coefficients +
-            (size_t(cell) * 3u + component) * ReconQuadraticUnknownCount;
+        const float* coefficient = coefficients + (size_t(cell) * 3u + component) * ReconQuadraticUnknownCount;
         gradients[size_t(cell) * 3u + component] = make_float4(
             float(double(coefficient[0]) * invH),
             float(double(coefficient[1]) * invH),

@@ -444,6 +444,9 @@
     <CudaCompile Include="voronoi\cuda\RVDFragments.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
+    <CudaCompile Include="voronoi\cuda\RVDFragmentPartition.cu">
+      <Filter>Source Files</Filter>
+    </CudaCompile>
     <CudaCompile Include="voronoi\cuda\RVDAgglomeration.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
@@ -498,6 +501,7 @@
     <ClCompile Include="renderers\CFDSliceRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="renderers\CFDInterfaceRenderer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="util\GlyphText.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -691,6 +695,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="heat\HeatProbeRuntime.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="heat\HeatGmls.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="heat\HeatFluidRuntime.cpp">
@@ -1079,10 +1086,10 @@
     <None Include="shaders\cfd_slice_mesh_fill.slang">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="shaders\cfd_interface.slang"><Filter>Shaders</Filter></None>
+    <None Include="shaders\cfd_interface_vert.spv"><Filter>Shaders</Filter></None>
+    <None Include="shaders\cfd_interface_frag.spv"><Filter>Shaders</Filter></None>
     <None Include="shaders\cfd_slice_mesh_wire.slang">
-      <Filter>Shaders</Filter>
-    </None>
-    <None Include="shaders\cfd_streamlines.slang">
       <Filter>Shaders</Filter>
     </None>
     <None Include="shaders\heat_box.frag">
@@ -1366,6 +1373,9 @@
     <ClInclude Include="heat\HeatGpuStructs.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="heat\HeatGmls.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="heat\HeatSystemPlayback.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1546,6 +1556,9 @@
     <ClInclude Include="voronoi\cuda\RVDFragments.cuh">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="voronoi\cuda\RVDFragmentPartition.cuh">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="voronoi\cuda\RVDAgglomeration.cuh">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1627,6 +1640,7 @@
     <ClInclude Include="renderers\CFDSliceRenderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="renderers\CFDInterfaceRenderer.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="util\GlyphText.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2188,6 +2202,7 @@
     <ClInclude Include="cfd\CFDSliceGeometry.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="cfd\CFDInterfaceGeometry.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="project\ProjectFile.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2246,6 +2261,10 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="cuda\SpatialHash.cuh" />
+    <ClInclude Include="cuda\GMLS.cuh">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cuda\PlanarTriangulation.cuh"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
     <ClInclude Include="renderers\SubselectionRenderer.hpp">
       <Filter>Header Files</Filter>
@@ -2335,7 +2354,9 @@
     <CudaCompile Include="cfd\cuda\reconstruction\CFDReconstruction.cu" />
     <CudaCompile Include="cfd\cuda\CFDTopology.cu" />
     <CudaCompile Include="cfd\cuda\CFDSliceGeometry.cu" />
+    <CudaCompile Include="cfd\cuda\CFDInterfaceGeometry.cu" />
     <CudaCompile Include="cuda\SpatialHash.cu" />
+    <CudaCompile Include="cuda\GMLS.cu" />
     <CudaCompile Include="cfd\cuda\reconstruction\schemes\CWENOZ3.cu" />
     <CudaCompile Include="cfd\cuda\reconstruction\schemes\CTENOZ3.cu" />
   </ItemGroup>

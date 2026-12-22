@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cmath>
 
-namespace voronoi::rvdDevice {
+namespace cudaRobust {
 
 struct PredicateResult {
     double value = 0.0;
@@ -344,4 +344,4 @@ __host__ __device__ inline int det4x4ExactSign(double4 p0, double4 p1, double4 p
     return -expansionSign(lFinal, sFinal);
 }
 
-} // namespace voronoi::rvdDevice
+} // namespace cudaRobust

@@ -79,7 +79,7 @@ __device__ inline double4 canonicalBisectorPlane(
 }
 
 __device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId, float4 seedPosition, float3 seedCanonical, ConvexCell &cell) {
-  const int3 queryCell = cellIndexOf(make_float3(seedPosition.x, seedPosition.y, seedPosition.z), input.knn.grid);
+  const int3 queryCell = cellIndexOf(make_double3(seedPosition.x, seedPosition.y, seedPosition.z), input.knn.grid);
   double maxVertexDistSq = cell.maximumVertexDistanceSquared(seedCanonical);
   double maxVertexDistance = sqrt(maxVertexDistSq);
   const double canonicalScale = double(input.grid.scale);

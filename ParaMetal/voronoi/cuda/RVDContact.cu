@@ -1,7 +1,7 @@
 #include "RVDContact.cuh"
 #include "../../cuda/SpatialHash.cuh"
 #include "RVDHostUtils.cuh"
-#include "RVDPredicates.cuh"
+#include "../../cuda/RobustPredicates.cuh"
 #include "../../cuda/CudaBuffer.cuh"
 
 #include <algorithm>
@@ -721,8 +721,8 @@ static __device__ inline SubtractionStatus subtractConvexObstacle(
       if (outCount >= 3) {
         bool allCollinear = true;
         for (int i = 2; i < outCount; ++i) {
-          const rvdDevice::Orient2DResult orient =
-              rvdDevice::orient2dFilteredDouble(outPoly[0], outPoly[1], outPoly[i]);
+          const cudaRobust::Orient2DResult orient =
+              cudaRobust::orient2dFilteredDouble(outPoly[0], outPoly[1], outPoly[i]);
           if (orient.sign != 0) {
             allCollinear = false;
             break;
@@ -1078,7 +1078,7 @@ static __global__ void validateContactCoverageKernel(
   if (covered <= 0.0) return;
   const uint32_t face = index / 2u;
   const uint32_t side = index - face * 2u;
-  const double area = side == 0u ? faces[face].areaA : faces[face].areaB;
+  const double area = faces[face].area;
   if (!(area > 0.0) || !isfinite(area) ||
       covered > area * (1.0 + relativeTolerance)) {
     reportContactRegionError(error, face);

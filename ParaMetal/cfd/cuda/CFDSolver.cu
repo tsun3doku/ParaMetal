@@ -63,16 +63,10 @@ bool CFDSolver::bindOutput(
     return true;
 }
 
-bool CFDSolver::bindCompletionSemaphore(cudaExternalSemaphore_t semaphore) {
-    completionSemaphore = semaphore;
-    return true;
-}
-
 bool CFDSolver::bindReleaseSemaphore(cudaExternalSemaphore_t semaphore) {
     releaseSemaphore = semaphore;
     return true;
 }
-
 void CFDSolver::clearTopology() {
     reconstruction.reset();
     runtime = nullptr;
@@ -122,7 +116,6 @@ void CFDSolver::cleanup() {
     externalCanonicalFaceCount = 0u;
     externalCanonicalBoundaryFlux = nullptr;
     externalCanonicalBoundaryFaceCount = 0u;
-    completionSemaphore = nullptr;
     releaseSemaphore = nullptr;
     cudaDevice = -1;
     initialized = false;
@@ -137,14 +130,16 @@ bool CFDSolver::waitForRelease(uint64_t value) {
     }
     cudaExternalSemaphoreWaitParams waitParams{};
     waitParams.params.fence.value = value;
-    if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync( &releaseSemaphore, &waitParams, 1u, flowStream), "wait publication release") ||
-        !cudaUtils::cudaCheck(cudaStreamSynchronize(flowStream), "sync publication release")) {
+    if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync(
+            &releaseSemaphore, &waitParams, 1u, flowStream),
+            "wait publication release") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(flowStream),
+            "sync publication release")) {
         failed = true;
         return false;
     }
     return true;
 }
-
 void CFDSolver::waitForIdle() {
     if (flowStream != nullptr) {
         cudaStreamSynchronize(flowStream);
@@ -156,12 +151,9 @@ bool CFDSolver::buildTopology(
     const glm::dvec3* fragmentCentroids,
     const double* fragmentVolumes,
     const uint32_t* faceFragmentA,
-    const double* faceAreasA,
-    const double* faceAreasB,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceAreaVectorsB,
-    const glm::dvec3* faceMomentsA,
-    const glm::dvec3* faceMomentsB,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
     const uint32_t* faceLoopOffsets,
     const uint32_t* loopVertexOffsets,
     const glm::dvec3* loopVertices,
@@ -253,8 +245,7 @@ bool CFDSolver::buildTopology(
 
     if (!reconstruction.build(
             runtime, fragmentCentroids, fragmentVolumes, faceFragmentA,
-            faceAreasA, faceAreasB, faceAreaVectorsA, faceAreaVectorsB,
-            faceMomentsA, faceMomentsB, faceLoopOffsets, loopVertexOffsets,
+            faceAreas, faceAreaVectors, faceMoments, faceLoopOffsets, loopVertexOffsets,
             loopVertices, domainFaceCount, loopCount, loopVertexCount,
             stream)) {
         std::cerr << "[CFDSolver] reconstruction build failed\n";
@@ -645,7 +636,6 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
     float kinematicViscosity,
     float macroDt,
     float targetCourant,
-    uint64_t completionValue,
     uint64_t releaseWaitValue) {
     if (!initialized || runtime == nullptr || fluidNodeCount == 0u ||
         faceCount == 0u || failed) {
@@ -666,7 +656,6 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         failed = true;
         return StepOutcome::Failed;
     }
-
     if (releaseWaitValue > 0u) {
         if (releaseSemaphore == nullptr) {
             failed = true;
@@ -674,12 +663,13 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         }
         cudaExternalSemaphoreWaitParams waitParams{};
         waitParams.params.fence.value = releaseWaitValue;
-        if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync( &releaseSemaphore, &waitParams, 1u, flowStream), "wait Vulkan release")) {
+        if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync(
+                &releaseSemaphore, &waitParams, 1u, flowStream),
+                "wait Vulkan release")) {
             failed = true;
             return StepOutcome::Failed;
         }
     }
-
     if (!cudaUtils::cudaCheck(cudaEventRecord(stepStart, flowStream), "record step start event")) {
         failed = true;
         return StepOutcome::Failed;
@@ -745,19 +735,6 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         failed = true;
         return StepOutcome::Failed;
     }
-
-    if (completionValue > 0u) {
-        if (completionSemaphore == nullptr) {
-            failed = true;
-            return StepOutcome::Failed;
-        }
-        cudaExternalSemaphoreSignalParams signalParams{};
-        signalParams.params.fence.value = completionValue;
-        if (!cudaUtils::cudaCheck(cudaSignalExternalSemaphoresAsync( &completionSemaphore, &signalParams, 1u, flowStream),"signal CUDA completion")) {
-            failed = true;
-            return StepOutcome::Failed;
-        }
-    }
     if (!cudaUtils::cudaCheck(cudaEventRecord(stepEnd, flowStream), "record step end event") ||
         !cudaUtils::cudaCheck(cudaEventSynchronize(stepEnd), "sync step end event") ||
         !cudaUtils::cudaCheck(cudaEventElapsedTime(&lastStepGpuMs, stepStart, stepEnd), "measure step time")) {
@@ -768,3 +745,4 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
 }
 
 } // namespace cfd
+

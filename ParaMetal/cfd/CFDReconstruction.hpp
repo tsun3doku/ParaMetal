@@ -37,12 +37,9 @@ public:
         const glm::dvec3* fragmentCentroids,
         const double* fragmentVolumes,
         const uint32_t* faceFragmentA,
-        const double* faceAreasA,
-        const double* faceAreasB,
-        const glm::dvec3* faceAreaVectorsA,
-        const glm::dvec3* faceAreaVectorsB,
-        const glm::dvec3* faceMomentsA,
-        const glm::dvec3* faceMomentsB,
+        const double* faceAreas,
+        const glm::dvec3* faceAreaVectors,
+        const glm::dvec3* faceMoments,
         const uint32_t* faceLoopOffsets,
         const uint32_t* loopVertexOffsets,
         const glm::dvec3* loopVertices,
@@ -84,3 +81,4 @@ private:
 };
 
 } // namespace cfd
+

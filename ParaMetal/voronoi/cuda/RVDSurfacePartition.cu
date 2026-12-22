@@ -62,6 +62,7 @@ struct SurfaceModelView {
   const double3 *normals;
   const double4 *moments;
   const double3 *vertices;
+  const uint32_t *vertexIds;
   uint32_t patchCount;
   uint32_t vertexCount;
   uint32_t runtimeModelId;
@@ -462,6 +463,7 @@ __global__ void prepareSurfacePatchesKernel(
     rvdReportError(packedError, SurfacePolygonOverflow, patchId);
     return;
   }
+
   const double phaseVolume = view.moments[surface.cellId].w;
   if (phaseVolume == 0.0) return;
   if (!(phaseVolume > 0.0) || !isfinite(phaseVolume)) {
@@ -894,9 +896,10 @@ __global__ void emitSurfaceRegionsKernel(
     const SurfacePiece *pieces, uint32_t terminalCount, const double2 *terminalVertices,
     const PreparedSurfacePatch *prepared, const SurfaceModelView *views,
     const PatchClassification *classifications, const uint32_t *modelRuntimeIds,
-    double3 domainMin, double invBaseScale, const uint32_t *vertexOffsets,
+    double3 domainMin, double invBaseScale,
+    const uint32_t *vertexOffsets,
     uint32_t totalVertexCount, SurfaceRegionOutput *outputs, double3 *outVertices,
-    RvdPackedError *packedError) {
+    uint32_t *outVertexIds, uint32_t *generatedVertexCursor, RvdPackedError *packedError) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= terminalCount) return;
   const SurfacePiece piece = pieces[index];
@@ -912,14 +915,24 @@ __global__ void emitSurfaceRegionsKernel(
 
   if (piece.original != 0) {
     const SurfaceModelView &view = views[patch.modelIndex];
-    for (uint32_t v = 0; v < count; ++v)
+    for (uint32_t v = 0; v < count; ++v) {
       outVertices[vertexBase + v] = surfaceWorldVertex(view, patch, v, domainMin, invBaseScale);
+      if (outVertexIds != nullptr)
+        outVertexIds[vertexBase + v] =
+            view.vertexIds != nullptr ? view.vertexIds[patch.firstVertex + v] : InvalidId;
+    }
   } else {
     for (uint32_t v = 0; v < count; ++v) {
       outVertices[vertexBase + v] = surfaceLocalToWorld(patch, terminalVertices[piece.firstVertex + v]);
+      if (outVertexIds != nullptr) {
+        outVertexIds[vertexBase + v] = atomicAdd(generatedVertexCursor, 1u);
+      }
     }
   }
-  if (classification.flipNormal != 0) surfaceReverse(outVertices + vertexBase, count);
+  if (classification.flipNormal != 0) {
+    surfaceReverse(outVertices + vertexBase, count);
+    if (outVertexIds != nullptr) surfaceReverse(outVertexIds + vertexBase, count);
+  }
 
   SurfaceRegionOutput output{};
   output.cellId = patch.cellId;
@@ -1034,6 +1047,7 @@ bool buildSurfacePartition(
     v.normals = models[m].devSurfaceNormals.get();
     v.moments = models[m].devMoments.get();
     v.vertices = models[m].devRestrictedVertices.get();
+    v.vertexIds = models[m].devRestrictedVertexIds.get();
     v.patchCount = models[m].totalPatches;
     v.vertexCount = uint32_t(models[m].devRestrictedVertices.size());
     v.runtimeModelId = models[m].runtimeModelId;
@@ -1338,12 +1352,15 @@ bool buildSurfacePartition(
 
   cudaUtils::CudaBuffer<SurfaceRegionOutput> outputs;
   cudaUtils::CudaBuffer<double3> outVertices;
-  if (!outputs.allocate(terminalPieceCount) || !outVertices.allocate(totalRegionVertices)) return false;
+  cudaUtils::CudaBuffer<uint32_t> outVertexIds;
+  if (!outputs.allocate(terminalPieceCount) ||
+      !outVertices.allocate(totalRegionVertices) ||
+      !outVertexIds.allocate(totalRegionVertices)) return false;
 
   emitSurfaceRegionsKernel<<<rvdHost::blockCount(terminalPieceCount, SurfaceBlockSize), SurfaceBlockSize, 0, stream>>>(
       terminalPieces.get(), terminalPieceCount, terminalVertices.get(), prepared.get(), deviceViews.get(),
       classifications.get(), deviceModelRuntimeIds.get(), domainMin, invBaseScale, regionVertexOffsets.get(),
-      totalRegionVertices, outputs.get(), outVertices.get(), deviceError.get());
+      totalRegionVertices, outputs.get(), outVertices.get(), outVertexIds.get(), baseDomain.devGeneratedVertexCursor.get(), deviceError.get());
   RvdPackedError regionError = 0;
   if (!rvdHost::checkLaunch("launch emitSurfaceRegionsKernel") ||
       !rvdHost::readPackedError(deviceError, stream, regionError)) {
@@ -1358,9 +1375,11 @@ bool buildSurfacePartition(
 
   device.outputs = std::move(outputs);
   device.vertices = std::move(outVertices);
+  device.vertexIds = std::move(outVertexIds);
   device.regionCount = terminalPieceCount;
   device.vertexCount = totalRegionVertices;
   return true;
 }
 
 } // namespace voronoi
+

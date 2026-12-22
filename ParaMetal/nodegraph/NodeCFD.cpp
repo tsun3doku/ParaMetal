@@ -48,6 +48,7 @@ static NodeTypeDefinition buildCFDNode() {
             makeEnumParamDefinition(nodegraphparams::cfd::SliceAxis, "Slice Axis", "X", {"X", "Y", "Z"}),
             {nodegraphparams::cfd::SlicePosition, "Slice Position", NodeGraphParamType::Float, 0.5, 0, false, "", false},
             {nodegraphparams::cfd::ShowSliceWireframe, "Show Slice Wireframe", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
+            {nodegraphparams::cfd::ShowEmbeddedWalls, "Show Embedded Walls", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
         },
     };
 }
@@ -151,12 +152,30 @@ HashValues NodeCFD::computeOutputHashes(const NodeKernelHash& hash) const {
     uint64_t simulationHash = HashBuilder::start();
     HashBuilder::combineString(simulationHash, nodegraphtypes::CFD);
     HashNodeCache::combineSocket(simulationHash, hash, NodeGraphValueType::Volume, HashDomain::Simulation);
-    HashNodeCache::combineOptionalSocket(simulationHash, hash, NodeGraphValueType::Fluid, HashDomain::Simulation);
+
+    const FluidData* fluidViscosity = nullptr;
+    const std::size_t fluidSocketIndex = inputIndexOf(hash.node, NodeGraphValueType::Fluid);
+    if (fluidSocketIndex < hash.inputs.size() && hash.runtime.payloadRegistry) {
+        for (const NodeDataBlock* block : hash.inputs[fluidSocketIndex]) {
+            if (!block || block->dataType != payloadtypes::Fluid || block->payloadHandle.key == 0) {
+                continue;
+            }
+            const FluidData* fluid = hash.runtime.payloadRegistry->get<FluidData>(block->payloadHandle);
+            if (fluid) {
+                fluidViscosity = fluid;
+                break;
+            }
+        }
+    }
+    HashBuilder::combine(simulationHash, fluidViscosity ? 1u : 0u);
+    if (fluidViscosity) {
+        HashBuilder::combineFloat(simulationHash, fluidViscosity->kinematicViscosity);
+    }
+
     HashNodeCache::combineOptionalSocket(simulationHash, hash, NodeGraphValueType::Boundary, HashDomain::Simulation);
 
     const CFDNodeParams params = readCFDNodeParams(hash.node);
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.timeStep));
-    HashBuilder::combineFloat(simulationHash, static_cast<float>(params.targetCourant));
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.pressureIterations));
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.pressureTolerance));
     HashBuilder::combineFloat(simulationHash, static_cast<float>(params.simulationDuration));
@@ -166,8 +185,12 @@ HashValues NodeCFD::computeOutputHashes(const NodeKernelHash& hash) const {
     HashBuilder::combinePod(simulationHash, params.initialVelocity);
     HashBuilder::combine(simulationHash, static_cast<uint64_t>(params.enabled ? 1u : 0u));
 
+    uint64_t fullHash = HashBuilder::start();
+    HashBuilder::combine(fullHash, simulationHash);
+    HashBuilder::combineFloat(fullHash, static_cast<float>(params.targetCourant));
+
     HashValues values{};
-    values.full = simulationHash;
+    values.full = fullHash;
     values.simulation = simulationHash;
     return values;
 }

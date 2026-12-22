@@ -22,6 +22,7 @@ struct SurfaceRegionOutput {
 struct SurfacePartitionDevice {
   cudaUtils::CudaBuffer<SurfaceRegionOutput> outputs;
   cudaUtils::CudaBuffer<double3> vertices;
+  cudaUtils::CudaBuffer<uint32_t> vertexIds;
   uint32_t regionCount = 0u;
   uint32_t vertexCount = 0u;
 };

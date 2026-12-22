@@ -2,6 +2,9 @@
 
 #include "simgraph/SimNode.hpp"
 #include "cfd/CFDRuntime.hpp"
+
+#include "../cuda/FragmentQuery.cuh"
+
 #include "cfd/CFDSolver.hpp"
 #include "cfd/CFDSystemPlayback.hpp"
 #include "cfd/CFDBoundaryConditions.hpp"
@@ -31,30 +34,25 @@ public:
         const double* fragmentVolumes,
         const uint32_t* faceFragmentA,
         const uint32_t* faceFragmentB,
-        const double* faceAreasA,
-        const double* faceAreasB,
-        const glm::dvec3* faceAreaVectorsA,
-        const glm::dvec3* faceAreaVectorsB,
-        const glm::dvec3* faceMomentsA,
-        const glm::dvec3* faceMomentsB,
+        const double* faceAreas,
+        const glm::dvec3* faceAreaVectors,
+        const glm::dvec3* faceMoments,
         const uint8_t* faceTypes,
         const uint32_t* faceDomainFaces,
         const uint32_t* boundaryFaceIndices,
         const uint32_t* faceLoopOffsets,
         const uint32_t* loopVertexOffsets,
         const glm::dvec3* loopVertices,
-        const uint32_t* seedToSpaceIndex,
-        const uint32_t* spaceToFragmentIndex,
+        const uint32_t* inFragmentToFluid,
+        const uint32_t* inFluidToFragment,
+        const uint32_t* fragmentFaceOffsets,
+        const uint32_t* fragmentFaceSides,
         uint32_t fragmentCount,
         uint32_t faceCount,
         uint32_t loopCount,
         uint32_t loopVertexCount,
         uint32_t boundaryFaceCount,
-        uint32_t seedCount,
         uint32_t spaceFragmentCount,
-        bool hasUniqueSeedToSpaceMapping,
-        VkBuffer seedIdGridBuffer,
-        VkDeviceSize seedIdGridBufferOffset,
         float kinematicViscosity,
         const glm::vec3& initialVelocity,
         const uint32_t* domainBoundaryTypes,
@@ -67,12 +65,7 @@ public:
         uint8_t reconstructionScheme,
         int pressureIterations,
         float pressureTolerance,
-        float simulationDuration,
-        const glm::vec3& domainMin,
-        const glm::vec3& domainMax,
-        const glm::vec3& volumeGridMin,
-        const glm::ivec3& volumeGridDim,
-        float volumeGridCellSize);
+        float simulationDuration);
 
     void update(const SimTickContext& context) override;
     bool isSubmissionReady() const override;
@@ -88,7 +81,8 @@ public:
     float getSimulationTimeSeconds() const override { return simulatedTime; }
     uint32_t getTimelineFrameCount() const override;
     uint32_t getRecordedTimelineFrames() const override { return playback.getRecordedFrameCount(); }
-    uint32_t getPlaybackAvailableFrame() const override;
+    uint32_t getSimulationAvailableFrame() const override;
+    bool setTargetCourant(float value);
 
     const CFDRuntime& getRuntime() const { return runtime; }
 
@@ -96,12 +90,12 @@ public:
     VkDeviceSize streamlineVertexBufferOffset() const;
     uint32_t streamlineVertexCount() const;
 
-    VkBuffer getDisplayVelocityBuffer() const { return displayVelocityBufferHandle; }
-    VkDeviceSize getDisplayVelocityBufferOffset() const { return displayVelocityOffset; }
-    VkBuffer getDisplayGradientBuffer() const { return displayGradientBufferHandle; }
-    VkDeviceSize getDisplayGradientBufferOffset() const { return displayGradientOffset; }
-    VkBuffer getFluidCentroidBuffer() const { return fluidCentroidBuffer; }
-    VkDeviceSize getFluidCentroidBufferOffset() const { return fluidCentroidBufferOffset; }
+    VkBuffer getDisplayVelocityBuffer() const { return outVelocityBuffer; }
+    VkDeviceSize getDisplayVelocityBufferOffset() const { return outVelocityBufferOffset; }
+    VkBuffer getDisplayGradientBuffer() const { return outGradientBuffer; }
+    VkDeviceSize getDisplayGradientBufferOffset() const { return outGradientBufferOffset; }
+    VkBuffer getFluidCentroidBuffer() const { return runtime.cellCentroidBuffer(); }
+    VkDeviceSize getFluidCentroidBufferOffset() const { return 0; }
 
     bool readStreamlinePolylines(std::vector<mesh::Polyline>& polylines, std::string& outError);
 
@@ -129,7 +123,8 @@ private:
     uint32_t computeHistoryFrameCapacity() const { return computeTimelineFrameCount() + 1u; }
     void updateDisplayFrameState(const SimTickContext& context);
     bool initializePlayback();
-    bool uploadFluidField(const uint32_t* seedToSpaceIndex, const uint32_t* spaceToFragmentIndex, uint32_t seedCount, uint32_t spaceFragmentCount);
+    bool waitForPublicationRelease(cudaStream_t stream);
+    bool publishDisplayState(cudaStream_t stream);
 
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
@@ -139,27 +134,17 @@ private:
     CFDRuntime runtime;
     CFDSolver solver;
     CFDSystemPlayback playback;
-    uint32_t playbackCapacity = 0u;
     bool playbackAllocationFailed = false;
 
     std::unique_ptr<CFDStreamlineStage> streamlineStage;
-    VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize seedIdGridBufferOffset = 0;
-    VkBuffer displayVelocityBufferHandle = VK_NULL_HANDLE;
-    VkDeviceSize displayVelocityOffset = 0;
-    VkBuffer displayGradientBufferHandle = VK_NULL_HANDLE;
-    VkDeviceSize displayGradientOffset = 0;
-    VkBuffer seedToFluidNodeBuffer = VK_NULL_HANDLE;
-    VkDeviceSize seedToFluidNodeBufferOffset = 0;
-    uint32_t seedToFluidNodeCount = 0;
-    VulkanExternalBuffer streamlineSeedExternal;
-    CudaExternalBuffer streamlineSeedCuda;
-    VulkanExternalBuffer seedToFluidNodeExternal;
-    CudaExternalBuffer seedToFluidNodeCuda;
-    VkBuffer fluidCentroidBuffer = VK_NULL_HANDLE;
-    VkDeviceSize fluidCentroidBufferOffset = 0;
-    VulkanExternalBuffer fluidCentroidExternal;
-    CudaExternalBuffer fluidCentroidCuda;
+    VkBuffer outVelocityBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outVelocityBufferOffset = 0;
+    VkBuffer outGradientBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outGradientBufferOffset = 0;
+    cudaUtils::CudaBuffer<glm::vec4> d_streamlineSeeds;
+    cudaUtils::CudaBuffer<uint32_t> d_streamlineSeedFragments;
+    uint32_t streamlineSeedCount = 0;
+    fragmentQuery::DeviceFragmentGeometry fragmentGeometry;
     float streamlineStepLength = 0.0f;
 
     float kinematicViscosity = 1.516e-5f;
@@ -174,15 +159,18 @@ private:
     bool needsInitialCapture = false;
     uint32_t currentDisplayFrame = 0;
     bool currentReplayFromHistory = false;
+    bool currentHistoryUnavailable = false;
     uint32_t lastDisplayFrame = 0;
     bool lastReplayFromHistory = false;
+    bool lastHistoryUnavailable = false;
     bool displayDirty = false;
 
     std::vector<VkCommandBuffer> computeCommandBuffers;
 
     VkSemaphore cfdReadyVkSemaphore = VK_NULL_HANDLE;
     cudaExternalSemaphore_t cfdReadyCudaSemaphore = nullptr;
-    uint64_t cfdReadyCounter = 0;
+    uint64_t cfdPublicationCounter = 0;
+    uint64_t completedSimulationSteps = 0;
     uint64_t cfdPublishedValue = 0;
 
     VkSemaphore cfdVulkanReleaseVkSemaphore = VK_NULL_HANDLE;
@@ -196,3 +184,5 @@ private:
 };
 
 } // namespace cfd
+
+

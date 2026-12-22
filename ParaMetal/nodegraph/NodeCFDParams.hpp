@@ -14,6 +14,7 @@ struct CFDPreviewSettings {
     int sliceAxis = 0;
     double slicePosition = 0.5;
     bool showSliceWireframe = false;
+    bool showEmbeddedWalls = false;
 };
 
 struct CFDNodeParams {
@@ -51,4 +52,5 @@ constexpr uint32_t ShowSlice = 30;
 constexpr uint32_t SliceAxis = 31;
 constexpr uint32_t SlicePosition = 32;
 constexpr uint32_t ShowSliceWireframe = 35;
+constexpr uint32_t ShowEmbeddedWalls = 38;
 }

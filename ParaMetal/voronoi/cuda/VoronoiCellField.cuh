@@ -7,20 +7,25 @@
 #include <glm/glm.hpp>
 
 #include "KNNNeighborsKernels.cuh"
+#include "../../cuda/FragmentQuery.cuh"
 
 namespace voronoi {
 
-inline constexpr uint32_t InvalidSeed = 0xFFFFFFFFu;
-inline constexpr uint32_t SolidSeed   = 0xFFFFFFFEu;
+inline constexpr uint32_t InvalidFragmentId = 0xFFFFFFFFu;
+inline constexpr uint32_t SolidFragmentId = 0xFFFFFFFEu;
 
-bool buildSeedIdGrid(
+bool buildFragmentIdGrid(
     const DeviceKnn& knn,
-    const uint8_t* devSolidMask,
-    const std::vector<glm::vec4>& seeds,
     glm::vec3 gridMin,
     glm::ivec3 gridDim,
     float cellSize,
-    uint32_t* outSeedIds,
+    glm::vec3 domainMin,
+    glm::vec3 domainMax,
+    const uint32_t* cellFragmentOffsets,
+    const uint32_t* cellFragments,
+    const uint32_t* fragmentOwnerModelIds,
+    const fragmentQuery::DeviceFragmentGeometry& geometry,
+    uint32_t* outFragmentIds,
     cudaStream_t stream);
 
 } // namespace voronoi

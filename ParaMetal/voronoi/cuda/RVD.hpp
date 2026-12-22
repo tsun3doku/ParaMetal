@@ -45,13 +45,7 @@ struct RVDInput {
   const std::vector<glm::vec4> *seeds = nullptr;
   KNNNeighbors *seedSpatialIndex = nullptr;
   const std::array<glm::vec3, 8> *domainCorners = nullptr;
-  const std::vector<ModelGeometry> *geometries = nullptr;
-
-  uint8_t *outDevSolidMask = nullptr;
-  glm::vec3 solidMaskGridMin{};
-  glm::ivec3 solidMaskGridDim{};
-  float solidMaskCellSize = 0.0f;
-};
+  const std::vector<ModelGeometry> *geometries = nullptr;};
 
 inline constexpr uint32_t InvalidId = 0xffffffffu;
 
@@ -84,18 +78,14 @@ public:
   bool build(const RVDInput &input, const RVDConfig &config, RVDResult &result);
   void cleanup();
 
-  const uint32_t *fragmentCellIdsCuda() const;
   const uint32_t *fragmentOwnerModelIdsCuda() const;
   const glm::dvec3 *fragmentCentroidsCuda() const;
   const double *fragmentVolumesCuda() const;
   const uint32_t *faceFragmentACuda() const;
   const uint32_t *faceFragmentBCuda() const;
-  const double *faceAreasACuda() const;
-  const double *faceAreasBCuda() const;
-  const glm::dvec3 *faceAreaVectorsACuda() const;
-  const glm::dvec3 *faceAreaVectorsBCuda() const;
-  const glm::dvec3 *faceMomentsACuda() const;
-  const glm::dvec3 *faceMomentsBCuda() const;
+  const double *faceAreasCuda() const;
+  const glm::dvec3 *faceAreaVectorsCuda() const;
+  const glm::dvec3 *faceMomentsCuda() const;
   const uint8_t *faceTypesCuda() const;
   const uint32_t *faceDomainFacesCuda() const;
   const uint32_t *faceLoopOffsetsCuda() const;
@@ -103,6 +93,8 @@ public:
   const glm::dvec3 *loopVerticesCuda() const;
   const uint32_t *cellFragmentOffsetsCuda() const;
   const uint32_t *cellFragmentsCuda() const;
+  const uint32_t *fragmentFaceOffsetsCuda() const;
+  const uint32_t *fragmentFaceSidesCuda() const;
   const uint32_t *boundaryFaceIndicesCuda() const;
 
   const uint32_t *contactCouplingFaceACuda() const;
@@ -113,8 +105,6 @@ public:
 
   const uint32_t *fragmentToSpaceIndexCuda() const;
   const uint32_t *spaceToFragmentIndexCuda() const;
-  const uint32_t *seedToSpaceIndexCuda() const;
-
   uint32_t fragmentCountCuda() const;
   uint32_t faceCountCuda() const;
   uint32_t loopCountCuda() const;
@@ -123,8 +113,6 @@ public:
   uint32_t contactCouplingCountCuda() const;
   uint32_t spaceFragmentCountCuda() const;
   uint32_t seedCountCuda() const;
-  bool hasUniqueSeedToSpaceMapping() const;
-
 private:
   class Implementation;
   std::unique_ptr<Implementation> implementation;

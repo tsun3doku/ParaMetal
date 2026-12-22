@@ -133,17 +133,13 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         }
 
         std::vector<uint32_t> fragmentInstanceIds;
-        std::vector<uint32_t> fragmentSeedIds;
         std::vector<glm::dvec3> fragmentCentroids;
         std::vector<double> fragmentVolumes;
         std::vector<uint32_t> faceFragmentA;
         std::vector<uint32_t> faceFragmentB;
-        std::vector<double> faceAreasA;
-        std::vector<double> faceAreasB;
-        std::vector<glm::dvec3> faceAreaVectorsA;
-        std::vector<glm::dvec3> faceAreaVectorsB;
-        std::vector<glm::dvec3> faceMomentsA;
-        std::vector<glm::dvec3> faceMomentsB;
+        std::vector<double> faceAreas;
+        std::vector<glm::dvec3> faceAreaVectors;
+        std::vector<glm::dvec3> faceMoments;
         std::vector<uint8_t> faceTypes;
         std::vector<uint32_t> faceDomainFaces;
         std::vector<uint32_t> boundaryFaceIndices;
@@ -152,23 +148,16 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         std::vector<uint32_t> contactCouplingFaceB;
         std::vector<uint32_t> contactCouplingFragmentB;
         std::vector<double> contactCouplingAreas;
-        std::vector<uint32_t> seedToSpaceIndex;
-        std::vector<uint32_t> spaceToFragmentIndex;
-
         static_assert(sizeof(glm::dvec3) == sizeof(double3), "glm::dvec3 must pack as double3");
 
         if (!copyDeviceVector(fragmentInstanceIds, config.inFragmentOwnerModelIds, config.inFragmentCount) ||
-            !copyDeviceVector(fragmentSeedIds, config.inFragmentCellIds, config.inFragmentCount) ||
             !copyDeviceDVec3(fragmentCentroids, config.inFragmentCentroids, config.inFragmentCount) ||
             !copyDeviceVector(fragmentVolumes, config.inFragmentVolumes, config.inFragmentCount) ||
             !copyDeviceVector(faceFragmentA, config.inFaceFragmentA, config.inFaceCount) ||
             !copyDeviceVector(faceFragmentB, config.inFaceFragmentB, config.inFaceCount) ||
-            !copyDeviceVector(faceAreasA, config.inFaceAreasA, config.inFaceCount) ||
-            !copyDeviceVector(faceAreasB, config.inFaceAreasB, config.inFaceCount) ||
-            !copyDeviceDVec3(faceAreaVectorsA, config.inFaceAreaVectorsA, config.inFaceCount) ||
-            !copyDeviceDVec3(faceAreaVectorsB, config.inFaceAreaVectorsB, config.inFaceCount) ||
-            !copyDeviceDVec3(faceMomentsA, config.inFaceMomentsA, config.inFaceCount) ||
-            !copyDeviceDVec3(faceMomentsB, config.inFaceMomentsB, config.inFaceCount) ||
+            !copyDeviceVector(faceAreas, config.inFaceAreas, config.inFaceCount) ||
+            !copyDeviceDVec3(faceAreaVectors, config.inFaceAreaVectors, config.inFaceCount) ||
+            !copyDeviceDVec3(faceMoments, config.inFaceMoments, config.inFaceCount) ||
             !copyDeviceVector(faceTypes, config.inFaceTypes, config.inFaceCount) ||
             !copyDeviceVector(faceDomainFaces, config.inFaceDomainFaces, config.inFaceCount) ||
             !copyDeviceVector(boundaryFaceIndices, config.inBoundaryFaceIndices, config.inBoundaryFaceCount) ||
@@ -176,26 +165,20 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
             !copyDeviceVector(contactCouplingFragmentA, config.inContactCouplingFragmentA, config.inContactCouplingCount) ||
             !copyDeviceVector(contactCouplingFaceB, config.inContactCouplingFaceB, config.inContactCouplingCount) ||
             !copyDeviceVector(contactCouplingFragmentB, config.inContactCouplingFragmentB, config.inContactCouplingCount) ||
-            !copyDeviceVector(contactCouplingAreas, config.inContactCouplingAreas, config.inContactCouplingCount) ||
-            !copyDeviceVector(seedToSpaceIndex, config.inSeedToSpaceIndex, config.inSeedCount) ||
-            !copyDeviceVector(spaceToFragmentIndex, config.inSpaceToFragmentIndex, config.inSpaceFragmentCount)) {
+            !copyDeviceVector(contactCouplingAreas, config.inContactCouplingAreas, config.inContactCouplingCount) ) {
             std::cerr << "[HeatSystemComputeController] Failed to read published domain topology\n";
             return false;
         }
 
         if (!system.setGlobalVoronoiInput(
                 fragmentInstanceIds,
-                fragmentSeedIds,
                 fragmentCentroids,
                 fragmentVolumes,
                 faceFragmentA,
                 faceFragmentB,
-                faceAreasA,
-                faceAreasB,
-                faceAreaVectorsA,
-                faceAreaVectorsB,
-                faceMomentsA,
-                faceMomentsB,
+                faceAreas,
+                faceAreaVectors,
+                faceMoments,
                 faceTypes,
                 faceDomainFaces,
                 boundaryFaceIndices,
@@ -205,11 +188,8 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
                 contactCouplingFragmentB,
                 contactCouplingAreas,
                 config.modelLocalToWorldByModelId,
-                config.seedIdGridBuffer,
-                config.seedIdGridBufferOffset,
-                seedToSpaceIndex,
-                spaceToFragmentIndex,
-                config.hasUniqueSeedToSpaceMapping,
+                config.fragmentIdGridBuffer,
+                config.fragmentIdGridBufferOffset,
                 config.volumeGridDim)) {
             return false;
         }
@@ -592,3 +572,5 @@ const HeatSystemComputeController::Config* HeatSystemComputeController::getBuild
     const auto configIt = configuredConfigs.find(socketKey);
     return configIt != configuredConfigs.end() ? &configIt->second : nullptr;
 }
+
+

@@ -245,11 +245,6 @@ public:
             cleanup();
             return false;
         }
-        std::cerr << "[HeatGlobalSolver] AMG levels=" << amg.levelCount()
-                  << " gridComplexity=" << amg.gridComplexity()
-                  << " operatorComplexity=" << amg.operatorComplexity()
-                  << " transferComplexity=" << amg.transferComplexity()
-                  << std::endl;
 
             cudaPcg::PcgConfig initialConfig{ solverMaxIterations, solverConvergenceTolerance };
         if (!d_config.upload(&initialConfig, 1)) {

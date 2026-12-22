@@ -76,6 +76,7 @@ struct BaseCellDomain {
   cudaUtils::CudaBuffer<uint32_t> devCellPlaneOffsets;
   cudaUtils::CudaBuffer<rvdDevice::ConvexCellStorage> devBaseStates;
   cudaUtils::CudaBuffer<double4> devBaseMoments;
+  mutable cudaUtils::CudaBuffer<uint32_t> devGeneratedVertexCursor;
   cudaUtils::CudaBuffer<rvdDevice::ConvexCellOverflowStorage> devOverflowStates;
   cudaUtils::CudaBuffer<int32_t> devOverflowSlots;
   uint32_t overflowCount = 0;

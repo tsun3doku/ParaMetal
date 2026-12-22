@@ -263,10 +263,10 @@ __global__ void accumulateFaceStatsKernel(
 
   if (rootA == rootB && rootA != InvalidId) return;
 
-  if (rootA < numFragments && face.areaA > 0.0) {
+  if (rootA < numFragments && face.area > 0.0) {
     atomicAdd(&devFaceCount[rootA], 1u);
     accumulateWeightedNormalCovariance(
-        &devCovariance[rootA * 6], face.areaVectorA, face.areaA);
+        &devCovariance[rootA * 6], face.areaVector, face.area);
     if (fragments[rootA].materialId == InvalidId) {
       const double volume = fragments[rootA].volume;
       if (volume > 0.0 && isfinite(volume)) {
@@ -276,14 +276,14 @@ __global__ void accumulateFaceStatsKernel(
             fragments[rootA].centroidMoment.y * invVolume,
             fragments[rootA].centroidMoment.z * invVolume);
         atomicAdd(&devAreaOverDistance[rootA],
-                  areaOverDistance(face.areaA, face.momentA, centroid));
+                  areaOverDistance(face.area, face.moment, centroid));
       }
     }
   }
-  if (rootB < numFragments && face.areaB > 0.0) {
+  if (rootB < numFragments && face.area > 0.0) {
     atomicAdd(&devFaceCount[rootB], 1u);
     accumulateWeightedNormalCovariance(
-        &devCovariance[rootB * 6], face.areaVectorB, face.areaB);
+        &devCovariance[rootB * 6], cudaMath::mul3(face.areaVector, -1.0), face.area);
     if (fragments[rootB].materialId == InvalidId) {
       const double volume = fragments[rootB].volume;
       if (volume > 0.0 && isfinite(volume)) {
@@ -293,7 +293,7 @@ __global__ void accumulateFaceStatsKernel(
             fragments[rootB].centroidMoment.y * invVolume,
             fragments[rootB].centroidMoment.z * invVolume);
         atomicAdd(&devAreaOverDistance[rootB],
-                  areaOverDistance(face.areaB, face.momentB, centroid));
+                  areaOverDistance(face.area, face.moment, centroid));
       }
     }
   }
@@ -450,11 +450,11 @@ __global__ void evaluatePairCandidatesKernel(
   for (uint32_t idx = start; idx < end; ++idx) {
     uint32_t f = pairFaces[idx];
     const FragmentFaceGpu &face = faces[f];
-    if (!(face.areaA > 0.0) || !isfinite(face.areaA)) continue;
+    if (!(face.area > 0.0) || !isfinite(face.area)) continue;
     ++sharedFaceCount;
-    sharedArea += face.areaA;
-    const double3 &n = face.areaVectorA;
-    const double invArea = 1.0 / face.areaA;
+    sharedArea += face.area;
+    const double3 &n = face.areaVector;
+    const double invArea = 1.0 / face.area;
     sharedCov[0] += n.x * n.x * invArea;
     sharedCov[1] += n.y * n.y * invArea;
     sharedCov[2] += n.z * n.z * invArea;
@@ -522,8 +522,8 @@ __global__ void evaluatePairCandidatesKernel(
         if ((rootA == u && rootB == v) || (rootA == v && rootB == u)) {
           continue;
         }
-        const double area = side == 0u ? face.areaA : face.areaB;
-        const double3 moment = side == 0u ? face.momentA : face.momentB;
+        const double area = face.area;
+        const double3 moment = face.moment;
         sumAreaOverDistance +=
             areaOverDistance(area, moment, unionCentroid);
       }
@@ -712,8 +712,9 @@ __global__ void accumulateGroupAreaSumsKernel(
   for (int side = 0; side < 2; ++side) {
     const uint32_t fragment = side == 0 ? face.fragmentA : face.fragmentB;
     if (fragment == InvalidId) continue;
-    const double area = side == 0 ? face.areaA : face.areaB;
-    const double3 &areaVector = side == 0 ? face.areaVectorA : face.areaVectorB;
+    const double area = face.area;
+    const double3 areaVector = side == 0
+        ? face.areaVector : cudaMath::mul3(face.areaVector, -1.0);
     if (fragment >= numGroups) {
       rvdReportErrorOnce(packedError, uint32_t(RVDStatus::InvalidIndex), index);
       continue;
@@ -868,7 +869,7 @@ __global__ void emitHalfFaceKeysKernel(
       ? (parent != nullptr ? parent[face.fragmentB] : face.fragmentB)
       : InvalidId;
   const uint32_t root = side == 0u ? rootA : rootB;
-  const double area = side == 0u ? face.areaA : face.areaB;
+  const double area = face.area;
 
   halfFaceKeys[idx] =
       root < numFragments && rootA != rootB && area > 0.0
@@ -924,10 +925,11 @@ __global__ void integrateSegmentedBoundaryKernel(
     uint32_t side = val & 1u;
   const FragmentFaceGpu &face = faces[f];
 
-    double area = (side == 0) ? face.areaA : face.areaB;
+    double area = face.area;
     if (area <= 0.0) continue;
-    const double3 &areaVec = (side == 0) ? face.areaVectorA : face.areaVectorB;
-    const double3 &moment = (side == 0) ? face.momentA : face.momentB;
+    const double3 areaVec = (side == 0)
+        ? face.areaVector : cudaMath::mul3(face.areaVector, -1.0);
+    const double3 moment = face.moment;
 
     double3 x_f = cudaMath::mul3(moment, 1.0 / area);
     double3 r_f = cudaMath::sub3(x_f, ref);
@@ -964,12 +966,9 @@ __global__ void publishCompactedFacesKernel(
     const FragmentFaceGpu *inFaces,
     uint32_t *outFragmentA,
     uint32_t *outFragmentB,
-    double *outAreaA,
-    double *outAreaB,
-    glm::dvec3 *outAreaVectorA,
-    glm::dvec3 *outAreaVectorB,
-    glm::dvec3 *outMomentA,
-    glm::dvec3 *outMomentB,
+    double *outArea,
+    glm::dvec3 *outAreaVector,
+    glm::dvec3 *outMoment,
     uint8_t *outTypes,
     uint32_t *outDomainFaces) {
   const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
@@ -977,12 +976,9 @@ __global__ void publishCompactedFacesKernel(
   const FragmentFaceGpu source = inFaces[face];
   outFragmentA[face] = source.fragmentA;
   outFragmentB[face] = source.fragmentB;
-  outAreaA[face] = source.areaA;
-  outAreaB[face] = source.areaB;
-  outAreaVectorA[face] = glm::dvec3(source.areaVectorA.x, source.areaVectorA.y, source.areaVectorA.z);
-  outAreaVectorB[face] = glm::dvec3(source.areaVectorB.x, source.areaVectorB.y, source.areaVectorB.z);
-  outMomentA[face] = glm::dvec3(source.momentA.x, source.momentA.y, source.momentA.z);
-  outMomentB[face] = glm::dvec3(source.momentB.x, source.momentB.y, source.momentB.z);
+  outArea[face] = source.area;
+  outAreaVector[face] = glm::dvec3(source.areaVector.x, source.areaVector.y, source.areaVector.z);
+  outMoment[face] = glm::dvec3(source.moment.x, source.moment.y, source.moment.z);
   outTypes[face] = source.type;
   outDomainFaces[face] = source.domainFace;
 }
@@ -1050,23 +1046,17 @@ bool publishFinalFaces(
     uint32_t faceCount,
     cudaUtils::CudaBuffer<uint32_t> &outFragmentA,
     cudaUtils::CudaBuffer<uint32_t> &outFragmentB,
-    cudaUtils::CudaBuffer<double> &outAreaA,
-    cudaUtils::CudaBuffer<double> &outAreaB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outAreaVectorA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outAreaVectorB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outMomentA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outMomentB,
+    cudaUtils::CudaBuffer<double> &outArea,
+    cudaUtils::CudaBuffer<glm::dvec3> &outAreaVector,
+    cudaUtils::CudaBuffer<glm::dvec3> &outMoment,
     cudaUtils::CudaBuffer<uint8_t> &outTypes,
     cudaUtils::CudaBuffer<uint32_t> &outDomainFaces,
     cudaStream_t stream) {
   if (!outFragmentA.allocate(faceCount) ||
       !outFragmentB.allocate(faceCount) ||
-      !outAreaA.allocate(faceCount) ||
-      !outAreaB.allocate(faceCount) ||
-      !outAreaVectorA.allocate(faceCount) ||
-      !outAreaVectorB.allocate(faceCount) ||
-      !outMomentA.allocate(faceCount) ||
-      !outMomentB.allocate(faceCount) ||
+      !outArea.allocate(faceCount) ||
+      !outAreaVector.allocate(faceCount) ||
+      !outMoment.allocate(faceCount) ||
       !outTypes.allocate(faceCount) ||
       !outDomainFaces.allocate(faceCount)) {
     return false;
@@ -1076,9 +1066,9 @@ bool publishFinalFaces(
       rvdHost::blockCount(faceCount), rvdHost::BlockSize, 0, stream>>>(
       faceCount, source,
       outFragmentA.get(), outFragmentB.get(),
-      outAreaA.get(), outAreaB.get(),
-      outAreaVectorA.get(), outAreaVectorB.get(),
-      outMomentA.get(), outMomentB.get(),
+      outArea.get(),
+      outAreaVector.get(),
+      outMoment.get(),
       outTypes.get(), outDomainFaces.get());
   return rvdHost::checkLaunch("launch publishCompactedFacesKernel");
 }
@@ -1090,7 +1080,6 @@ __global__ void publishCompactedFragmentsKernel(
     const double *boundaryVolumes,
     const double3 *boundaryMoments,
     const double3 *seedPositions,
-    uint32_t *outCellIds,
     uint32_t *outOwnerModelIds,
     glm::dvec3 *outCentroids,
     double *outVolumes) {
@@ -1098,7 +1087,6 @@ __global__ void publishCompactedFragmentsKernel(
   if (fragment >= fragmentCount) return;
   const uint32_t source = newToOld[fragment];
   const DeviceFragment &input = inFragments[source];
-  outCellIds[fragment] = input.cellId;
   outOwnerModelIds[fragment] = input.materialId;
   const double volume = boundaryVolumes[fragment];
   outVolumes[fragment] = volume;
@@ -1117,13 +1105,11 @@ bool publishFinalFragments(
     const double3 *boundaryMoments,
     const double3 *seedPositions,
     uint32_t fragmentCount,
-    cudaUtils::CudaBuffer<uint32_t> &outCellIds,
     cudaUtils::CudaBuffer<uint32_t> &outOwnerModelIds,
     cudaUtils::CudaBuffer<glm::dvec3> &outCentroids,
     cudaUtils::CudaBuffer<double> &outVolumes,
     cudaStream_t stream) {
-  if (!outCellIds.allocate(fragmentCount) ||
-      !outOwnerModelIds.allocate(fragmentCount) ||
+  if (!outOwnerModelIds.allocate(fragmentCount) ||
       !outCentroids.allocate(fragmentCount) ||
       !outVolumes.allocate(fragmentCount)) {
     return false;
@@ -1133,7 +1119,7 @@ bool publishFinalFragments(
       rvdHost::blockCount(fragmentCount), rvdHost::BlockSize, 0, stream>>>(
       fragmentCount, source, newToOld,
       boundaryVolumes, boundaryMoments, seedPositions,
-      outCellIds.get(), outOwnerModelIds.get(),
+      outOwnerModelIds.get(),
       outCentroids.get(), outVolumes.get());
   return rvdHost::checkLaunch("launch publishCompactedFragmentsKernel");
 }
@@ -1143,24 +1129,16 @@ bool publishFinalFragments(
 bool agglomerateFragments(
     const BaseCellDomain &baseDomain,
     uint32_t totalBaseFragmentFaces,
-    const FragmentGpu *inputFragments,
-    uint32_t inputFragmentCount,
-    const FragmentFaceGpu *inputFaces,
-    uint32_t inputFaceCount,
-    RVDBuildScratch &result,
+    RVDBuildScratch &build,
     cudaUtils::CudaBuffer<FragmentFaceGpu> &fragmentFacesScratch,
     cudaUtils::CudaBuffer<uint32_t> &outFaceFragmentA,
     cudaUtils::CudaBuffer<uint32_t> &outFaceFragmentB,
-    cudaUtils::CudaBuffer<double> &outFaceAreasA,
-    cudaUtils::CudaBuffer<double> &outFaceAreasB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectorsA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectorsB,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMomentsA,
-    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMomentsB,
+    cudaUtils::CudaBuffer<double> &outFaceAreas,
+    cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectors,
+    cudaUtils::CudaBuffer<glm::dvec3> &outFaceMoments,
     cudaUtils::CudaBuffer<uint8_t> &outFaceTypes,
     cudaUtils::CudaBuffer<uint32_t> &outFaceDomainFaces,
     uint32_t &outFaceCount,
-    cudaUtils::CudaBuffer<uint32_t> &outFragmentCellIds,
     cudaUtils::CudaBuffer<uint32_t> &outFragmentOwnerModelIds,
     cudaUtils::CudaBuffer<glm::dvec3> &outFragmentCentroids,
     cudaUtils::CudaBuffer<double> &outFragmentVolumes,
@@ -1179,8 +1157,10 @@ bool agglomerateFragments(
   outLoopCount = 0;
   outLoopVertexCount = 0;
   outCellMembershipCount = 0;
-  const uint32_t numFragments = inputFragmentCount;
-  const uint32_t numFaces = inputFaceCount;
+  const FragmentGpu *inputFragments = build.devFragments.get();
+  const FragmentFaceGpu *inputFaces = build.devFaces.get();
+  const uint32_t numFragments = build.devFragmentCount;
+  const uint32_t numFaces = build.devFaceCount;
   if (numFragments == 0u) return true;
   if (inputFragments == nullptr || inputFaces == nullptr) return false;
 
@@ -1488,7 +1468,7 @@ bool agglomerateFragments(
   cudaUtils::CudaBuffer<uint32_t> devFaceKeep;
   cudaUtils::CudaBuffer<uint32_t> devFaceOffsets;
   cudaUtils::CudaBuffer<uint32_t> newFaceToOld;
-  auto &devOldFaceToNew = result.devOldFaceToNew;
+  auto &devOldFaceToNew = build.devOldFaceToNew;
   cudaUtils::CudaBuffer<double3> devSeedPositions;
   cudaUtils::CudaBuffer<double> devBoundaryVolumes;
   cudaUtils::CudaBuffer<double3> devBoundaryMoments;
@@ -1554,9 +1534,9 @@ bool agglomerateFragments(
   if (!publishFinalFaces(
           fragmentFacesScratch.get(), totalCompactedFaces,
           outFaceFragmentA, outFaceFragmentB,
-          outFaceAreasA, outFaceAreasB,
-          outFaceAreaVectorsA, outFaceAreaVectorsB,
-          outFaceMomentsA, outFaceMomentsB,
+          outFaceAreas,
+          outFaceAreaVectors,
+          outFaceMoments,
           outFaceTypes, outFaceDomainFaces, stream)) {
     return false;
   }
@@ -1676,7 +1656,7 @@ bool agglomerateFragments(
           devFragments.get(), devNewToOld.get(),
           devBoundaryVolumes.get(), devBoundaryMoments.get(),
           devSeedPositions.get(), numCompacted,
-          outFragmentCellIds, outFragmentOwnerModelIds,
+          outFragmentOwnerModelIds,
           outFragmentCentroids, outFragmentVolumes, stream)) {
     return false;
   }
@@ -1691,15 +1671,15 @@ bool agglomerateFragments(
           "clear face loop offset head")) {
     return false;
   }
-  if (result.devFaceLoopOffsets.size() < size_t(numFaces) + 1u) {
+  if (build.devFaceLoopOffsets.size() < size_t(numFaces) + 1u) {
     std::cerr << "[RVDAgglomeration] face loop offsets are incomplete offsets="
-              << result.devFaceLoopOffsets.size() << " faces=" << numFaces
-              << " devFaces=" << result.devFaces.size()
-              << " devFragments=" << result.devFragments.size() << std::endl;
+              << build.devFaceLoopOffsets.size() << " faces=" << numFaces
+              << " devFaces=" << build.devFaces.size()
+              << " devFragments=" << build.devFragments.size() << std::endl;
     return false;
   }
   remapFaceLoopCountsKernel<<<rvdHost::blockCount(totalCompactedFaces), rvdHost::BlockSize, 0, stream>>>(
-      totalCompactedFaces, newFaceToOld.get(), result.devFaceLoopOffsets.get(),
+      totalCompactedFaces, newFaceToOld.get(), build.devFaceLoopOffsets.get(),
       newFaceLoopCounts.get());
   if (!rvdHost::checkLaunch("launch remap face loop counts") ||
       !rvdHost::inclusiveSum(
@@ -1719,8 +1699,8 @@ bool agglomerateFragments(
     return false;
   }
   remapLoopVertexCountsKernel<<<rvdHost::blockCount(totalCompactedFaces), rvdHost::BlockSize, 0, stream>>>(
-      totalCompactedFaces, newFaceToOld.get(), result.devFaceLoopOffsets.get(),
-      result.devLoopVertexOffsets.get(), outFaceLoopOffsets.get(),
+      totalCompactedFaces, newFaceToOld.get(), build.devFaceLoopOffsets.get(),
+      build.devLoopVertexOffsets.get(), outFaceLoopOffsets.get(),
       newLoopVertexCounts.get());
   if (!rvdHost::checkLaunch("launch remap loop vertex counts") ||
       !rvdHost::inclusiveSum(
@@ -1736,8 +1716,8 @@ bool agglomerateFragments(
     return false;
   }
   remapLoopVerticesKernel<<<rvdHost::blockCount(totalCompactedFaces), rvdHost::BlockSize, 0, stream>>>(
-      totalCompactedFaces, newFaceToOld.get(), result.devFaceLoopOffsets.get(),
-      result.devLoopVertexOffsets.get(), result.devLoopVertices.get(),
+      totalCompactedFaces, newFaceToOld.get(), build.devFaceLoopOffsets.get(),
+      build.devLoopVertexOffsets.get(), build.devLoopVertices.get(),
       outFaceLoopOffsets.get(), outLoopVertexOffsets.get(),
       outLoopVertices.get());
   if (!rvdHost::checkLaunch("launch remap loop vertices")) {

@@ -1,5 +1,5 @@
 const float PI = 3.14159265359;
-const float WALK_AREA_EPSILON = 1e-10;
+const float WALK_RELATIVE_DEGENERACY_EPSILON = 1e-10;
 const int WALK_MAX_STEPS = 256;
 const int WALK_SUCCESS = 0;
 const int WALK_NO_SEED = -1;
@@ -51,8 +51,9 @@ bool crossing(vec2 origin, vec2 v_a, vec2 v_b, vec2 p) {
 }
 
 float area(vec2 p, vec2 q, vec2 r) {
-    float det = (q.x * r.y + p.x * q.y + p.y * r.x) - (q.x * p.y + r.x * q.y + r.y * p.x);
-    return det / 2.0;
+    vec2 a = q - p;
+    vec2 b = r - p;
+    return 0.5 * (a.x * b.y - a.y * b.x);
 }
 
 int mate(int he, int halfedgeCount, int edgeCount) {
@@ -98,12 +99,19 @@ bool loadInputTriangleChart(int inputTri, out ivec3 faceHEs, out vec2 triCoords[
     float c = texelFetch(L_input, e2).r;
     if (!validLength(a) || !validLength(b) || !validLength(c)) return false;
 
+    float scale = max(a, max(b, c));
+    if (!validLength(scale)) return false;
+    float an = a / scale;
+    float bn = b / scale;
+    float cn = c / scale;
+    if (!validLength(an) || !validLength(bn) || !validLength(cn)) return false;
+
     triCoords[0] = vec2(0.0, 0.0);
     triCoords[1] = vec2(a, 0.0);
-    float x = (a * a + c * c - b * b) / (2.0 * a);
-    float y2 = c * c - x * x;
-    if (!(y2 > WALK_AREA_EPSILON) || isnan(y2) || isinf(y2)) return false;
-    triCoords[2] = vec2(x, sqrt(y2));
+    float xn = (an * an + cn * cn - bn * bn) / (2.0 * an);
+    float y2n = cn * cn - xn * xn;
+    if (!(y2n > WALK_RELATIVE_DEGENERACY_EPSILON) || isnan(y2n) || isinf(y2n)) return false;
+    triCoords[2] = vec2(xn * scale, sqrt(y2n) * scale);
     return true;
 }
 
@@ -256,7 +264,14 @@ WalkResult walkFromSeed(vec2 p, vec2 px, vec2 py, int inputHe, vec2 seedOrigin, 
         float phi1 = phi0 + PI - alpha;
         vec2 v2 = v1 + l1 * vec2(cos(phi1), sin(phi1));
         float triangleArea = area(v0, v1, v2);
-        if (isnan(triangleArea) || isinf(triangleArea) || abs(triangleArea) <= WALK_AREA_EPSILON) {
+        vec2 e01 = v1 - v0;
+        vec2 e02 = v2 - v0;
+        vec2 e12 = v2 - v1;
+        float maxEdgeSquared = max(dot(e01, e01), max(dot(e02, e02), dot(e12, e12)));
+        if (isnan(triangleArea) || isinf(triangleArea) ||
+            isnan(maxEdgeSquared) || isinf(maxEdgeSquared) ||
+            !(maxEdgeSquared > 0.0) ||
+            abs(triangleArea) <= WALK_RELATIVE_DEGENERACY_EPSILON * maxEdgeSquared) {
             result.status = WALK_DEGENERATE;
             return result;
         }

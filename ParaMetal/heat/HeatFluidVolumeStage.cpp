@@ -46,11 +46,11 @@ void HeatFluidVolumeStage::cleanup() {
     }
     descriptorSets.clear();
 
-    if (seedToFluidNodeBuffer != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, seedToFluidNodeBuffer, seedToFluidNodeBufferOffset);
-        seedToFluidNodeBuffer = VK_NULL_HANDLE;
-        seedToFluidNodeBufferOffset = 0;
-        seedToFluidNodeCount = 0;
+    if (fragmentToThermalNodeBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, fragmentToThermalNodeBuffer, fragmentToThermalNodeBufferOffset);
+        fragmentToThermalNodeBuffer = VK_NULL_HANDLE;
+        fragmentToThermalNodeBufferOffset = 0;
+        fragmentToThermalNodeCount = 0;
     }
 
     if (temperatureVolumeSampler != VK_NULL_HANDLE) {
@@ -228,76 +228,49 @@ bool HeatFluidVolumeStage::createVolumeResources(const glm::ivec3& gridDim) {
     return true;
 }
 
-bool HeatFluidVolumeStage::updateSeedToFluidNode(
-    const std::vector<uint32_t>& seedToSpaceIndex,
-    const std::vector<uint32_t>& spaceToFragmentIndex,
-    const std::vector<uint32_t>& globalFragmentToFluidNode)
+bool HeatFluidVolumeStage::updateFragmentToThermalNode(
+    const std::vector<uint32_t>& fragmentToThermalNode)
 {
-    if (seedToSpaceIndex.empty()) {
+    if (fragmentToThermalNode.empty()) {
         return false;
     }
-
-    std::vector<uint32_t> seedToFluid(seedToSpaceIndex.size(), 0xFFFFFFFFu);
-    for (size_t cell = 0; cell < seedToSpaceIndex.size(); ++cell) {
-        const uint32_t spaceIndex = seedToSpaceIndex[cell];
-        if (spaceIndex == 0xFFFFFFFFu) {
-            continue;
-        }
-        if (spaceIndex >= spaceToFragmentIndex.size()) {
-            std::cerr << "[HeatFluidVolumeStage] seed cell " << cell
-                      << " references out-of-range Space fragment " << spaceIndex
-                      << std::endl;
-            return false;
-        }
-        const uint32_t fragment = spaceToFragmentIndex[spaceIndex];
-        if (fragment >= globalFragmentToFluidNode.size()) {
-            std::cerr << "[HeatFluidVolumeStage] Space fragment " << fragment
-                      << " has no heat fluid node" << std::endl;
-            return false;
-        }
-        seedToFluid[cell] = globalFragmentToFluidNode[fragment];
+    if (fragmentToThermalNodeBuffer != VK_NULL_HANDLE) {
+        freeBuffer(memoryAllocator, fragmentToThermalNodeBuffer, fragmentToThermalNodeBufferOffset);
+        fragmentToThermalNodeBuffer = VK_NULL_HANDLE;
+        fragmentToThermalNodeBufferOffset = 0;
+        fragmentToThermalNodeCount = 0;
     }
-
-    if (seedToFluidNodeBuffer != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, seedToFluidNodeBuffer, seedToFluidNodeBufferOffset);
-        seedToFluidNodeBuffer = VK_NULL_HANDLE;
-        seedToFluidNodeBufferOffset = 0;
-        seedToFluidNodeCount = 0;
-    }
-
     VkBuffer newBuffer = VK_NULL_HANDLE;
     VkDeviceSize newOffset = 0;
     if (uploadDeviceBuffer(
             memoryAllocator,
             commandPool,
-            seedToFluid.data(),
-            seedToFluid.size() * sizeof(uint32_t),
+            fragmentToThermalNode.data(),
+            fragmentToThermalNode.size() * sizeof(uint32_t),
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             sizeof(uint32_t),
             newBuffer,
             newOffset) != VK_SUCCESS) {
-        std::cerr << "[HeatFluidVolumeStage] Failed to upload seedToFluidNode buffer." << std::endl;
+        std::cerr << "[HeatFluidVolumeStage] Failed to upload fragmentToThermalNode buffer." << std::endl;
         return false;
     }
-
-    seedToFluidNodeBuffer = newBuffer;
-    seedToFluidNodeBufferOffset = newOffset;
-    seedToFluidNodeCount = static_cast<uint32_t>(seedToFluid.size());
+    fragmentToThermalNodeBuffer = newBuffer;
+    fragmentToThermalNodeBufferOffset = newOffset;
+    fragmentToThermalNodeCount = static_cast<uint32_t>(fragmentToThermalNode.size());
     return true;
 }
-
 void HeatFluidVolumeStage::recordCompute(
     VkCommandBuffer cmd,
     uint32_t currentFrame,
-    VkBuffer fluidSeedGridBuffer,
-    VkDeviceSize fluidSeedGridOffset,
+    VkBuffer fragmentIdGridBuffer,
+    VkDeviceSize fragmentIdGridOffset,
     VkBuffer temperatureSourceBuffer,
     VkDeviceSize temperatureSourceOffset)
 {
     if (!ready ||
         descriptorSets.empty() ||
-        fluidSeedGridBuffer == VK_NULL_HANDLE ||
-        seedToFluidNodeBuffer == VK_NULL_HANDLE ||
+        fragmentIdGridBuffer == VK_NULL_HANDLE ||
+        fragmentToThermalNodeBuffer == VK_NULL_HANDLE ||
         temperatureSourceBuffer == VK_NULL_HANDLE ||
         temperatureVolumeView == VK_NULL_HANDLE) {
         return;
@@ -307,14 +280,14 @@ void HeatFluidVolumeStage::recordCompute(
     VkDescriptorSet currentSet = descriptorSets[frameIdx];
 
     VkDescriptorBufferInfo gridInfo{};
-    gridInfo.buffer = fluidSeedGridBuffer;
-    gridInfo.offset = fluidSeedGridOffset;
+    gridInfo.buffer = fragmentIdGridBuffer;
+    gridInfo.offset = fragmentIdGridOffset;
     gridInfo.range = VK_WHOLE_SIZE;
 
-    VkDescriptorBufferInfo seedMapInfo{};
-    seedMapInfo.buffer = seedToFluidNodeBuffer;
-    seedMapInfo.offset = seedToFluidNodeBufferOffset;
-    seedMapInfo.range = VK_WHOLE_SIZE;
+    VkDescriptorBufferInfo fragmentMapInfo{};
+    fragmentMapInfo.buffer = fragmentToThermalNodeBuffer;
+    fragmentMapInfo.offset = fragmentToThermalNodeBufferOffset;
+    fragmentMapInfo.range = VK_WHOLE_SIZE;
 
     VkDescriptorBufferInfo tempInfo{};
     tempInfo.buffer = temperatureSourceBuffer;
@@ -327,7 +300,7 @@ void HeatFluidVolumeStage::recordCompute(
 
     std::array<VkWriteDescriptorSet, 4> writes{};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, currentSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gridInfo, nullptr};
-    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, currentSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &seedMapInfo, nullptr};
+    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, currentSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &fragmentMapInfo, nullptr};
     writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, currentSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tempInfo, nullptr};
     writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, currentSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &imageInfo, nullptr, nullptr};
 

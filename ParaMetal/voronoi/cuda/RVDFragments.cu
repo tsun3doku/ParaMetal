@@ -1,4 +1,5 @@
 #include "RVDFragments.cuh"
+#include "RVDFragmentPartition.cuh"
 #include "RVDBaseFacePartition.cuh"
 #include "KNNNeighbors.hpp"
 #include "RVDHostUtils.cuh"
@@ -28,7 +29,9 @@ __global__ void validateBaseMomentsKernel(
 __device__ inline bool buildSurfaceLoop(
     const SurfaceRegionOutput &region,
     const double3 *vertices,
+    const uint32_t *vertexIds,
     double3 *output,
+    uint32_t *outputIds,
     uint32_t capacity,
     uint32_t &keptCount,
     double &twiceArea) {
@@ -61,15 +64,12 @@ __device__ inline bool buildSurfaceLoop(
       continue;
     }
     if (count > 0u) {
-      twice += cudaMath::dot3(
-          cudaMath::cross3(
-              cudaMath::sub3(previous, first),
-              cudaMath::sub3(point, first)),
-          region.normal);
+      twice += cudaMath::dot3(cudaMath::cross3(cudaMath::sub3(previous, first), cudaMath::sub3(point, first)), region.normal);
     }
     if (output != nullptr) {
       if (count >= capacity) return false;
       output[count] = point;
+      if (outputIds != nullptr && vertexIds != nullptr) outputIds[count] = vertexIds[v];
     }
     previous = point;
     ++count;
@@ -89,7 +89,7 @@ __global__ void countSurfaceLoopVerticesKernel(
   if (regionId >= regionCount) return;
   uint32_t kept = 0u;
   double area = 0.0;
-  if (!buildSurfaceLoop(regions[regionId], vertices, nullptr, 0u, kept, area)) {
+  if (!buildSurfaceLoop(regions[regionId], vertices, nullptr, nullptr, nullptr, 0u, kept, area)) {
     atomicAdd(&error[0], 1u);
     atomicMin(&error[1], regionId);
     return;
@@ -120,8 +120,10 @@ __global__ void emitSurfaceLoopVerticesKernel(
     uint32_t regionCount,
     const SurfaceRegionOutput *regions,
     const double3 *vertices,
+    const uint32_t *vertexIds,
     const uint32_t *offsets,
     double3 *output,
+    uint32_t *outputIds,
     uint32_t *error) {
   const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
   if (regionId >= regionCount) return;
@@ -129,9 +131,10 @@ __global__ void emitSurfaceLoopVerticesKernel(
   const uint32_t base = offsets[regionId];
   const uint32_t capacity = offsets[regionId + 1u] - base;
   double3 *dst = output + base;
+  uint32_t *dstIds = outputIds + base;
   uint32_t kept = 0u;
   double area = 0.0;
-  if (!buildSurfaceLoop(region, vertices, dst, capacity, kept, area)) {
+  if (!buildSurfaceLoop(region, vertices, vertexIds, dst, dstIds, capacity, kept, area)) {
     atomicAdd(&error[0], 1u);
     atomicMin(&error[1], regionId);
     return;
@@ -146,6 +149,9 @@ __global__ void emitSurfaceLoopVerticesKernel(
       const double3 tmp = dst[i];
       dst[i] = dst[kept - 1u - i];
       dst[kept - 1u - i] = tmp;
+      const uint32_t tmpId = dstIds[i];
+      dstIds[i] = dstIds[kept - 1u - i];
+      dstIds[kept - 1u - i] = tmpId;
     }
   }
 }
@@ -249,6 +255,8 @@ __global__ void emitFragmentsKernel(
     uint32_t *fragmentByCellPhase,
     double invBaseVolumeScale,
     double invBaseMomentScale,
+    cudaGeometry::DeviceVoxelGrid baseGrid,
+    double invBaseScale,
     uint32_t *error) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= cellCount * phaseCount) return;
@@ -274,7 +282,13 @@ __global__ void emitFragmentsKernel(
     }
     const double volume = raw.w * invBaseVolumeScale;
     const double3 relativeMoment = make_double3(raw.x * invBaseMomentScale, raw.y * invBaseMomentScale, raw.z * invBaseMomentScale);
-    const double3 moment = cudaMath::add3(cudaMath::mul3(seed, volume), relativeMoment);
+    const float3 canonicalSeed = cudaGeometry::canonicalFromWorld(
+        baseGrid, make_float3(rawSeed.x, rawSeed.y, rawSeed.z));
+    const double3 reference = cudaGeometry::canonicalToWorld(
+        make_double3(canonicalSeed.x, canonicalSeed.y, canonicalSeed.z),
+        make_double3(baseGrid.gridMin.x, baseGrid.gridMin.y, baseGrid.gridMin.z),
+        invBaseScale);
+    const double3 moment = cudaMath::add3(cudaMath::mul3(reference, volume), relativeMoment);
     if (!(volume > 0.0) || !isfinite(volume) || !isfinite(moment.x) || !isfinite(moment.y) || !isfinite(moment.z)) {
       atomicAdd(&error[0], 1u);
       atomicMin(&error[1], cell);
@@ -371,14 +385,11 @@ __global__ void emitBaseFragmentFacesKernel(
   FragmentFaceGpu face{};
   face.fragmentA = fragmentA;
   face.fragmentB = fragmentB;
-  face.areaA = area;
-  face.areaVectorA = cudaMath::mul3(normal, area);
-  face.momentA = region.measure.moment;
+  face.area = area;
+  face.areaVector = cudaMath::mul3(normal, area);
+  face.moment = region.measure.moment;
   face.domainFace = InvalidId;
   if (fragmentB != InvalidId) {
-    face.areaB = area;
-    face.areaVectorB = cudaMath::mul3(normal, -area);
-    face.momentB = region.measure.moment;
     face.type = uint8_t(FaceType::Shared);
   } else {
     face.type = uint8_t(FaceType::DomainBoundary);
@@ -419,29 +430,21 @@ __global__ void emitSurfaceFragmentFacesKernel(
 
   FragmentFaceGpu face{};
   face.fragmentA = solid;
-  face.areaA = region.area;
-  face.areaVectorA = cudaMath::mul3(region.normal, region.area);
-  face.momentA = region.moment;
+  face.area = region.area;
+  face.areaVector = cudaMath::mul3(region.normal, region.area);
+  face.moment = region.moment;
   face.domainFace = InvalidId;
   if (region.contactFacing != 0u) {
     face.fragmentB = InvalidId;
-    face.areaB = 0.0;
-    face.areaVectorB = make_double3(0.0, 0.0, 0.0);
-    face.momentB = make_double3(0.0, 0.0, 0.0);
     face.type = uint8_t(FaceType::MaterialBoundary);
   } else {
-    const uint32_t outside = fragmentForDevice(
-        region.cellId, cellCount, region.outsideMaterialId, phaseMap, phaseCount,
-        modelRuntimeIds, modelCount);
+    const uint32_t outside = fragmentForDevice(region.cellId, cellCount, region.outsideMaterialId, phaseMap, phaseCount, modelRuntimeIds, modelCount);
     if (outside == InvalidId || outside == solid) {
       atomicAdd(&error[0], 1u);
       atomicMin(&error[1], baseRegionCount + regionId);
       return;
     }
     face.fragmentB = outside;
-    face.areaB = region.area;
-    face.areaVectorB = cudaMath::mul3(region.normal, -region.area);
-    face.momentB = region.moment;
     face.type = uint8_t(FaceType::Shared);
   }
   faces[baseRegionCount + regionId] = face;
@@ -472,9 +475,9 @@ __global__ void accumulateFluidBoundaryKernel(
     atomicAdd(&incidentCounts[fragmentId], 1u);
     const FragmentGpu &fragment = fragments[fragmentId];
     if (fragment.ownerModelId != InvalidId) continue;
-    const double area = side == 0 ? face.areaA : face.areaB;
-    const double3 areaVector = side == 0 ? face.areaVectorA : face.areaVectorB;
-    const double3 moment = side == 0 ? face.momentA : face.momentB;
+    const double area = face.area;
+    const double3 areaVector = side == 0 ? face.areaVector : cudaMath::mul3(face.areaVector, -1.0);
+    const double3 moment = face.moment;
     if (!(area > 0.0) || !isfinite(area) || fragment.cellId >= cellCount) {
       atomicAdd(&error[0], 1u);
       atomicMin(&error[1], faceId);
@@ -640,7 +643,6 @@ bool verifySolidAreas(
   return true;
 }
 
-
 static bool buildDeviceFragments(
     const RVDInput &input,
     const BaseCellDomain &baseDomain,
@@ -734,6 +736,7 @@ static bool buildDeviceFragments(
       cellCount, modelCount, phaseCount, deviceMoments.get(), knn.seeds,
       deviceModelIds, offsets.get(), deviceFragments.get(), phaseMap.get(),
       baseDomain.invBaseVolumeScale, baseDomain.invBaseMomentScale,
+      baseDomain.baseGrid, baseDomain.invBaseScale,
       error.get());
   if (!rvdHost::checkLaunch("launch fragment emission")) return false;
   uint32_t hostError[2] = {0u, InvalidId};
@@ -948,8 +951,7 @@ bool buildFragmentsAndFaces(
     }
   }
 
-  const uint32_t baseFaceCount = faceTopology.devFaceLoopOffsets.size() > 0u
-      ? uint32_t(faceTopology.devFaceLoopOffsets.size()) - 1u : 0u;
+  const uint32_t baseFaceCount = faceTopology.devFaceLoopOffsets.size() > 0u  ? uint32_t(faceTopology.devFaceLoopOffsets.size()) - 1u : 0u;
   const uint32_t baseLoopCount = faceTopology.loopCount;
   const uint32_t baseVertexCount = faceTopology.loopVertexCount;
   const uint32_t surfaceLoopFaceCount = surfacePartition.regionCount;
@@ -961,7 +963,9 @@ bool buildFragmentsAndFaces(
        faceTopology.devFaceLoopOffsets.size() < size_t(baseFaceCount) + 1u) ||
       (baseLoopCount > 0u &&
        faceTopology.devLoopVertexOffsets.size() < size_t(baseLoopCount) + 1u) ||
-      faceTopology.devLoopVertices.size() < baseVertexCount) {
+      faceTopology.devLoopVertices.size() < baseVertexCount ||
+      faceTopology.devLoopVertexIds.size() < baseVertexCount ||
+      surfacePartition.vertexIds.size() < surfacePartition.vertexCount) {
     std::cerr << "[RVDTopology] surface loop table is inconsistent" << std::endl;
     return false;
   }
@@ -970,6 +974,7 @@ bool buildFragmentsAndFaces(
   cudaUtils::CudaBuffer<uint32_t> surfaceLoopOffsets;
   cudaUtils::CudaBuffer<uint32_t> surfaceLoopError;
   cudaUtils::CudaBuffer<double3> surfaceLoopVertices;
+  cudaUtils::CudaBuffer<uint32_t> surfaceLoopVertexIds;
   cudaUtils::CudaBuffer<uint8_t> surfaceScanScratch;
   uint32_t surfaceVertexCount = 0u;
   if (surfaceLoopFaceCount > 0u) {
@@ -1013,12 +1018,14 @@ bool buildFragmentsAndFaces(
             "read surface loop vertex total")) {
       return false;
     }
-    if (!surfaceLoopVertices.allocate(surfaceVertexCount)) return false;
+    if (!surfaceLoopVertices.allocate(surfaceVertexCount) ||
+        !surfaceLoopVertexIds.allocate(surfaceVertexCount)) return false;
     emitSurfaceLoopVerticesKernel<<<
         rvdHost::blockCount(surfaceLoopFaceCount), rvdHost::BlockSize, 0, stream>>>(
         surfaceLoopFaceCount, surfacePartition.outputs.get(),
-        surfacePartition.vertices.get(), surfaceLoopOffsets.get(),
-        surfaceLoopVertices.get(), surfaceLoopError.get());
+        surfacePartition.vertices.get(), surfacePartition.vertexIds.get(),
+        surfaceLoopOffsets.get(), surfaceLoopVertices.get(),
+        surfaceLoopVertexIds.get(), surfaceLoopError.get());
     offsetSurfaceLoopOffsetsKernel<<<
         rvdHost::blockCount(surfaceLoopFaceCount + 1u), rvdHost::BlockSize, 0, stream>>>(
         surfaceLoopFaceCount + 1u, baseVertexCount, surfaceLoopOffsets.get());
@@ -1042,6 +1049,7 @@ bool buildFragmentsAndFaces(
   if (!result.devFaceLoopOffsets.allocate(size_t(totalLoopFaceCount) + 1u) ||
       !result.devLoopVertexOffsets.allocate(size_t(combinedLoopCount) + 1u) ||
       !result.devLoopVertices.allocate(combinedVertexCount) ||
+      !result.devLoopVertexIds.allocate(combinedVertexCount) ||
       !cudaUtils::cudaCheck(
           cudaMemsetAsync(result.devFaceLoopOffsets.get(), 0, sizeof(uint32_t), stream),
           "clear face loop sentinel") ||
@@ -1073,6 +1081,13 @@ bool buildFragmentsAndFaces(
                size_t(baseVertexCount) * sizeof(double3),
                cudaMemcpyDeviceToDevice, stream),
            "copy base loop vertices")) ||
+      (baseVertexCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+               result.devLoopVertexIds.get(), faceTopology.devLoopVertexIds.get(),
+               size_t(baseVertexCount) * sizeof(uint32_t),
+               cudaMemcpyDeviceToDevice, stream),
+           "copy base loop vertex ids")) ||
       (surfaceLoopFaceCount > 0u &&
        (appendSurfaceFaceLoopOffsetsKernel<<<
             rvdHost::blockCount(surfaceLoopFaceCount + 1u), rvdHost::BlockSize, 0, stream>>>(
@@ -1094,16 +1109,31 @@ bool buildFragmentsAndFaces(
                surfaceLoopVertices.get(),
                size_t(surfaceVertexCount) * sizeof(double3),
                cudaMemcpyDeviceToDevice, stream),
-           "append surface loop vertices"))) {
+           "append surface loop vertices")) ||
+      (surfaceVertexCount > 0u &&
+       !cudaUtils::cudaCheck(
+           cudaMemcpyAsync(
+                result.devLoopVertexIds.get() + baseVertexCount,
+                surfaceLoopVertexIds.get(),
+                size_t(surfaceVertexCount) * sizeof(uint32_t),
+               cudaMemcpyDeviceToDevice, stream),
+           "append surface loop vertex ids"))) {
     std::cerr << "[RVDTopology] failed to assemble device loop table" << std::endl;
     return false;
   }
   if (result.devFaceLoopOffsets.size() != size_t(result.devFaceCount) + 1u ||
       result.devLoopVertexOffsets.size() != size_t(combinedLoopCount) + 1u ||
-      result.devLoopVertices.size() != combinedVertexCount) {
+      result.devLoopVertices.size() != combinedVertexCount ||
+      result.devLoopVertexIds.size() != combinedVertexCount) {
     std::cerr << "[RVDTopology] final loop table invariants failed" << std::endl;
     return false;
   }
+
+  if (!partitionDisconnectedFragments(result, totalBaseFragmentFaces, baseDomain, stream)) {
+    std::cerr << "[RVDTopology] fragment partition failed" << std::endl;
+    return false;
+  }
+  result.devLoopVertexIds.reset();
 
   return true;
 }

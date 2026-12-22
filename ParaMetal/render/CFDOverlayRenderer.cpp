@@ -17,7 +17,8 @@ CFDOverlayRenderer::CFDOverlayRenderer(
     : vulkanDevice(device),
       commandPool(commandPool),
       memoryAllocator(allocator),
-      boxRenderer(std::make_unique<HeatBoxRenderer>(device, allocator, uniformBufferManager)) {
+      boxRenderer(std::make_unique<HeatBoxRenderer>(device, allocator, uniformBufferManager)),
+      interfaceRenderer(std::make_unique<CFDInterfaceRenderer>(device, uniformBufferManager)) {
 }
 
 CFDOverlayRenderer::~CFDOverlayRenderer() {
@@ -33,6 +34,7 @@ void CFDOverlayRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, u
     if (boxRenderer) {
         boxRenderer->initialize(renderPass, subpass, maxFramesInFlight);
     }
+    if (interfaceRenderer) interfaceRenderer->initialize(renderPass, subpass, maxFramesInFlight);
     initialized = true;
     rebuildBindings();
 }
@@ -59,6 +61,7 @@ void CFDOverlayRenderer::remove(uint64_t socketKey) {
 void CFDOverlayRenderer::rebuildBindings() {
     streamlineBindings.clear();
     sliceBindings.clear();
+    interfaceBindings.clear();
     boxBindings.clear();
 
     velocityPaletteVisible = false;
@@ -74,18 +77,16 @@ void CFDOverlayRenderer::rebuildBindings() {
             config.hasGlobalDomain &&
             std::isfinite(config.slicePosition) &&
             config.velocityBuffer != VK_NULL_HANDLE &&
-            config.gradientBuffer != VK_NULL_HANDLE &&
-            config.centroidBuffer != VK_NULL_HANDLE &&
+            config.fluidCentroidsCuda != nullptr &&
+            config.faceCellsCuda != nullptr &&
+            config.cellIncidenceOffsetsCuda != nullptr &&
+            config.cellIncidenceFacesCuda != nullptr &&
             config.sliceFaceFragmentACuda != nullptr &&
             config.sliceFragmentToSpaceIndexCuda != nullptr) {
             CFDSliceRenderer::RenderBinding binding{};
             binding.bindingKey = socketKey;
             binding.velocityBuffer = config.velocityBuffer;
             binding.velocityBufferOffset = config.velocityBufferOffset;
-            binding.gradientBuffer = config.gradientBuffer;
-            binding.gradientBufferOffset = config.gradientBufferOffset;
-            binding.centroidBuffer = config.centroidBuffer;
-            binding.centroidBufferOffset = config.centroidBufferOffset;
             binding.fluidNodeCount = config.fluidNodeCount;
             binding.domainMin = config.globalDomainCorners[0];
             binding.domainMax = config.globalDomainCorners[0];
@@ -98,19 +99,44 @@ void CFDOverlayRenderer::rebuildBindings() {
             binding.showWireframe = config.showSliceWireframe;
             binding.faceFragmentACuda = config.sliceFaceFragmentACuda;
             binding.faceFragmentBCuda = config.sliceFaceFragmentBCuda;
-            binding.faceAreaVectorACuda = config.sliceFaceAreaVectorACuda;
-            binding.faceAreaVectorBCuda = config.sliceFaceAreaVectorBCuda;
-            binding.faceLoopOffsetsCuda = config.sliceFaceLoopOffsetsCuda;
-            binding.loopVertexOffsetsCuda = config.sliceLoopVertexOffsetsCuda;
-            binding.loopVerticesCuda = config.sliceLoopVerticesCuda;
+            binding.faceAreaVectorCuda = config.sliceFaceAreaVectorCuda;
+            binding.faceLoopOffsetsCuda = config.inFaceLoopOffsetsCuda;
+            binding.loopVertexOffsetsCuda = config.inLoopVertexOffsetsCuda;
+            binding.loopVerticesCuda = config.inLoopVerticesCuda;
             binding.fragmentToSpaceIndexCuda = config.sliceFragmentToSpaceIndexCuda;
+            binding.nodeCentroidsCuda = config.fluidCentroidsCuda;
+            binding.faceCellsCuda = config.faceCellsCuda;
+            binding.cellIncidenceOffsetsCuda = config.cellIncidenceOffsetsCuda;
+            binding.cellIncidenceFacesCuda = config.cellIncidenceFacesCuda;
+            binding.flowFaceCount = config.flowFaceCount;
             binding.fragmentCount = config.sliceFragmentCount;
-            binding.faceCount = config.sliceFaceCount;
-            binding.loopCount = config.sliceLoopCount;
-            binding.loopVertexCount = config.sliceLoopVertexCount;
+            binding.faceCount = config.inFaceCount;
+            binding.loopCount = config.inLoopCount;
+            binding.loopVertexCount = config.inLoopVertexCount;
             binding.sliceGeometryHash = config.sliceGeometryHash;
 
             sliceBindings.push_back(binding);
+        }
+
+        if (config.showEmbeddedWalls &&
+            config.flowBoundaryFaceCount > 0 &&
+            config.boundaryFacesCuda && config.boundarySourceFaceCuda &&
+            config.inFaceLoopOffsetsCuda && config.inLoopVertexOffsetsCuda &&
+            config.inLoopVerticesCuda && config.inFaceCount > 0 &&
+            config.inLoopCount > 0 && config.inLoopVertexCount > 0) {
+            CFDInterfaceRenderer::RenderBinding binding{};
+            binding.bindingKey = socketKey;
+            binding.geometryHash = config.surfaceGeometryHash;
+            binding.boundaryFacesCuda = static_cast<const cfd::CFDBoundaryFaceGpu*>(config.boundaryFacesCuda);
+            binding.boundarySourceFacesCuda = config.boundarySourceFaceCuda;
+            binding.boundaryFaceCount = config.flowBoundaryFaceCount;
+            binding.faceLoopOffsetsCuda = config.inFaceLoopOffsetsCuda;
+            binding.loopVertexOffsetsCuda = config.inLoopVertexOffsetsCuda;
+            binding.loopVerticesCuda = config.inLoopVerticesCuda;
+            binding.faceCount = config.inFaceCount;
+            binding.loopCount = config.inLoopCount;
+            binding.loopVertexCount = config.inLoopVertexCount;
+            interfaceBindings.push_back(binding);
         }
 
         if (config.showStreamlines &&
@@ -143,6 +169,7 @@ void CFDOverlayRenderer::renderOverlay(VkCommandBuffer commandBuffer, uint32_t f
     if (boxRenderer) {
         boxRenderer->render(commandBuffer, frameIndex, boxBindings, boundaryHighlight);
     }
+    if (interfaceRenderer) interfaceRenderer->render(commandBuffer, frameIndex, interfaceBindings);
 }
 
 void CFDOverlayRenderer::setBoundaryFaceHighlight(
@@ -160,6 +187,7 @@ void CFDOverlayRenderer::cleanup() {
     configsBySocket.clear();
     streamlineBindings.clear();
     sliceBindings.clear();
+    interfaceBindings.clear();
     boxBindings.clear();
     maxFramesInFlight = 0;
     initialized = false;
@@ -167,6 +195,7 @@ void CFDOverlayRenderer::cleanup() {
     if (boxRenderer) {
         boxRenderer->cleanup();
     }
+    if (interfaceRenderer) interfaceRenderer->cleanup();
 }
 
 } // namespace render

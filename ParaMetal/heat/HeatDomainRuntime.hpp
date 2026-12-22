@@ -40,17 +40,13 @@ public:
     bool hasGlobalDomain() const { return hasGlobalDomainFlag; }
     bool configureGlobalDomain(
         const std::vector<uint32_t>& fragmentInstanceIds,
-        const std::vector<uint32_t>& fragmentSeedIds,
         const std::vector<glm::dvec3>& fragmentCentroids,
         const std::vector<double>& fragmentVolumes,
         const std::vector<uint32_t>& faceFragmentA,
         const std::vector<uint32_t>& faceFragmentB,
-        const std::vector<double>& faceAreasA,
-        const std::vector<double>& faceAreasB,
-        const std::vector<glm::dvec3>& faceAreaVectorsA,
-        const std::vector<glm::dvec3>& faceAreaVectorsB,
-        const std::vector<glm::dvec3>& faceMomentsA,
-        const std::vector<glm::dvec3>& faceMomentsB,
+        const std::vector<double>& faceAreas,
+        const std::vector<glm::dvec3>& faceAreaVectors,
+        const std::vector<glm::dvec3>& faceMoments,
         const std::vector<uint8_t>& faceTypes,
         const std::vector<uint32_t>& faceDomainFaces,
         const std::vector<uint32_t>& boundaryFaceIndices,
@@ -59,19 +55,13 @@ public:
         const std::vector<uint32_t>& contactFaceB,
         const std::vector<uint32_t>& contactFragmentB,
         const std::vector<double>& contactAreas,
-        const std::vector<uint32_t>& seedToSpaceIndex,
-        const std::vector<uint32_t>& spaceToFragmentIndex,
-        bool hasUniqueSeedToSpaceMapping,
-        VkBuffer seedIdGridBuffer,
-        VkDeviceSize seedIdGridBufferOffset,
+        VkBuffer fragmentIdGridBuffer,
+        VkDeviceSize fragmentIdGridBufferOffset,
         const glm::ivec3& volumeGridDim);
     void clearGlobalDomain();
 
-    VkBuffer getSeedIdGridBuffer() const { return seedIdGridBuffer; }
-    VkDeviceSize getSeedIdGridBufferOffset() const { return seedIdGridBufferOffset; }
-    const std::vector<uint32_t>& getSeedToSpaceIndex() const { return seedToSpaceIndex; }
-    const std::vector<uint32_t>& getSpaceToFragmentIndex() const { return spaceToFragmentIndex; }
-    bool hasUniqueSeedToSpaceMapping() const { return seedMappingUnique; }
+    VkBuffer getFragmentIdGridBuffer() const { return fragmentIdGridBuffer; }
+    VkDeviceSize getFragmentIdGridBufferOffset() const { return fragmentIdGridBufferOffset; }
     const glm::ivec3& getVolumeGridDim() const { return volumeGridDim; }
     const vem::VEMMesh& getVemMesh() const { return vemMeshCache; }
     const std::vector<std::pair<uint32_t, uint32_t>>& getFaceFragmentPairs() const {
@@ -180,11 +170,8 @@ private:
     std::unordered_map<uint32_t, std::unique_ptr<HeatModelRuntime>> activeModels;
 
     bool hasGlobalDomainFlag = false;
-    VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize seedIdGridBufferOffset = 0;
-    std::vector<uint32_t> seedToSpaceIndex;
-    std::vector<uint32_t> spaceToFragmentIndex;
-    bool seedMappingUnique = false;
+    VkBuffer fragmentIdGridBuffer = VK_NULL_HANDLE;
+    VkDeviceSize fragmentIdGridBufferOffset = 0;
     glm::ivec3 volumeGridDim{0};
     std::vector<heat::AdvectionFace> advectionFaces;
     std::vector<heat::AdvectionBoundaryFace> advectionBoundaryFaces;
@@ -221,3 +208,5 @@ private:
     CudaExternalBuffer advectionBoundaryFluxCuda;
     VkDevice vulkanDeviceHandle = VK_NULL_HANDLE;
 };
+
+

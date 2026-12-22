@@ -61,10 +61,10 @@ class VoronoiSystemBuildStage {
     VkBuffer outCandidatePointVertexBuffer = VK_NULL_HANDLE;
     VkDeviceSize outCandidatePointVertexBufferOffset = 0;
 
-    VkBuffer outGlobalSeedIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize outGlobalSeedIdGridBufferOffset = 0;
-    VulkanExternalBuffer outGlobalSeedIdGridExternal;
-    CudaExternalBuffer outGlobalSeedIdGridCuda;
+    VkBuffer outGlobalFragmentIdGridBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outGlobalFragmentIdGridBufferOffset = 0;
+    VulkanExternalBuffer outGlobalFragmentIdGridExternal;
+    CudaExternalBuffer outGlobalFragmentIdGridCuda;
 
     std::unique_ptr<voronoi::KNNNeighbors> knn;
     std::unique_ptr<voronoi::RVD> rvd;

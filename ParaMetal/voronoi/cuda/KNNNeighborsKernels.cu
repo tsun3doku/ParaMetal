@@ -82,11 +82,11 @@ static __device__ uint32_t queryExactKnn(const DeviceKnn& knn, uint32_t queryId,
                                          uint32_t k, double* distanceHeap,
                                          uint32_t* neighborIds) {
     const float4 queryPosition = knn.seeds[queryId];
-    const float3 query = make_float3(queryPosition.x, queryPosition.y, queryPosition.z);
+    const double3 query = make_double3(queryPosition.x, queryPosition.y, queryPosition.z);
     int neighborCount = 0;
 
     struct ExactKnnVisitor {
-        float3 query;
+        double3 query;
         uint32_t queryId;
         uint32_t k;
         double* distanceHeap;

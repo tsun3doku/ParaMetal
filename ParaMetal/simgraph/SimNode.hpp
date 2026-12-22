@@ -46,7 +46,7 @@ public:
     virtual float getSimulationTimeSeconds() const { return 0.0f; }
     virtual uint32_t getTimelineFrameCount() const { return 0; }
     virtual uint32_t getRecordedTimelineFrames() const { return 0; }
-    virtual uint32_t getPlaybackAvailableFrame() const { return UINT32_MAX; }
+    virtual uint32_t getSimulationAvailableFrame() const { return UINT32_MAX; }
 
     virtual VkSemaphore publicationReadySemaphore() const { return VK_NULL_HANDLE; }
     virtual uint64_t publicationReadyValue() const { return 0; }

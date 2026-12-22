@@ -106,14 +106,6 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
         return false;
     }
 
-    const size_t solidMaskCount =
-        size_t(gridDim.x) * size_t(gridDim.y) * size_t(gridDim.z);
-    cudaUtils::CudaBuffer<uint8_t> devSolidMask;
-    if (!devSolidMask.allocate(solidMaskCount)) {
-        std::cerr << "[VoronoiBuild] failed to allocate solid mask" << std::endl;
-        return false;
-    }
-
     voronoi::RVDConfig config{};
     config.contactRange = runtime.getContactRange();
     config.lloydIterations = static_cast<uint32_t>(
@@ -126,10 +118,6 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
     input.seedSpatialIndex = knn.get();
     input.domainCorners = &corners;
     input.geometries = &geometries;
-    input.outDevSolidMask = devSolidMask.get();
-    input.solidMaskGridMin = gridMin;
-    input.solidMaskGridDim = gridDim;
-    input.solidMaskCellSize = spacing;
 
     voronoi::RVDResult result;
     if (!rvd->build(input, config, result)) {
@@ -140,7 +128,7 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
     if (result.seedPositions.empty()) {
         result.seedPositions = seeds;
     }
-    const std::vector<glm::vec4> resolvedSeeds = result.seedPositions;
+    const auto& resolvedSeeds = result.seedPositions;
     if (!runtime.setDomainMetadata(
             boundsMin,
             boundsMax,
@@ -151,42 +139,44 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
         return false;
     }
 
-    outGlobalSeedIdGridCuda.cleanup();
-    outGlobalSeedIdGridExternal.cleanup();
-    outGlobalSeedIdGridBuffer = VK_NULL_HANDLE;
-    outGlobalSeedIdGridBufferOffset = 0;
+    outGlobalFragmentIdGridCuda.cleanup();
+    outGlobalFragmentIdGridExternal.cleanup();
+    outGlobalFragmentIdGridBuffer = VK_NULL_HANDLE;
+    outGlobalFragmentIdGridBufferOffset = 0;
 
     {
         const size_t totalVoxels =
             size_t(gridDim.x) * size_t(gridDim.y) * size_t(gridDim.z);
         if (totalVoxels > 0 && cudaDevice >= 0 &&
             cudaSetDevice(cudaDevice) == cudaSuccess &&
-            outGlobalSeedIdGridExternal.initialize(
+            outGlobalFragmentIdGridExternal.initialize(
                 vulkanDevice,
                 VkDeviceSize(totalVoxels) * sizeof(uint32_t),
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) &&
-            outGlobalSeedIdGridCuda.ensureMapped(outGlobalSeedIdGridExternal, cudaDevice)) {
-            uint32_t* devSeedIds =
-                reinterpret_cast<uint32_t*>(outGlobalSeedIdGridCuda.getPointer());
-            if (voronoi::buildSeedIdGrid(
-                    knn->deviceKnn(),
-                    devSolidMask.get(),
-                    resolvedSeeds,
-                    gridMin,
-                    gridDim,
-                    spacing,
-                    devSeedIds,
-                    0)) {
-                outGlobalSeedIdGridBuffer = outGlobalSeedIdGridExternal.getBuffer();
-                outGlobalSeedIdGridBufferOffset = 0;
+            outGlobalFragmentIdGridCuda.ensureMapped(outGlobalFragmentIdGridExternal, cudaDevice)) {
+            uint32_t* devFragmentIds = reinterpret_cast<uint32_t*>(outGlobalFragmentIdGridCuda.getPointer());
+            fragmentQuery::DeviceFragmentGeometry geometry{};
+            geometry.fragmentFaceOffsets = rvd->fragmentFaceOffsetsCuda();
+            geometry.fragmentFaceSides = rvd->fragmentFaceSidesCuda();
+            geometry.faceFragmentA = rvd->faceFragmentACuda();
+            geometry.faceFragmentB = rvd->faceFragmentBCuda();
+            geometry.faceLoopOffsets = rvd->faceLoopOffsetsCuda();
+            geometry.loopVertexOffsets = rvd->loopVertexOffsetsCuda();
+            geometry.loopVertices = reinterpret_cast<const double3*>(rvd->loopVerticesCuda());
+            geometry.faceAreaVectors = reinterpret_cast<const double3*>(rvd->faceAreaVectorsCuda());
+            if (voronoi::buildFragmentIdGrid(knn->deviceKnn(),
+                    gridMin, gridDim, spacing, boundsMin, boundsMax,
+                    rvd->cellFragmentOffsetsCuda(), rvd->cellFragmentsCuda(),
+                    rvd->fragmentOwnerModelIdsCuda(), geometry, devFragmentIds, 0)) {
+                outGlobalFragmentIdGridBuffer = outGlobalFragmentIdGridExternal.getBuffer();
+                outGlobalFragmentIdGridBufferOffset = 0;
             } else {
-                std::cerr << "[VoronoiBuild] warning: buildSeedIdGrid failed; fluid volume visualization unavailable" << std::endl;
+                std::cerr << "[VoronoiBuild] warning: buildFragmentIdGrid failed; fluid volume visualization unavailable" << std::endl;
             }
         } else {
-            std::cerr << "[VoronoiBuild] warning: GPU seed ID grid allocation failed" << std::endl;
+            std::cerr << "[VoronoiBuild] warning: GPU fragment ID grid allocation failed" << std::endl;
         }
     }
-
     runtime.setSeedPositions(resolvedSeeds, corners);
 
     return true;
@@ -329,30 +319,26 @@ void VoronoiSystemBuildStage::copyGpu(VoronoiProduct& product) const {
     product.seedPositionBufferOffset = outSeedPositionBufferOffset;
     product.candidatePointVertexBuffer = outCandidatePointVertexBuffer;
     product.candidatePointVertexBufferOffset = outCandidatePointVertexBufferOffset;
-    product.globalSeedIdGridBuffer = outGlobalSeedIdGridBuffer;
-    product.globalSeedIdGridBufferOffset = outGlobalSeedIdGridBufferOffset;
+    product.globalFragmentIdGridBuffer = outGlobalFragmentIdGridBuffer;
+    product.globalFragmentIdGridBufferOffset = outGlobalFragmentIdGridBufferOffset;
 
     if (rvd) {
-        product.fragmentCellIdsCuda = rvd->fragmentCellIdsCuda();
         product.fragmentOwnerModelIdsCuda = rvd->fragmentOwnerModelIdsCuda();
         product.fragmentCentroidsCuda = rvd->fragmentCentroidsCuda();
         product.fragmentVolumesCuda = rvd->fragmentVolumesCuda();
         product.faceFragmentACuda = rvd->faceFragmentACuda();
         product.faceFragmentBCuda = rvd->faceFragmentBCuda();
-        product.faceAreasACuda = rvd->faceAreasACuda();
-        product.faceAreasBCuda = rvd->faceAreasBCuda();
-        product.faceAreaVectorsACuda = rvd->faceAreaVectorsACuda();
-        product.faceAreaVectorsBCuda = rvd->faceAreaVectorsBCuda();
-        product.faceMomentsACuda = rvd->faceMomentsACuda();
-        product.faceMomentsBCuda = rvd->faceMomentsBCuda();
+        product.faceAreasCuda = rvd->faceAreasCuda();
+        product.faceAreaVectorsCuda = rvd->faceAreaVectorsCuda();
+        product.faceMomentsCuda = rvd->faceMomentsCuda();
         product.faceTypesCuda = rvd->faceTypesCuda();
         product.faceDomainFacesCuda = rvd->faceDomainFacesCuda();
         product.faceLoopOffsetsCuda = rvd->faceLoopOffsetsCuda();
         product.loopVertexOffsetsCuda = rvd->loopVertexOffsetsCuda();
         product.loopVerticesCuda = rvd->loopVerticesCuda();
-        product.cellFragmentOffsetsCuda = rvd->cellFragmentOffsetsCuda();
-        product.cellFragmentsCuda = rvd->cellFragmentsCuda();
-        product.boundaryFaceIndicesCuda = rvd->boundaryFaceIndicesCuda();
+        product.fragmentFaceOffsetsCuda = rvd->fragmentFaceOffsetsCuda();
+        product.fragmentFaceSidesCuda = rvd->fragmentFaceSidesCuda();
+            product.boundaryFaceIndicesCuda = rvd->boundaryFaceIndicesCuda();
         product.contactCouplingFaceACuda = rvd->contactCouplingFaceACuda();
         product.contactCouplingFragmentACuda = rvd->contactCouplingFragmentACuda();
         product.contactCouplingFaceBCuda = rvd->contactCouplingFaceBCuda();
@@ -360,7 +346,6 @@ void VoronoiSystemBuildStage::copyGpu(VoronoiProduct& product) const {
         product.contactCouplingAreasCuda = rvd->contactCouplingAreasCuda();
         product.fragmentToSpaceIndexCuda = rvd->fragmentToSpaceIndexCuda();
         product.spaceToFragmentIndexCuda = rvd->spaceToFragmentIndexCuda();
-        product.seedToSpaceIndexCuda = rvd->seedToSpaceIndexCuda();
         product.deviceFragmentCount = rvd->fragmentCountCuda();
         product.deviceFaceCount = rvd->faceCountCuda();
         product.deviceLoopCount = rvd->loopCountCuda();
@@ -369,8 +354,7 @@ void VoronoiSystemBuildStage::copyGpu(VoronoiProduct& product) const {
         product.deviceContactCouplingCount = rvd->contactCouplingCountCuda();
         product.deviceSpaceFragmentCount = rvd->spaceFragmentCountCuda();
         product.deviceSeedCount = rvd->seedCountCuda();
-        product.hasUniqueSeedToSpaceMapping = rvd->hasUniqueSeedToSpaceMapping();
-    }
+        }
 
     if (candidate) {
         candidate->copyGpu(product);
@@ -396,10 +380,10 @@ void VoronoiSystemBuildStage::cleanup() {
         outCandidatePointVertexBuffer = VK_NULL_HANDLE;
         outCandidatePointVertexBufferOffset = 0;
     }
-    outGlobalSeedIdGridCuda.cleanup();
-    outGlobalSeedIdGridExternal.cleanup();
-    outGlobalSeedIdGridBuffer = VK_NULL_HANDLE;
-    outGlobalSeedIdGridBufferOffset = 0;
+    outGlobalFragmentIdGridCuda.cleanup();
+    outGlobalFragmentIdGridExternal.cleanup();
+    outGlobalFragmentIdGridBuffer = VK_NULL_HANDLE;
+    outGlobalFragmentIdGridBufferOffset = 0;
 
     if (candidate) {
         candidate->cleanup();
@@ -407,3 +391,5 @@ void VoronoiSystemBuildStage::cleanup() {
 
     outCandidateNodeCount = 0;
 }
+
+

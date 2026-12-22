@@ -40,6 +40,7 @@ CFDNodeParams readCFDNodeParams(const NodeGraphNode& node) {
     params.preview.sliceAxis = NodeParamUtils::readEnumParam(node, nodegraphparams::cfd::SliceAxis, 0);
     params.preview.slicePosition = NodeParamUtils::readFloatParam(node, nodegraphparams::cfd::SlicePosition, 0.5);
     params.preview.showSliceWireframe = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowSliceWireframe, false);
+    params.preview.showEmbeddedWalls = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowEmbeddedWalls, false);
 
     return params;
 }

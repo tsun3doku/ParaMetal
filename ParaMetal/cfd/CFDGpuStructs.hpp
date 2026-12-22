@@ -43,9 +43,8 @@ struct CFDBoundaryFaceGpu {
     glm::vec3 areaVector{0.0f};
     glm::vec3 centroid{0.0f};
     float area = 0.0f;
-    float centerDistance = 0.0f;
 };
-static_assert(sizeof(CFDBoundaryFaceGpu) == 40, "CFDBoundaryFaceGpu must match GPU stride");
+static_assert(sizeof(CFDBoundaryFaceGpu) == 36, "CFDBoundaryFaceGpu must match GPU stride");
 
 struct BoundaryConditionGpu {
     uint32_t type = 0;
@@ -55,16 +54,6 @@ struct BoundaryConditionGpu {
 };
 static_assert(sizeof(BoundaryConditionGpu) == 32, "BoundaryConditionGpu must match GPU stride");
 
-struct StreamlinePushConstants {
-    glm::vec4 gridMinCellSize{0.0f};
-    glm::ivec4 gridDimMaxSegments{0};
-    glm::vec4 stepLengthPadding{0.0f};
-    glm::uvec4 counts{0u};
-    glm::vec4 domainMin{0.0f};
-    glm::vec4 domainMax{0.0f};
-};
-static_assert(sizeof(StreamlinePushConstants) == 96, "StreamlinePushConstants must match GPU stride");
-
 struct LineVertex {
     glm::vec4 positionSpeed{0.0f};
 };
@@ -72,11 +61,10 @@ static_assert(sizeof(LineVertex) == 16, "LineVertex must match GPU stride");
 
 struct SlicePushConstants {
     glm::ivec4 viewport{0};
-    glm::uvec4 counts{0u};
     glm::vec4 plane{0.0f};
     glm::vec4 range{0.0f};
     glm::uvec4 options{0u};
 };
-static_assert(sizeof(SlicePushConstants) == 80, "SlicePushConstants must match GPU block");
+static_assert(sizeof(SlicePushConstants) == 64, "SlicePushConstants must match GPU block");
 
 }

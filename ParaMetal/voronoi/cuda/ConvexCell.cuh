@@ -2,7 +2,7 @@
 
 #include "RVD.hpp"
 #include "RVDStatus.cuh"
-#include "RVDPredicates.cuh"
+#include "../../cuda/RobustPredicates.cuh"
 #include "../../cuda/CudaMath.cuh"
 
 #include <cuda_runtime.h>
@@ -10,6 +10,9 @@
 
 namespace voronoi::rvdDevice {
 
+using cudaRobust::PredicateResult;
+using cudaRobust::determinant4x4FilteredDouble;
+using cudaRobust::det4x4ExactSign;
 using cudaMath::add3;
 using cudaMath::sub3;
 using cudaMath::mul3;
@@ -713,7 +716,7 @@ __device__ inline double4 integrateCell(
 
 static constexpr int MaxClippedPolygonVertices = OverflowLimits::P + 3;
 
-struct ClipVertexProvenance {
+struct ClipVertexIndices {
     uint32_t triangleVertexA = InvalidId;
     uint32_t triangleVertexB = InvalidId;
     uint32_t planeA = InvalidId;
@@ -721,15 +724,15 @@ struct ClipVertexProvenance {
     uint32_t planeC = InvalidId;
 };
 
-__device__ inline bool clipProvenanceHasPlane(
-    const ClipVertexProvenance& provenance, uint32_t plane) {
+__device__ inline bool clipVertexHasPlane(
+    const ClipVertexIndices& provenance, uint32_t plane) {
     return provenance.planeA == plane || provenance.planeB == plane ||
            provenance.planeC == plane;
 }
 
-__device__ inline void clipProvenanceAddPlane(
-    ClipVertexProvenance& provenance, uint32_t plane) {
-    if (plane == InvalidId || clipProvenanceHasPlane(provenance, plane)) return;
+__device__ inline void clipVertexAddPlane(
+    ClipVertexIndices& provenance, uint32_t plane) {
+    if (plane == InvalidId || clipVertexHasPlane(provenance, plane)) return;
     if (provenance.planeA == InvalidId) {
         provenance.planeA = plane;
     } else if (provenance.planeB == InvalidId) {
@@ -739,8 +742,8 @@ __device__ inline void clipProvenanceAddPlane(
     }
 }
 
-__device__ inline uint32_t clipProvenanceSharedPlane(
-    const ClipVertexProvenance& a, const ClipVertexProvenance& b) {
+__device__ inline uint32_t clipVertexSharedPlane(
+    const ClipVertexIndices& a, const ClipVertexIndices& b) {
     if (a.planeA != InvalidId &&
         (a.planeA == b.planeA || a.planeA == b.planeB || a.planeA == b.planeC)) {
         return a.planeA;
@@ -756,10 +759,10 @@ __device__ inline uint32_t clipProvenanceSharedPlane(
     return InvalidId;
 }
 
-__device__ inline ClipVertexProvenance clipProvenanceIntersect(
-    const ClipVertexProvenance& a, const ClipVertexProvenance& b,
+__device__ inline ClipVertexIndices intersectClipVertex(
+    const ClipVertexIndices& a, const ClipVertexIndices& b,
     uint32_t plane, bool inputIsTriangle) {
-    ClipVertexProvenance result{};
+    ClipVertexIndices result{};
     uint32_t edgeA = InvalidId;
     uint32_t edgeB = InvalidId;
     if (a.triangleVertexB != InvalidId && b.triangleVertexB != InvalidId) {
@@ -793,17 +796,15 @@ __device__ inline ClipVertexProvenance clipProvenanceIntersect(
         result.triangleVertexA = edgeA;
         result.triangleVertexB = edgeB;
     }
-    clipProvenanceAddPlane(result, clipProvenanceSharedPlane(a, b));
-    clipProvenanceAddPlane(result, plane);
+    clipVertexAddPlane(result, clipVertexSharedPlane(a, b));
+    clipVertexAddPlane(result, plane);
     return result;
 }
 
 struct PlaneClippedSegment {
-    double3 a;
-    double3 b;
+    uint32_t vertexA;
+    uint32_t vertexB;
     int planeIndex;
-    ClipVertexProvenance provenanceA;
-    ClipVertexProvenance provenanceB;
 };
 
 __device__ inline int clipPolygonByPlanes(
@@ -816,21 +817,21 @@ __device__ inline int clipPolygonByPlanes(
     PlaneClippedSegment* segments = nullptr,
     int* segmentCount = nullptr,
     int segmentCapacity = 0,
-    const ClipVertexProvenance* inputProvenance = nullptr,
-    bool inputIsTriangle = false) {
+    const ClipVertexIndices* inputProvenance = nullptr,
+    bool inputIsTriangle = false,
+    ClipVertexIndices* outputProvenance = nullptr) {
     if (inputCount < 3 || planeCount <= 0 || capacity < 3) return 0;
     if (inputCount > MaxClippedPolygonVertices) return -1;
     double3 polygon[MaxClippedPolygonVertices];
     double3 clipped[MaxClippedPolygonVertices];
-    ClipVertexProvenance polygonProvenance[MaxClippedPolygonVertices];
-    ClipVertexProvenance clippedProvenance[MaxClippedPolygonVertices];
-    bool clippedOnPlane[MaxClippedPolygonVertices];
+    ClipVertexIndices polygonProvenance[MaxClippedPolygonVertices];
+    ClipVertexIndices clippedProvenance[MaxClippedPolygonVertices];
     const int initialCount = inputCount;
     for (int i = 0; i < initialCount; ++i) {
         polygon[i] = input[i];
         polygonProvenance[i] = inputProvenance != nullptr
             ? inputProvenance[i]
-            : ClipVertexProvenance{};
+            : ClipVertexIndices{};
     }
     int polygonCount = initialCount;
     if (segmentCount != nullptr) *segmentCount = 0;
@@ -869,10 +870,9 @@ __device__ inline int clipPolygonByPlanes(
                         return -1;
                     }
                     clipped[clippedCount] = add3(previous, mul3(sub3(current, previous), t));
-                    clippedProvenance[clippedCount] = clipProvenanceIntersect(
+                    clippedProvenance[clippedCount] = intersectClipVertex(
                         polygonProvenance[previousIndex], polygonProvenance[vertex],
                         uint32_t(planeIndex), inputIsTriangle);
-                    clippedOnPlane[clippedCount] = true;
                     ++clippedCount;
                 }
             }
@@ -880,9 +880,8 @@ __device__ inline int clipPolygonByPlanes(
                 if (clippedCount >= MaxClippedPolygonVertices) return -1;
                 clipped[clippedCount] = current;
                 clippedProvenance[clippedCount] = polygonProvenance[vertex];
-                clippedOnPlane[clippedCount] = (currDist == 0.0);
                 if (currDist == 0.0) {
-                    clipProvenanceAddPlane(
+                    clipVertexAddPlane(
                         clippedProvenance[clippedCount], uint32_t(planeIndex));
                 }
                 ++clippedCount;
@@ -893,19 +892,6 @@ __device__ inline int clipPolygonByPlanes(
             previousInside = currentInside;
         }
 
-        if (segments != nullptr && segmentCount != nullptr) {
-            for (int i = 0; i < clippedCount; ++i) {
-                const int j = (i + 1) % clippedCount;
-                if (!clippedOnPlane[i] || !clippedOnPlane[j]) continue;
-                if (lengthSquared3(sub3(clipped[i], clipped[j])) <= 0.0) continue;
-                if (*segmentCount >= segmentCapacity) return -1;
-                segments[*segmentCount] = {
-                    clipped[i], clipped[j], planeIndex,
-                    clippedProvenance[i], clippedProvenance[j]};
-                ++(*segmentCount);
-            }
-        }
-
         polygonCount = clippedCount;
         for (int i = 0; i < polygonCount; ++i) {
             polygon[i] = clipped[i];
@@ -913,13 +899,27 @@ __device__ inline int clipPolygonByPlanes(
         }
     }
     if (polygonCount < 3) return 0;
-    if (polygonCount > capacity) return -1;
-    if (output) {
+    if (segments != nullptr && segmentCount != nullptr) {
         for (int i = 0; i < polygonCount; ++i) {
-            output[i] = polygon[i];
+            const int j = (i + 1) % polygonCount;
+            if (lengthSquared3(sub3(polygon[i], polygon[j])) <= 0.0) continue;
+            for (int p = 0; p < planeCount; ++p) {
+                if (!clipVertexHasPlane(polygonProvenance[i], uint32_t(p)) ||
+                    !clipVertexHasPlane(polygonProvenance[j], uint32_t(p))) continue;
+                if (*segmentCount >= segmentCapacity) return -1;
+                segments[(*segmentCount)++] = {
+                    uint32_t(i), uint32_t(j), p};
+            }
         }
     }
-    return polygonCount;
+    if (polygonCount > capacity) return -1;
+    if (output) {
+    for (int i = 0; i < polygonCount; ++i) {
+        output[i] = polygon[i];
+        if (outputProvenance != nullptr) outputProvenance[i] = polygonProvenance[i];
+    }
+  }
+  return polygonCount;
 }
 
 __device__ inline int clipTriangleToCellSegments(
@@ -933,11 +933,12 @@ __device__ inline int clipTriangleToCellSegments(
     PlaneClippedSegment* segments,
     int* segmentCount,
     int segmentCapacity,
-    const ClipVertexProvenance* inputProvenance = nullptr) {
+    const ClipVertexIndices* inputProvenance = nullptr,
+    ClipVertexIndices* outputProvenance = nullptr) {
     const double3 tri[3] = { a, b, c };
     return clipPolygonByPlanes(tri, 3, cell.planes, planeCount, output, capacity,
                                segments, segmentCount, segmentCapacity,
-                               inputProvenance, true);
+                               inputProvenance, true, outputProvenance);
 }
 
 __device__ inline bool integratePolygonArea(

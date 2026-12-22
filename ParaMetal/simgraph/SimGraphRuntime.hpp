@@ -51,7 +51,7 @@ public:
     float getSimulationDuration() const;
     uint32_t getSimulationTimelineFrameCount() const;
     uint32_t getSimulationRecordedTimelineFrames() const;
-    uint32_t getPlaybackAvailableFrame() const;
+    uint32_t getSimulationAvailableFrame() const;
 
     void clear();
 

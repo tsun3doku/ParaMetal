@@ -156,7 +156,7 @@
       <PreprocessorDefinitions>
       </PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/nanoflann;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/nanoflann;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -206,7 +206,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/eigen;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\include;GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)libs/isotropicremesher/src;$(ProjectDir)libs/tinyply/source;$(VULKAN_SDK)/Include;$(ProjectDir)libs/glfw-3.4.bin.WIN64/include;$(ProjectDir)libs/glm;$(ProjectDir)libs/stb;$(ProjectDir)libs/tinyobjloader;$(ProjectDir)libs/pybind11/include;$(ProjectDir)libs/tinyexr/deps/nanozlib;C:\Users\tsundoku\AppData\Local\Programs\Python\Python312\include;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3;C:\Qt\6.9.3\msvc2022_64\include\QtGui\6.9.3\QtGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <OpenMPSupport>true</OpenMPSupport>
@@ -335,6 +335,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="heat\cuda\HeatGlobalSolverKernels.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolver.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolverKernels.cu" />
+    <CudaCompile Include="cfd\cuda\CFDStreamlines.cu" />
     <CudaCompile Include="cfd\cuda\momentum\CFDMomentum.cu" />
     <CudaCompile Include="cfd\cuda\pressure\CFDProjection.cu" />
     <CudaCompile Include="cfd\cuda\pressure\CFDPressure.cu" />
@@ -348,10 +349,12 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="cfd\cuda\reconstruction\CFDReconstruction.cu" />
     <CudaCompile Include="cfd\cuda\CFDTopology.cu" />
     <CudaCompile Include="cfd\cuda\CFDSliceGeometry.cu" />
+    <CudaCompile Include="cfd\cuda\CFDInterfaceGeometry.cu" />
     <CudaCompile Include="cuda\SpatialHash.cu" />
     <CudaCompile Include="cfd\cuda\reconstruction\schemes\CWENOZ3.cu" />
     <CudaCompile Include="cfd\cuda\reconstruction\schemes\CTENOZ3.cu" />
     <CudaCompile Include="cuda\CudaExternalBuffer.cu" />
+    <CudaCompile Include="cuda\GMLS.cu" />
     <CudaCompile Include="cuda\CudaVulkanDevice.cu" />
     <CudaCompile Include="cuda\amg\CudaAmgSolver.cu" />
     <CudaCompile Include="cuda\amg\CudaAmgSetup.cu" />
@@ -370,6 +373,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="voronoi\cuda\RVDModelGeometry.cu" />
     <CudaCompile Include="voronoi\cuda\RVDLloyd.cu" />
     <CudaCompile Include="voronoi\cuda\RVDFragments.cu" />
+    <CudaCompile Include="voronoi\cuda\RVDFragmentPartition.cu" />
     <CudaCompile Include="voronoi\cuda\RVDAgglomeration.cu" />
     <CudaCompile Include="voronoi\cuda\KNNNeighbors.cu">
       <GPUDebugInfo Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</GPUDebugInfo>
@@ -419,9 +423,11 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="renderers\SurfaceVectorRenderer.cpp" />
     <ClCompile Include="renderers\StreamlineRenderer.cpp" />
     <ClCompile Include="renderers\CFDSliceRenderer.cpp" />
+    <ClCompile Include="renderers\CFDInterfaceRenderer.cpp" />
     <ClCompile Include="renderers\HeatBoxRenderer.cpp" />
     <ClCompile Include="renderers\ProbeMarkerRenderer.cpp" />
     <ClCompile Include="heat\HeatModelRuntime.cpp" />
+    <ClCompile Include="heat\HeatGmls.cpp" />
     <ClCompile Include="heat\HeatProbeRuntime.cpp" />
     <ClCompile Include="heat\HeatFluidRuntime.cpp" />
     <ClCompile Include="heat\HeatFluidVolumeStage.cpp" />
@@ -593,8 +599,10 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <None Include="shaders\blend.vert" />
     <None Include="shaders\cfd_field.slang" />
     <None Include="shaders\cfd_slice_mesh_fill.slang" />
+    <None Include="shaders\cfd_interface.slang" />
+    <None Include="shaders\cfd_interface_vert.spv" />
+    <None Include="shaders\cfd_interface_frag.spv" />
     <None Include="shaders\cfd_slice_mesh_wire.slang" />
-    <None Include="shaders\cfd_streamlines.slang" />
     <None Include="shaders\gbuffer.frag" />
     <None Include="shaders\gbuffer.vert" />
     <None Include="shaders\gizmo.frag" />
@@ -853,6 +861,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="renderers\SurfaceVectorRenderer.hpp" />
     <ClInclude Include="renderers\StreamlineRenderer.hpp" />
     <ClInclude Include="renderers\CFDSliceRenderer.hpp" />
+    <ClInclude Include="renderers\CFDInterfaceRenderer.hpp" />
     <ClInclude Include="renderers\HeatBoxRenderer.hpp" />
     <ClInclude Include="renderers\ProbeMarkerRenderer.hpp" />
     <ClInclude Include="voronoi\VoronoiSystemBuildStage.hpp" />
@@ -862,6 +871,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="heat\HeatProbeConfig.hpp" />
     <ClInclude Include="heat\HeatSystemPresets.hpp" />
     <ClInclude Include="heat\HeatSystemComputeController.hpp" />
+    <ClInclude Include="heat\HeatGmls.hpp" />
     <ClInclude Include="heat\HeatGpuStructs.hpp" />
     <ClInclude Include="heat\HeatSystem.hpp" />
     <ClInclude Include="voronoi\VoronoiSystem.hpp" />
@@ -869,6 +879,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="voronoi\VoronoiSystemComputeController.hpp" />
     <ClInclude Include="heat\HeatDomainRuntime.hpp" />
     <ClInclude Include="cfd\CFDSliceGeometry.hpp" />
+    <ClInclude Include="cfd\CFDInterfaceGeometry.hpp" />
     <ClInclude Include="cfd\CFDReconstruction.hpp" />
     <ClInclude Include="cfd\CFDSolver.hpp" />
     <ClInclude Include="cfd\CFDRuntime.hpp" />
@@ -954,6 +965,8 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="cuda\CudaVulkanDevice.hpp" />
     <ClInclude Include="cuda\CudaCheck.cuh" />
     <ClInclude Include="cuda\CudaBuffer.cuh" />
+    <ClInclude Include="cuda\GMLS.cuh" />
+    <ClInclude Include="cuda\PlanarTriangulation.cuh" />
     <ClInclude Include="cuda\CudaMath.cuh" />
     <ClInclude Include="cuda\SpatialHash.cuh" />
     <ClInclude Include="cuda\GeometryMoments.cuh" />
@@ -971,6 +984,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.hpp" />
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
     <ClInclude Include="voronoi\cuda\RVDFragments.cuh" />
+    <ClInclude Include="voronoi\cuda\RVDFragmentPartition.cuh" />
     <ClInclude Include="voronoi\cuda\RVDAgglomeration.cuh" />
     <ClInclude Include="voronoi\cuda\RVDBaseFacePartition.cuh" />
     <ClInclude Include="voronoi\cuda\RVDPredicates.cuh" />

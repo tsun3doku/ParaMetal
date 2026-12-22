@@ -16,6 +16,7 @@ struct RVDBuildScratch {
     cudaUtils::CudaBuffer<uint32_t> devFaceLoopOffsets;
     cudaUtils::CudaBuffer<uint32_t> devLoopVertexOffsets;
     cudaUtils::CudaBuffer<glm::dvec3> devLoopVertices;
+    cudaUtils::CudaBuffer<uint32_t> devLoopVertexIds;
     cudaUtils::CudaBuffer<FragmentGpu> devFragments;
     cudaUtils::CudaBuffer<FragmentFaceGpu> devFaces;
     cudaUtils::CudaBuffer<uint32_t> devOldFaceToNew;

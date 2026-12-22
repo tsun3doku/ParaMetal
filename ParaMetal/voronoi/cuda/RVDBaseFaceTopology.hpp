@@ -78,6 +78,7 @@ struct BaseFaceTopology {
   cudaUtils::CudaBuffer<uint32_t> devFaceLoopOffsets;
   cudaUtils::CudaBuffer<uint32_t> devLoopVertexOffsets;
   cudaUtils::CudaBuffer<double3> devLoopVertices;
+  cudaUtils::CudaBuffer<uint32_t> devLoopVertexIds;
   uint32_t loopCount = 0u;
   uint32_t loopVertexCount = 0u;
 };

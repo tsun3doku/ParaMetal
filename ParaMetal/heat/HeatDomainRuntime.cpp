@@ -48,17 +48,13 @@ void HeatDomainRuntime::removeModel(uint32_t runtimeModelId) {
 
 bool HeatDomainRuntime::configureGlobalDomain(
     const std::vector<uint32_t>& fragmentInstanceIds,
-    const std::vector<uint32_t>& fragmentSeedIds,
     const std::vector<glm::dvec3>& fragmentCentroids,
     const std::vector<double>& fragmentVolumes,
     const std::vector<uint32_t>& faceFragmentA,
     const std::vector<uint32_t>& faceFragmentB,
-    const std::vector<double>& faceAreasA,
-    const std::vector<double>& faceAreasB,
-    const std::vector<glm::dvec3>& faceAreaVectorsA,
-    const std::vector<glm::dvec3>& faceAreaVectorsB,
-    const std::vector<glm::dvec3>& faceMomentsA,
-    const std::vector<glm::dvec3>& faceMomentsB,
+    const std::vector<double>& faceAreas,
+    const std::vector<glm::dvec3>& faceAreaVectors,
+    const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
     const std::vector<uint32_t>& faceDomainFaces,
     const std::vector<uint32_t>& boundaryFaceIndices,
@@ -67,11 +63,8 @@ bool HeatDomainRuntime::configureGlobalDomain(
     const std::vector<uint32_t>& contactFaceB,
     const std::vector<uint32_t>& contactFragmentB,
     const std::vector<double>& contactAreas,
-    const std::vector<uint32_t>& newSeedToSpaceIndex,
-    const std::vector<uint32_t>& newSpaceToFragmentIndex,
-    bool newSeedMappingUnique,
-    VkBuffer newSeedIdGridBuffer,
-    VkDeviceSize newSeedIdGridBufferOffset,
+    VkBuffer newFragmentIdGridBuffer,
+    VkDeviceSize newFragmentIdGridBufferOffset,
     const glm::ivec3& newVolumeGridDim) {
     waitGlobalSolveIdle();
     globalSolver.reset();
@@ -79,16 +72,12 @@ bool HeatDomainRuntime::configureGlobalDomain(
     const size_t fragmentCount = fragmentInstanceIds.size();
     const size_t faceCount = faceFragmentA.size();
     if (fragmentCount == 0 || faceCount == 0 ||
-        fragmentSeedIds.size() != fragmentCount ||
         fragmentCentroids.size() != fragmentCount ||
         fragmentVolumes.size() != fragmentCount ||
         faceFragmentB.size() != faceCount ||
-        faceAreasA.size() != faceCount ||
-        faceAreasB.size() != faceCount ||
-        faceAreaVectorsA.size() != faceCount ||
-        faceAreaVectorsB.size() != faceCount ||
-        faceMomentsA.size() != faceCount ||
-        faceMomentsB.size() != faceCount ||
+        faceAreas.size() != faceCount ||
+        faceAreaVectors.size() != faceCount ||
+        faceMoments.size() != faceCount ||
         faceTypes.size() != faceCount ||
         faceDomainFaces.size() != faceCount ||
         contactFaceA.size() != contactFaceB.size() ||
@@ -123,17 +112,13 @@ bool HeatDomainRuntime::configureGlobalDomain(
 
     vemMeshCache = vem::VEMMeshBuilder::buildFromArrays(
         fragmentInstanceIds,
-        fragmentSeedIds,
         fragmentCentroids,
         fragmentVolumes,
         faceFragmentA,
         faceFragmentB,
-        faceAreasA,
-        faceAreasB,
-        faceAreaVectorsA,
-        faceAreaVectorsB,
-        faceMomentsA,
-        faceMomentsB,
+        faceAreas,
+        faceAreaVectors,
+        faceMoments,
         faceTypes,
         faceDomainFaces,
         contactFaceA,
@@ -174,11 +159,8 @@ bool HeatDomainRuntime::configureGlobalDomain(
             : UINT32_MAX;
     }
 
-    seedIdGridBuffer = newSeedIdGridBuffer;
-    seedIdGridBufferOffset = newSeedIdGridBufferOffset;
-    seedToSpaceIndex = newSeedToSpaceIndex;
-    spaceToFragmentIndex = newSpaceToFragmentIndex;
-    seedMappingUnique = newSeedMappingUnique;
+    fragmentIdGridBuffer = newFragmentIdGridBuffer;
+    fragmentIdGridBufferOffset = newFragmentIdGridBufferOffset;
     volumeGridDim = newVolumeGridDim;
     hasGlobalDomainFlag = true;
     globalTopologyDirtyFlag = true;
@@ -190,11 +172,8 @@ bool HeatDomainRuntime::configureGlobalDomain(
 void HeatDomainRuntime::clearGlobalDomain() {
     waitGlobalSolveIdle();
     hasGlobalDomainFlag = false;
-    seedIdGridBuffer = VK_NULL_HANDLE;
-    seedIdGridBufferOffset = 0;
-    seedToSpaceIndex.clear();
-    spaceToFragmentIndex.clear();
-    seedMappingUnique = false;
+    fragmentIdGridBuffer = VK_NULL_HANDLE;
+    fragmentIdGridBufferOffset = 0;
     volumeGridDim = glm::ivec3(0);
     advectionFaces.clear();
     advectionBoundaryFaces.clear();
@@ -793,4 +772,7 @@ void HeatDomainRuntime::releasePendingSolveWaitOnHost() {
     }
     pendingSolveReleaseValue = 0;
 }
+
+
+
 

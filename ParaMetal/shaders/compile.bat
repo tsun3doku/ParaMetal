@@ -86,7 +86,6 @@ slangc heat_isocontour.slang -target spirv -stage compute -entry main -o heat_is
 
 slangc heat_diffusion.slang -target spirv -o heat_diffusion_comp.spv
 slangc heat_fluid_volume.slang -target spirv -o heat_fluid_volume_comp.spv
-slangc cfd_streamlines.slang -target spirv -o cfd_streamlines_comp.spv
 slangc streamline.slang -target spirv -stage fragment -entry main -o streamline_frag.spv
 slangc cfd_slice_mesh_fill.slang -target spirv -stage vertex -entry vsMain -o cfd_slice_mesh_fill_vert.spv
 slangc cfd_slice_mesh_fill.slang -target spirv -stage fragment -entry fsMain -o cfd_slice_mesh_fill_frag.spv

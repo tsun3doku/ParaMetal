@@ -8,10 +8,8 @@ namespace domainMoments {
 
 bool buildCellMoments(
     uint32_t faceCount,
-    const std::vector<double>& faceAreasA,
-    const std::vector<double>& faceAreasB,
-    const std::vector<glm::dvec3>& faceAreaVectorsA,
-    const std::vector<glm::dvec3>& faceAreaVectorsB,
+    const std::vector<double>& faceAreas,
+    const std::vector<glm::dvec3>& faceAreaVectors,
     const std::vector<uint32_t>& faceLoopOffsets,
     const std::vector<uint32_t>& loopVertexOffsets,
     const std::vector<glm::dvec3>& loopVertices,
@@ -23,3 +21,4 @@ bool buildCellMoments(
     std::vector<double>& outMoments);
 
 } // namespace domainMoments
+

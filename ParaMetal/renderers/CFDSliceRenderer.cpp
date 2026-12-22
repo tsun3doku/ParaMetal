@@ -103,18 +103,23 @@ bool CFDSliceRenderer::createDescriptorSetLayout() {
     bindings[0].descriptorCount = 1;
     bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
-    for (uint32_t i = 1; i <= 3; ++i) {
-        bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    }
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
-    for (uint32_t i = 4; i <= 8; ++i) {
+    for (uint32_t i = 2; i <= 6; ++i) {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+
+    for (uint32_t i = 7; i <= 8; ++i) {
+        bindings[i].binding = i;
+        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     }
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -178,7 +183,11 @@ bool CFDSliceRenderer::createDescriptorSets(uint32_t maxFramesInFlight) {
     return true;
 }
 
-void CFDSliceRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIndex, const RenderBinding& binding) {
+void CFDSliceRenderer::updateDescriptorSet(
+    VkDescriptorSet set,
+    uint32_t frameIndex,
+    const RenderBinding& binding,
+    const SliceGeometryBuffer& buffers) {
     VkDescriptorBufferInfo uboInfo{};
     uboInfo.buffer = uniformBufferManager.getUniformBuffers()[frameIndex];
     uboInfo.offset = uniformBufferManager.getUniformBufferOffsets()[frameIndex];
@@ -186,8 +195,11 @@ void CFDSliceRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIn
 
     std::array<VkDescriptorBufferInfo, 3> bufferInfos{};
     bufferInfos[0] = { binding.velocityBuffer, binding.velocityBufferOffset, VkDeviceSize(binding.fluidNodeCount) * sizeof(glm::vec4) };
-    bufferInfos[1] = { binding.centroidBuffer, binding.centroidBufferOffset, VkDeviceSize(binding.fluidNodeCount) * sizeof(glm::vec4) };
-    bufferInfos[2] = { binding.gradientBuffer, binding.gradientBufferOffset, VkDeviceSize(binding.fluidNodeCount) * 3u * sizeof(glm::vec4) };
+    bufferInfos[1] = { buffers.vertexNodeOffsetBuffer.getBuffer(), 0u,
+                       VkDeviceSize(buffers.sharedVertexCount + 1u) * sizeof(uint32_t) };
+    bufferInfos[2] = { buffers.vertexWeightBuffer.getBuffer(), 0u,
+                       VkDeviceSize(buffers.supportCount > 0u ? buffers.supportCount : 1u) *
+                           sizeof(gmls::GMLSValueWeight) };
 
     VkDescriptorImageInfo infernoInfo{};
     infernoInfo.sampler = paletteSampler;
@@ -213,22 +225,29 @@ void CFDSliceRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIn
     writes[0].descriptorCount = 1;
     writes[0].pBufferInfo = &uboInfo;
 
-    for (uint32_t i = 0; i < 3; ++i) {
-        writes[1 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[1 + i].dstSet = set;
-        writes[1 + i].dstBinding = 1 + i;
-        writes[1 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[1 + i].descriptorCount = 1;
-        writes[1 + i].pBufferInfo = &bufferInfos[i];
-    }
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = set;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].descriptorCount = 1;
+    writes[1].pBufferInfo = &bufferInfos[0];
 
     for (uint32_t i = 0; i < 5; ++i) {
-        writes[4 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[4 + i].dstSet = set;
-        writes[4 + i].dstBinding = 4 + i;
-        writes[4 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[4 + i].descriptorCount = 1;
-        writes[4 + i].pImageInfo = paletteInfos[i];
+        writes[2 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[2 + i].dstSet = set;
+        writes[2 + i].dstBinding = 2 + i;
+        writes[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[2 + i].descriptorCount = 1;
+        writes[2 + i].pImageInfo = paletteInfos[i];
+    }
+
+    for (uint32_t i = 0; i < 2; ++i) {
+        writes[7 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[7 + i].dstSet = set;
+        writes[7 + i].dstBinding = 7 + i;
+        writes[7 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[7 + i].descriptorCount = 1;
+        writes[7 + i].pBufferInfo = &bufferInfos[1 + i];
     }
 
     vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
@@ -299,7 +318,7 @@ bool CFDSliceRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass,
     attributes[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
     uint32_t attributeCount = 1;
     if (!wireframe) {
-        attributes[1] = {1, 0, VK_FORMAT_R32_UINT, uint32_t(offsetof(cfd::CFDSliceVertex, fluidNode))};
+        attributes[1] = {1, 0, VK_FORMAT_R32_UINT, uint32_t(offsetof(cfd::CFDSliceVertex, vertexId))};
         attributeCount = 2;
     }
     vertexInput.vertexBindingDescriptionCount = 1;
@@ -393,17 +412,18 @@ bool CFDSliceRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass,
 bool CFDSliceRenderer::isRenderable(const RenderBinding& binding) const {
     return binding.bindingKey != 0 &&
         binding.velocityBuffer != VK_NULL_HANDLE &&
-        binding.gradientBuffer != VK_NULL_HANDLE &&
-        binding.centroidBuffer != VK_NULL_HANDLE &&
         binding.fluidNodeCount != 0 &&
         binding.faceFragmentACuda != nullptr &&
         binding.faceFragmentBCuda != nullptr &&
-        binding.faceAreaVectorACuda != nullptr &&
-        binding.faceAreaVectorBCuda != nullptr &&
+        binding.faceAreaVectorCuda != nullptr &&
         binding.faceLoopOffsetsCuda != nullptr &&
         binding.loopVertexOffsetsCuda != nullptr &&
         binding.loopVerticesCuda != nullptr &&
         binding.fragmentToSpaceIndexCuda != nullptr &&
+        binding.nodeCentroidsCuda != nullptr &&
+        binding.faceCellsCuda != nullptr &&
+        binding.cellIncidenceOffsetsCuda != nullptr &&
+        binding.cellIncidenceFacesCuda != nullptr &&
         binding.fragmentCount != 0 &&
         binding.faceCount != 0 &&
         binding.loopCount != 0 &&
@@ -416,17 +436,16 @@ bool CFDSliceRenderer::updateGeometry(
     const RenderBinding& binding,
     uint32_t axis,
     double coordinate) {
-    auto& frames = geometryByBinding[key];
+    auto& frames = geometryBuffersByBinding[key];
     if (frames.size() < descriptorSets.size()) frames.resize(descriptorSets.size());
     if (frameIndex >= frames.size() || cudaDevice < 0) return false;
-    if (!frames[frameIndex]) frames[frameIndex] = std::make_unique<GeometryBuffers>();
-    GeometryBuffers& buffers = *frames[frameIndex];
+    if (!frames[frameIndex]) frames[frameIndex] = std::make_unique<SliceGeometryBuffer>();
+    SliceGeometryBuffer& buffers = *frames[frameIndex];
     if (buffers.sourceHash == binding.sliceGeometryHash &&
         buffers.axis == axis && buffers.coordinate == coordinate &&
         buffers.loopVertexCount == binding.loopVertexCount) {
         return !buffers.failed;
     }
-
 
     buffers.sourceHash = binding.sliceGeometryHash;
     buffers.axis = axis;
@@ -435,107 +454,133 @@ bool CFDSliceRenderer::updateGeometry(
     buffers.failed = true;
     buffers.triangleVertexCount = 0;
     buffers.lineVertexCount = 0;
+    buffers.sharedVertexCount = 0;
+    buffers.supportCount = 0;
 
     if (cudaSetDevice(cudaDevice) != cudaSuccess) return false;
     const double scale = glm::length(glm::dvec3(binding.domainMax) - glm::dvec3(binding.domainMin));
 
-    uint32_t triangleCapacity = 0;
-    uint32_t lineCapacity = 0;
-    if (!cfd::queryCFDSliceMeshCapacityCuda(
-            binding.faceFragmentACuda,
-            binding.faceFragmentBCuda,
-            binding.faceAreaVectorACuda,
-            binding.faceAreaVectorBCuda,
-            binding.faceLoopOffsetsCuda,
-            binding.loopVertexOffsetsCuda,
-            binding.loopVerticesCuda,
-            binding.fragmentToSpaceIndexCuda,
-            binding.fragmentCount,
-            binding.fluidNodeCount,
-            binding.faceCount,
-            binding.loopCount,
-            binding.loopVertexCount,
-            axis,
-            coordinate,
-            scale,
-            &triangleCapacity,
-            &lineCapacity,
-            nullptr)) {
-        std::cerr << "[CFDSlice] GPU capacity query failed" << std::endl;
+    cfd::CFDSliceMeshInput input{};
+    input.faceFragmentA = binding.faceFragmentACuda;
+    input.faceFragmentB = binding.faceFragmentBCuda;
+    input.faceAreaVector = binding.faceAreaVectorCuda;
+    input.faceLoopOffsets = binding.faceLoopOffsetsCuda;
+    input.loopVertexOffsets = binding.loopVertexOffsetsCuda;
+    input.loopVertices = binding.loopVerticesCuda;
+    input.fragmentToSpaceIndex = binding.fragmentToSpaceIndexCuda;
+    input.nodeCentroids = binding.nodeCentroidsCuda;
+    input.faceCells = binding.faceCellsCuda;
+    input.cellIncidenceOffsets = binding.cellIncidenceOffsetsCuda;
+    input.cellIncidenceFaces = binding.cellIncidenceFacesCuda;
+    input.flowFaceCount = binding.flowFaceCount;
+    input.fragmentCount = binding.fragmentCount;
+    input.fluidNodeCount = binding.fluidNodeCount;
+    input.faceCount = binding.faceCount;
+    input.loopCount = binding.loopCount;
+    input.loopVertexCount = binding.loopVertexCount;
+    input.axis = axis;
+    input.coordinate = coordinate;
+    input.domainScale = scale;
+
+    cfd::CFDSliceMeshWorkspace workspace;
+    cfd::CFDSliceMeshCapacities capacities{};
+    if (!workspace.prepare(input, capacities)) {
+        std::cerr << "[CFDSlice] GPU slice preparation failed" << std::endl;
         return false;
     }
-    if (triangleCapacity == 0u || lineCapacity == 0u) {
-        buffers.triangleVertexCount = 0;
-        buffers.lineVertexCount = 0;
+    if (capacities.triangleVertexCapacity == 0u || capacities.lineVertexCapacity == 0u ||
+        capacities.sharedVertexCapacity == 0u || capacities.vertexNodeOffsetCapacity == 0u ||
+        capacities.vertexWeightCapacity == 0u) {
         buffers.failed = false;
-
         return true;
     }
 
-    const VkBufferUsageFlags usage =
+    const VkBufferUsageFlags vertexUsage =
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkDeviceSize triangleBytes = VkDeviceSize(triangleCapacity) * sizeof(cfd::CFDSliceVertex);
-    const VkDeviceSize lineBytes = VkDeviceSize(lineCapacity) * sizeof(cfd::CFDSliceVertex);
+    const VkBufferUsageFlags connectivityUsage =
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkDeviceSize triangleBytes =
+        VkDeviceSize(capacities.triangleVertexCapacity) * sizeof(cfd::CFDSliceVertex);
+    const VkDeviceSize lineBytes =
+        VkDeviceSize(capacities.lineVertexCapacity) * sizeof(cfd::CFDSliceVertex);
+    const VkDeviceSize offsetBytes =
+        VkDeviceSize(capacities.vertexNodeOffsetCapacity) * sizeof(uint32_t);
+    const VkDeviceSize weightBytes =
+        VkDeviceSize(capacities.vertexWeightCapacity) * sizeof(gmls::GMLSValueWeight);
     const bool resize =
         !buffers.triangleBuffer.isValid() || buffers.triangleBuffer.getBufferSize() < triangleBytes ||
         buffers.triangleMapping.getPointer() == nullptr ||
         !buffers.lineBuffer.isValid() || buffers.lineBuffer.getBufferSize() < lineBytes ||
-        buffers.lineMapping.getPointer() == nullptr;
+        buffers.lineMapping.getPointer() == nullptr ||
+        !buffers.vertexNodeOffsetBuffer.isValid() ||
+        buffers.vertexNodeOffsetBuffer.getBufferSize() < offsetBytes ||
+        buffers.vertexNodeOffsetMapping.getPointer() == nullptr ||
+        !buffers.vertexWeightBuffer.isValid() ||
+        buffers.vertexWeightBuffer.getBufferSize() < weightBytes ||
+        buffers.vertexWeightMapping.getPointer() == nullptr;
     if (resize) {
         if (vkDeviceWaitIdle(vulkanDevice.getDevice()) != VK_SUCCESS) return false;
         buffers.triangleMapping.cleanup();
         buffers.lineMapping.cleanup();
+        buffers.vertexNodeOffsetMapping.cleanup();
+        buffers.vertexWeightMapping.cleanup();
         buffers.triangleBuffer.cleanup();
         buffers.lineBuffer.cleanup();
-        if (!buffers.triangleBuffer.initialize(vulkanDevice, triangleBytes, usage) ||
+        buffers.vertexNodeOffsetBuffer.cleanup();
+        buffers.vertexWeightBuffer.cleanup();
+        if (!buffers.triangleBuffer.initialize(vulkanDevice, triangleBytes, vertexUsage) ||
             !buffers.triangleMapping.ensureMapped(buffers.triangleBuffer, cudaDevice) ||
-            !buffers.lineBuffer.initialize(vulkanDevice, lineBytes, usage) ||
-            !buffers.lineMapping.ensureMapped(buffers.lineBuffer, cudaDevice)) {
+            !buffers.lineBuffer.initialize(vulkanDevice, lineBytes, vertexUsage) ||
+            !buffers.lineMapping.ensureMapped(buffers.lineBuffer, cudaDevice) ||
+            !buffers.vertexNodeOffsetBuffer.initialize(vulkanDevice, offsetBytes, connectivityUsage) ||
+            !buffers.vertexNodeOffsetMapping.ensureMapped(buffers.vertexNodeOffsetBuffer, cudaDevice) ||
+            !buffers.vertexWeightBuffer.initialize(vulkanDevice, weightBytes, connectivityUsage) ||
+            !buffers.vertexWeightMapping.ensureMapped(buffers.vertexWeightBuffer, cudaDevice)) {
             buffers.triangleMapping.cleanup();
             buffers.lineMapping.cleanup();
+            buffers.vertexNodeOffsetMapping.cleanup();
+            buffers.vertexWeightMapping.cleanup();
             buffers.triangleBuffer.cleanup();
             buffers.lineBuffer.cleanup();
+            buffers.vertexNodeOffsetBuffer.cleanup();
+            buffers.vertexWeightBuffer.cleanup();
             return false;
         }
     }
 
-    uint32_t triangleCount = 0;
-    uint32_t lineCount = 0;
-    if (!cfd::buildCFDSliceMeshCuda(
-            binding.faceFragmentACuda,
-            binding.faceFragmentBCuda,
-            binding.faceAreaVectorACuda,
-            binding.faceAreaVectorBCuda,
-            binding.faceLoopOffsetsCuda,
-            binding.loopVertexOffsetsCuda,
-            binding.loopVerticesCuda,
-            binding.fragmentToSpaceIndexCuda,
-            binding.fragmentCount,
-            binding.fluidNodeCount,
-            binding.faceCount,
-            binding.loopCount,
-            binding.loopVertexCount,
-            axis,
-            coordinate,
-            scale,
-            reinterpret_cast<cfd::CFDSliceVertex*>(buffers.triangleMapping.getPointer()),
-            triangleCapacity,
-            &triangleCount,
-            reinterpret_cast<cfd::CFDSliceVertex*>(buffers.lineMapping.getPointer()),
-            lineCapacity,
-            &lineCount,
-            nullptr)) {
-        std::cerr << "[CFDSlice] GPU mesh generation failed" << std::endl;
+    uint32_t triangleCount = 0u;
+    uint32_t lineCount = 0u;
+    uint32_t sharedVertexCount = 0u;
+    uint32_t supportCount = 0u;
+    cfd::CFDSliceMeshOutput output{};
+    output.triangleVertices =
+        reinterpret_cast<cfd::CFDSliceVertex*>(buffers.triangleMapping.getPointer());
+    output.triangleCapacity = capacities.triangleVertexCapacity;
+    output.outTriangleCount = &triangleCount;
+    output.perimeterVertices =
+        reinterpret_cast<cfd::CFDSliceVertex*>(buffers.lineMapping.getPointer());
+    output.perimeterCapacity = capacities.lineVertexCapacity;
+    output.outPerimeterCount = &lineCount;
+    output.vertexNodeOffsets =
+        reinterpret_cast<uint32_t*>(buffers.vertexNodeOffsetMapping.getPointer());
+    output.vertexNodeOffsetCapacity = capacities.vertexNodeOffsetCapacity;
+    output.vertexWeights =
+        reinterpret_cast<gmls::GMLSValueWeight*>(buffers.vertexWeightMapping.getPointer());
+    output.vertexWeightCapacity = capacities.vertexWeightCapacity;
+    output.outSharedVertexCount = &sharedVertexCount;
+    output.outSupportCount = &supportCount;
+    if (!workspace.emitMesh(output)) {
+        std::cerr << "[CFDSlice] GPU slice emission failed" << std::endl;
         return false;
     }
 
     buffers.triangleVertexCount = triangleCount;
     buffers.lineVertexCount = lineCount;
+    buffers.sharedVertexCount = sharedVertexCount;
+    buffers.supportCount = supportCount;
     buffers.failed = false;
-
     return true;
 }
-
 void CFDSliceRenderer::render(
     VkCommandBuffer commandBuffer,
     uint32_t frameIndex,
@@ -559,6 +604,23 @@ void CFDSliceRenderer::render(
         }
 
         const uint32_t axis = binding.planeAxis;
+        const float planeCoord =
+            binding.domainMin[axis] + binding.planeFraction * (binding.domainMax[axis] - binding.domainMin[axis]);
+
+        if (!updateGeometry(binding.bindingKey, frameIndex, binding, axis, planeCoord)) {
+            continue;
+        }
+
+        auto frameIt = geometryBuffersByBinding.find(binding.bindingKey);
+        if (frameIt == geometryBuffersByBinding.end() ||
+            frameIndex >= frameIt->second.size() ||
+            !frameIt->second[frameIndex]) {
+            continue;
+        }
+        SliceGeometryBuffer& buffers = *frameIt->second[frameIndex];
+        if (buffers.triangleVertexCount == 0u && buffers.lineVertexCount == 0u) {
+            continue;
+        }
 
         auto& frameSets = descriptorSets[frameIndex];
         if (bindingIndex >= frameSets.size()) {
@@ -573,18 +635,10 @@ void CFDSliceRenderer::render(
             frameSets.push_back(extraSet);
         }
         const VkDescriptorSet set = frameSets[bindingIndex++];
-        updateDescriptorSet(set, frameIndex, binding);
-
-        const float planeCoord =
-            binding.domainMin[axis] + binding.planeFraction * (binding.domainMax[axis] - binding.domainMin[axis]);
-
-        if (!updateGeometry(binding.bindingKey, frameIndex, binding, axis, planeCoord)) {
-            continue;
-        }
+        updateDescriptorSet(set, frameIndex, binding, buffers);
 
         cfd::SlicePushConstants pushConstants{};
         pushConstants.viewport = glm::ivec4(static_cast<int>(viewportExtent.width), static_cast<int>(viewportExtent.height), 0, 0);
-        pushConstants.counts = glm::uvec4(binding.fluidNodeCount, 0u, 0u, 0u);
         pushConstants.plane = glm::vec4(planeCoord, 0.0f, 0.0f, 0.0f);
         pushConstants.range = glm::vec4(minSpeed, maxSpeed, 0.0f, 0.0f);
         pushConstants.options = glm::uvec4(axis, palette, 0u, 0u);
@@ -606,13 +660,6 @@ void CFDSliceRenderer::render(
             0,
             sizeof(pushConstants),
             &pushConstants);
-        auto frameIt = geometryByBinding.find(binding.bindingKey);
-        if (frameIt == geometryByBinding.end() ||
-            frameIndex >= frameIt->second.size() ||
-            !frameIt->second[frameIndex]) {
-            continue;
-        }
-        GeometryBuffers& buffers = *frameIt->second[frameIndex];
         if (buffers.triangleVertexCount != 0) {
             VkBuffer triangleBuffer = buffers.triangleBuffer.getBuffer();
             const VkDeviceSize triangleOffset = 0;
@@ -639,17 +686,21 @@ void CFDSliceRenderer::cleanup() {
     }
     if (wireframePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, wireframePipeline, nullptr);
     wireframePipeline = VK_NULL_HANDLE;
-    for (auto& [key, frames] : geometryByBinding) {
+    for (auto& [key, frames] : geometryBuffersByBinding) {
         (void)key;
-        for (std::unique_ptr<GeometryBuffers>& buffers : frames) {
+        for (std::unique_ptr<SliceGeometryBuffer>& buffers : frames) {
             if (!buffers) continue;
             buffers->triangleMapping.cleanup();
             buffers->lineMapping.cleanup();
+            buffers->vertexNodeOffsetMapping.cleanup();
+            buffers->vertexWeightMapping.cleanup();
             buffers->triangleBuffer.cleanup();
             buffers->lineBuffer.cleanup();
+            buffers->vertexNodeOffsetBuffer.cleanup();
+            buffers->vertexWeightBuffer.cleanup();
         }
     }
-    geometryByBinding.clear();
+    geometryBuffersByBinding.clear();
     if (pipelineLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
         pipelineLayout = VK_NULL_HANDLE;

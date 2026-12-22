@@ -44,28 +44,6 @@ bool inclusiveSum(const uint32_t* input, uint32_t* output, int count, cudaUtils:
     return cub::DeviceScan::InclusiveSum(scratch.get(), bytes, input, output, count, stream) == cudaSuccess;
 }
 
-__global__ void buildFluidMapsKernel(
-    uint32_t spaceCount,
-    const uint32_t* spaceToFragment,
-    uint32_t fragmentCount,
-    uint32_t* fragmentToFluid,
-    uint32_t* fluidToFragment,
-    uint32_t* invalid) {
-    const uint32_t space = blockIdx.x * blockDim.x + threadIdx.x;
-    if (space >= spaceCount) return;
-    const uint32_t fragment = spaceToFragment[space];
-    if (fragment >= fragmentCount) {
-        atomicAdd(invalid, 1u);
-        return;
-    }
-    const uint32_t previous = atomicCAS(&fragmentToFluid[fragment], InvalidIndex, space);
-    if (previous != InvalidIndex) {
-        atomicAdd(invalid, 1u);
-        return;
-    }
-    fluidToFragment[space] = fragment;
-}
-
 __global__ void buildCellFieldsKernel(
     uint32_t spaceCount,
     const uint32_t* fluidToFragment,
@@ -131,12 +109,9 @@ __global__ void emitInternalFacesKernel(
     const uint32_t* offsets,
     const uint32_t* faceFragmentA,
     const uint32_t* faceFragmentB,
-    const double* faceAreasA,
-    const double* faceAreasB,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceMomentsA,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
     const uint32_t* fragmentToFluid,
-    const glm::dvec3* fragmentCentroids,
     uint2* outCells,
     float4* outAreaVectors,
     uint32_t* outGlobalIndex,
@@ -146,34 +121,41 @@ __global__ void emitInternalFacesKernel(
 
     const uint32_t fragmentA = faceFragmentA[face];
     const uint32_t fragmentB = faceFragmentB[face];
-    const double areaA = faceAreasA[face];
-    const double areaB = faceAreasB[face];
-    if (!(areaA > 0.0) || !isfinite(areaA) ||
-        !(areaB > 0.0) || !isfinite(areaB)) {
+    const double area = faceAreas[face];
+    if (!(area > 0.0) || !isfinite(area)) {
         atomicAdd(invalid, 1u);
         return;
     }
 
-    const glm::dvec3 momentA = faceMomentsA[face];
-    const glm::dvec3 areaVectorA = faceAreaVectorsA[face];
-    const glm::dvec3 faceCentroid = momentA / areaA;
-    const glm::vec3 normal = glm::vec3(areaVectorA / areaA);
-    const glm::dvec3 centroidA = fragmentCentroids[fragmentA];
-    const glm::dvec3 centroidB = fragmentCentroids[fragmentB];
-    const float dA = static_cast<float>(glm::length(faceCentroid - centroidA));
-    const float dB = static_cast<float>(glm::length(centroidB - faceCentroid));
-    const float distance = dA + dB;
-    if (!(dA > 0.0f) || !(dB > 0.0f) || !(distance > 0.0f) ||
-        !isfinite(dA) || !isfinite(dB) || !isfinite(distance)) {
-        atomicAdd(invalid, 1u);
-        return;
-    }
-
+    const glm::dvec3 areaVector = faceAreaVectors[face];
     const uint32_t slot = offsets[face];
     outCells[slot] = make_uint2(fragmentToFluid[fragmentA], fragmentToFluid[fragmentB]);
-    const glm::vec3 outAreaVector = normal * static_cast<float>(areaA);
-    outAreaVectors[slot] = make_float4(outAreaVector.x, outAreaVector.y, outAreaVector.z, static_cast<float>(areaA));
+    const glm::vec3 outAreaVector(areaVector);
+    outAreaVectors[slot] = make_float4(outAreaVector.x, outAreaVector.y, outAreaVector.z, static_cast<float>(area));
     outGlobalIndex[slot] = face;
+}
+
+__device__ inline void writeBoundaryFace(
+    CFDBoundaryFaceGpu* outFaces,
+    uint32_t* outGlobalIndex,
+    uint32_t* outSourceFace,
+    uint32_t slot,
+    uint32_t face,
+    uint32_t globalIndex,
+    uint32_t node,
+    uint32_t boundaryCondition,
+    const glm::dvec3& areaVector,
+    const glm::dvec3& centroid,
+    double area) {
+    CFDBoundaryFaceGpu out{};
+    out.cell = node;
+    out.boundaryCondition = boundaryCondition;
+    out.areaVector = glm::vec3(areaVector);
+    out.centroid = glm::vec3(centroid);
+    out.area = static_cast<float>(area);
+    outFaces[slot] = out;
+    outGlobalIndex[slot] = globalIndex;
+    outSourceFace[slot] = face;
 }
 
 __global__ void emitWallFacesKernel(
@@ -182,14 +164,10 @@ __global__ void emitWallFacesKernel(
     const uint32_t* offsets,
     const uint32_t* faceFragmentA,
     const uint32_t* faceFragmentB,
-    const double* faceAreasA,
-    const double* faceAreasB,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceAreaVectorsB,
-    const glm::dvec3* faceMomentsA,
-    const glm::dvec3* faceMomentsB,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
     const uint32_t* fragmentToFluid,
-    const glm::dvec3* fragmentCentroids,
     CFDBoundaryFaceGpu* outFaces,
     uint32_t* outGlobalIndex,
     uint32_t* outSourceFace,
@@ -202,34 +180,18 @@ __global__ void emitWallFacesKernel(
     const uint32_t nodeA = fragmentA != InvalidIndex ? fragmentToFluid[fragmentA] : InvalidIndex;
     const bool sideA = nodeA != InvalidIndex;
     const uint32_t node = sideA ? nodeA : fragmentToFluid[fragmentB];
-    const uint32_t fragment = sideA ? fragmentA : fragmentB;
-    const double area = sideA ? faceAreasA[face] : faceAreasB[face];
-    const glm::dvec3 areaVector = sideA ? faceAreaVectorsA[face] : faceAreaVectorsB[face];
-    const glm::dvec3 moment = sideA ? faceMomentsA[face] : faceMomentsB[face];
+    const double area = faceAreas[face];
+    const glm::dvec3 areaVector = sideA
+        ? faceAreaVectors[face] : -faceAreaVectors[face];
     if (!(area > 0.0) || !isfinite(area)) {
         atomicAdd(invalid, 1u);
         return;
     }
-    const glm::dvec3 centroid = moment / area;
-    const glm::vec3 normal = glm::vec3(areaVector / area);
-    const float distance = static_cast<float>(glm::length(centroid - fragmentCentroids[fragment]));
-    if (!(distance > 0.0f) || !isfinite(distance)) {
-        atomicAdd(invalid, 1u);
-        return;
-    }
-
+    const glm::dvec3 centroid = faceMoments[face] / area;
     const uint32_t slot = offsets[face];
-    CFDBoundaryFaceGpu out{};
-    out.cell = node;
-    out.boundaryCondition = EmbeddedWallBoundary;
-    out.areaVector = normal * static_cast<float>(area);
-
-    out.centroid = glm::vec3(centroid);
-    out.area = static_cast<float>(area);
-    out.centerDistance = distance;
-    outFaces[slot] = out;
-    outGlobalIndex[slot] = InvalidIndex;
-    outSourceFace[slot] = face;
+    writeBoundaryFace(
+        outFaces, outGlobalIndex, outSourceFace, slot, face, InvalidIndex,
+        node, EmbeddedWallBoundary, areaVector, centroid, area);
 }
 
 __global__ void markDomainBoundaryKernel(
@@ -268,16 +230,11 @@ __global__ void emitDomainBoundaryFacesKernel(
     const uint32_t* offsets,
     uint32_t faceCount,
     const uint32_t* faceFragmentA,
-    const uint32_t* faceFragmentB,
-    const double* faceAreasA,
-    const double* faceAreasB,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceAreaVectorsB,
-    const glm::dvec3* faceMomentsA,
-    const glm::dvec3* faceMomentsB,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
     const uint32_t* faceDomainFaces,
     const uint32_t* fragmentToFluid,
-    const glm::dvec3* fragmentCentroids,
     uint32_t wallCount,
     CFDBoundaryFaceGpu* outFaces,
     uint32_t* outGlobalIndex,
@@ -292,39 +249,23 @@ __global__ void emitDomainBoundaryFacesKernel(
     }
 
     const uint32_t fragmentA = faceFragmentA[face];
-    const uint32_t fragmentB = faceFragmentB[face];
-    const uint32_t nodeA = fragmentA != InvalidIndex ? fragmentToFluid[fragmentA] : InvalidIndex;
-    const uint32_t nodeB = fragmentB != InvalidIndex ? fragmentToFluid[fragmentB] : InvalidIndex;
-    const bool sideA = nodeA != InvalidIndex;
-    const uint32_t node = sideA ? nodeA : nodeB;
-    const uint32_t fragment = sideA ? fragmentA : fragmentB;
-    const double area = sideA ? faceAreasA[face] : faceAreasB[face];
-    const glm::dvec3 areaVector = sideA ? faceAreaVectorsA[face] : faceAreaVectorsB[face];
-    const glm::dvec3 moment = sideA ? faceMomentsA[face] : faceMomentsB[face];
+    const uint32_t node = fragmentA != InvalidIndex
+        ? fragmentToFluid[fragmentA] : InvalidIndex;
+    if (node == InvalidIndex) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
+    const double area = faceAreas[face];
+    const glm::dvec3 areaVector = faceAreaVectors[face];
     if (!(area > 0.0) || !isfinite(area)) {
         atomicAdd(invalid, 1u);
         return;
     }
-    const glm::dvec3 centroid = moment / area;
-    const glm::vec3 normal = glm::vec3(areaVector / area);
-    const float distance = static_cast<float>(glm::length(centroid - fragmentCentroids[fragment]));
-    if (!(distance > 0.0f) || !isfinite(distance)) {
-        atomicAdd(invalid, 1u);
-        return;
-    }
-
+    const glm::dvec3 centroid = faceMoments[face] / area;
     const uint32_t slot = wallCount + offsets[index];
-    CFDBoundaryFaceGpu out{};
-    out.cell = node;
-    out.boundaryCondition = faceDomainFaces[face];
-    out.areaVector = normal * static_cast<float>(area);
-
-    out.centroid = glm::vec3(centroid);
-    out.area = static_cast<float>(area);
-    out.centerDistance = distance;
-    outFaces[slot] = out;
-    outGlobalIndex[slot] = index;
-    outSourceFace[slot] = face;
+    writeBoundaryFace(
+        outFaces, outGlobalIndex, outSourceFace, slot, face, index,
+        node, faceDomainFaces[face], areaVector, centroid, area);
 }
 
 __global__ void countCompactIncidenceKernel(
@@ -469,24 +410,6 @@ __global__ void emitComponentsKernel(
     components[index] = rootToComponent[labels[index]];
 }
 
-__global__ void buildSeedToFluidKernel(
-    uint32_t seedCount,
-    const uint32_t* __restrict__ seedToSpaceIndex,
-    const uint32_t* __restrict__ spaceToFragmentIndex,
-    uint32_t spaceFragmentCount,
-    const uint32_t* __restrict__ fragmentToFluid,
-    uint32_t fragmentCount,
-    uint32_t* __restrict__ seedToFluid) {
-    const uint32_t seed = blockIdx.x * blockDim.x + threadIdx.x;
-    if (seed >= seedCount) return;
-    seedToFluid[seed] = InvalidIndex;
-    const uint32_t space = seedToSpaceIndex[seed];
-    if (space >= spaceFragmentCount) return;
-    const uint32_t fragment = spaceToFragmentIndex[space];
-    if (fragment >= fragmentCount) return;
-    seedToFluid[seed] = fragmentToFluid[fragment];
-}
-
 __global__ void sumCellVolumesKernel(
     uint32_t cellCount,
     const float* __restrict__ volumes,
@@ -502,15 +425,16 @@ __global__ void buildStreamlineSeedsKernel(
     const uint32_t* __restrict__ boundaryFaceIndices,
     const uint32_t* __restrict__ faceFragmentA,
     const uint32_t* __restrict__ faceDomainFaces,
-    const double* __restrict__ faceAreasA,
-    const glm::dvec3* __restrict__ faceAreaVectorsA,
-    const glm::dvec3* __restrict__ faceMomentsA,
+    const double* __restrict__ faceAreas,
+    const glm::dvec3* __restrict__ faceAreaVectors,
+    const glm::dvec3* __restrict__ faceMoments,
     const uint32_t* __restrict__ fragmentToFluid,
     uint32_t fragmentCount,
     const float* __restrict__ cellVolumes,
     const uint32_t* __restrict__ boundaryTypes,
     uint32_t boundaryTypeCount,
     glm::vec4* __restrict__ seeds,
+    uint32_t* __restrict__ seedFragments,
     uint32_t* __restrict__ seedCount,
     uint32_t* __restrict__ invalid) {
     const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -528,14 +452,14 @@ __global__ void buildStreamlineSeedsKernel(
     }
     const uint32_t node = fragmentToFluid[fragment];
     if (node == InvalidIndex) return;
-    const double area = faceAreasA[face];
+    const double area = faceAreas[face];
     const double volume = double(cellVolumes[node]);
     if (!(area > 0.0) || !isfinite(area) || !(volume > 0.0) || !isfinite(volume)) {
         atomicAdd(invalid, 1u);
         return;
     }
-    const glm::dvec3 centroid = faceMomentsA[face] / area;
-    const glm::dvec3 outward = faceAreaVectorsA[face] / area;
+    const glm::dvec3 centroid = faceMoments[face] / area;
+    const glm::dvec3 outward = faceAreaVectors[face] / area;
     if (!isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
         atomicAdd(invalid, 1u);
         return;
@@ -543,6 +467,7 @@ __global__ void buildStreamlineSeedsKernel(
     const double inset = 0.5 * cbrt(volume);
     const glm::vec3 position = glm::vec3(centroid - outward * inset);
     const uint32_t slot = atomicAdd(seedCount, 1u);
+    if (seedFragments != nullptr) seedFragments[slot] = fragment;
     seeds[slot] = glm::vec4(position, 1.0f);
 }
 
@@ -552,7 +477,8 @@ static __global__ void buildViscousFaceGeometryKernel(
     const uint2* __restrict__ faceCells,
     const glm::vec4* __restrict__ cellCentroids,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
-    float4* __restrict__ geometry) {
+    float4* __restrict__ geometry,
+    uint32_t* __restrict__ invalid) {
     const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= faceCount + boundaryFaceCount) return;
     double dx = 0.0;
@@ -573,10 +499,11 @@ static __global__ void buildViscousFaceGeometryKernel(
         dz = double(boundary.centroid.z) - double(centroid.z);
     }
     const double lengthSquared = dx * dx + dy * dy + dz * dz;
-    const double inverseLengthSquared =
-        (lengthSquared > 0.0 && isfinite(lengthSquared))
-            ? 1.0 / lengthSquared
-            : 0.0;
+    if (!(lengthSquared > 0.0) || !isfinite(lengthSquared)) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
+    const double inverseLengthSquared = 1.0 / lengthSquared;
     geometry[index] = make_float4(
         float(dx),
         float(dy),
@@ -587,25 +514,22 @@ static __global__ void buildViscousFaceGeometryKernel(
 } // namespace
 
 void CFDRuntime::clearTopology() {
-    outPressureComponentCount = 0;
+    pressureComponentCount = 0;
     outFaceCount = 0;
     outBoundaryFaceCount = 0;
-    d_faceCells.reset();
+    outFaceCells.reset();
     d_faceAreaVectors.reset();
     d_faceGlobalIndex.reset();
-    d_boundaryFaces.reset();
+    outBoundaryFaces.reset();
     d_boundaryGlobalIndex.reset();
-    d_boundarySourceFace.reset();
+    outBoundarySourceFace.reset();
     d_cellVolumes.reset();
-    d_cellCentroids.reset();
     d_viscousFaceGeometry.reset();
     d_pressureComponents.reset();
-    d_fragmentToFluid.reset();
-    d_fluidToFragment.reset();
-    d_incidenceCounts.reset();
-    d_incidenceOffsets.reset();
-    d_incidenceCursor.reset();
-    d_incidenceFaces.reset();
+    outIncidenceOffsets.reset();
+    outIncidenceFaces.reset();
+    inFragmentToFluid = nullptr;
+    inFluidToFragment = nullptr;
 }
 
 bool CFDRuntime::buildTopology(
@@ -614,16 +538,14 @@ bool CFDRuntime::buildTopology(
     const double* inFragmentVolumes,
     const uint32_t* inFaceFragmentA,
     const uint32_t* inFaceFragmentB,
-    const double* inFaceAreasA,
-    const double* inFaceAreasB,
-    const glm::dvec3* inFaceAreaVectorsA,
-    const glm::dvec3* inFaceAreaVectorsB,
-    const glm::dvec3* inFaceMomentsA,
-    const glm::dvec3* inFaceMomentsB,
+    const double* inFaceAreas,
+    const glm::dvec3* inFaceAreaVectors,
+    const glm::dvec3* inFaceMoments,
     const uint8_t* inFaceTypes,
     const uint32_t* inFaceDomainFaces,
     const uint32_t* inBoundaryFaceIndices,
-    const uint32_t* inSpaceToFragmentIndex,
+    const uint32_t* inFragmentToFluid,
+    const uint32_t* inFluidToFragment,
     uint32_t fragmentCount,
     uint32_t faceCount,
     uint32_t boundaryFaceCount,
@@ -637,19 +559,16 @@ bool CFDRuntime::buildTopology(
         return false;
     }
     inFragmentCount = fragmentCount;
+    this->inFragmentToFluid = inFragmentToFluid;
+    this->inFluidToFragment = inFluidToFragment;
     if (!inFragmentOwnerModelIds || !inFragmentVolumes || !inFaceFragmentA ||
-        !inFaceFragmentB || !inFaceAreasA || !inFaceAreasB ||
-        !inFaceAreaVectorsA || !inFaceAreaVectorsB || !inFaceMomentsA ||
-        !inFaceMomentsB || !inFaceTypes || !inFaceDomainFaces ||
-        !inSpaceToFragmentIndex ||
+        !inFaceFragmentB || !inFaceAreas || 
+        !inFaceAreaVectors ||  !inFaceMoments ||!inFragmentToFluid || !inFluidToFragment ||
+        !inFaceTypes || !inFaceDomainFaces ||
         (boundaryFaceCount > 0u && !inBoundaryFaceIndices)) {
         return false;
     }
-
-    auto& fragmentToFluid = d_fragmentToFluid;
-    auto& fluidToFragment = d_fluidToFragment;
     auto& cellVolumes = d_cellVolumes;
-    auto& cellCentroids = d_cellCentroids;
     cudaUtils::CudaBuffer<uint32_t> invalidCount;
     cudaUtils::CudaBuffer<uint32_t> internalFlags;
     cudaUtils::CudaBuffer<uint32_t> wallFlags;
@@ -657,12 +576,12 @@ bool CFDRuntime::buildTopology(
     cudaUtils::CudaBuffer<uint32_t> wallOffsets;
     cudaUtils::CudaBuffer<uint32_t> domainFlags;
     cudaUtils::CudaBuffer<uint32_t> domainOffsets;
-    auto& internalCells = d_faceCells;
+    auto& internalCells = outFaceCells;
     auto& internalAreaVectors = d_faceAreaVectors;
     auto& internalGlobalIndex = d_faceGlobalIndex;
-    auto& boundaryFaces = d_boundaryFaces;
+    auto& boundaryFaces = outBoundaryFaces;
     auto& boundaryGlobalIndex = d_boundaryGlobalIndex;
-    auto& boundarySourceFace = d_boundarySourceFace;
+    auto& boundarySourceFace = outBoundarySourceFace;
     auto& labels = d_pressureComponents;
     cudaUtils::CudaBuffer<uint32_t> rootFlags;
     cudaUtils::CudaBuffer<uint32_t> rootOffsets;
@@ -670,32 +589,19 @@ bool CFDRuntime::buildTopology(
     cudaUtils::CudaBuffer<uint32_t> changedFlag;
     cudaUtils::CudaBuffer<uint8_t> scanScratch;
 
-    if (!fragmentToFluid.allocate(fragmentCount) ||
-        !fluidToFragment.allocate(fluidNodeCount) ||
-        !invalidCount.allocate(1) ||
+    if (!invalidCount.allocate(1) ||
         !cellVolumes.allocate(fluidNodeCount) ||
-        !cellCentroids.allocate(fluidNodeCount) ||
         !internalFlags.allocate(size_t(faceCount) + 1u) ||
         !wallFlags.allocate(size_t(faceCount) + 1u) ||
         !internalOffsets.allocate(size_t(faceCount) + 1u) ||
         !wallOffsets.allocate(size_t(faceCount) + 1u) ||
         !domainFlags.allocate(size_t(boundaryFaceCount) + 1u) ||
         !domainOffsets.allocate(size_t(boundaryFaceCount) + 1u) ||
-        !internalCells.allocate(faceCount) ||
-        !internalAreaVectors.allocate(faceCount) ||
-        !internalGlobalIndex.allocate(faceCount) ||
-        !boundaryFaces.allocate(size_t(faceCount) + boundaryFaceCount) ||
-        !boundaryGlobalIndex.allocate(size_t(faceCount) + boundaryFaceCount) ||
-        !boundarySourceFace.allocate(size_t(faceCount) + boundaryFaceCount) ||
         !labels.allocate(fluidNodeCount) ||
         !rootFlags.allocate(size_t(fluidNodeCount) + 1u) ||
         !rootOffsets.allocate(size_t(fluidNodeCount) + 1u) ||
         !rootToComponent.allocate(fluidNodeCount) ||
         !changedFlag.allocate(1) ||
-        !cudaUtils::cudaCheck(
-            cudaMemsetAsync(fragmentToFluid.get(), 0xFF,
-                            size_t(fragmentCount) * sizeof(uint32_t), stream),
-            "clear fragment fluid map") ||
         !cudaUtils::cudaCheck(
             cudaMemsetAsync(internalFlags.get(), 0,
                             (size_t(faceCount) + 1u) * sizeof(uint32_t), stream),
@@ -713,23 +619,20 @@ bool CFDRuntime::buildTopology(
             "clear topology error count")) {
         return false;
     }
-
-    buildFluidMapsKernel<<<blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
-        fluidNodeCount, inSpaceToFragmentIndex, fragmentCount,
-        fragmentToFluid.get(), fluidToFragment.get(), invalidCount.get());
     buildCellFieldsKernel<<<blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
-        fluidNodeCount, fluidToFragment.get(), inFragmentOwnerModelIds,
+        fluidNodeCount, inFluidToFragment, inFragmentOwnerModelIds,
         inFragmentCentroids,
-        inFragmentVolumes, cellVolumes.get(), cellCentroids.get(),
+        inFragmentVolumes, cellVolumes.get(),
+        reinterpret_cast<glm::vec4*>(centroidMapping.getPointer()),
         invalidCount.get());
     classifyFacesKernel<<<blockCount(faceCount), BlockSize, 0, stream>>>(
         faceCount, inFaceTypes, inFaceFragmentA, inFaceFragmentB,
-        fragmentToFluid.get(), fragmentCount, internalFlags.get(),
+        inFragmentToFluid, fragmentCount, internalFlags.get(),
         wallFlags.get(), invalidCount.get());
     if (boundaryFaceCount > 0u) {
         markDomainBoundaryKernel<<<blockCount(boundaryFaceCount), BlockSize, 0, stream>>>(
             boundaryFaceCount, inBoundaryFaceIndices, faceCount,
-            fragmentToFluid.get(), inFaceFragmentA, inFaceFragmentB,
+            inFragmentToFluid, inFaceFragmentA, inFaceFragmentB,
             fragmentCount, domainFlags.get(), invalidCount.get());
     }
 
@@ -775,28 +678,32 @@ bool CFDRuntime::buildTopology(
         return false;
     }
 
+    const uint32_t compactBoundaryCount = wallTotals + domainTotals;
+    if (!internalCells.allocate(internalTotals) ||
+        !internalAreaVectors.allocate(internalTotals) ||
+        !internalGlobalIndex.allocate(internalTotals) ||
+        !boundaryFaces.allocate(compactBoundaryCount) ||
+        !boundaryGlobalIndex.allocate(compactBoundaryCount) ||
+        !boundarySourceFace.allocate(compactBoundaryCount)) {
+        return false;
+    }
+
     emitInternalFacesKernel<<<blockCount(faceCount), BlockSize, 0, stream>>>(
         faceCount, internalFlags.get(), internalOffsets.get(),
-        inFaceFragmentA, inFaceFragmentB, inFaceAreasA, inFaceAreasB,
-        inFaceAreaVectorsA, inFaceMomentsA, fragmentToFluid.get(),
-        inFragmentCentroids,
+        inFaceFragmentA, inFaceFragmentB, inFaceAreas, inFaceAreaVectors, inFragmentToFluid,
         internalCells.get(), internalAreaVectors.get(),
         internalGlobalIndex.get(), invalidCount.get());
     emitWallFacesKernel<<<blockCount(faceCount), BlockSize, 0, stream>>>(
         faceCount, wallFlags.get(), wallOffsets.get(),
-        inFaceFragmentA, inFaceFragmentB, inFaceAreasA, inFaceAreasB,
-        inFaceAreaVectorsA, inFaceAreaVectorsB, inFaceMomentsA, inFaceMomentsB,
-        fragmentToFluid.get(),
-        inFragmentCentroids,
+        inFaceFragmentA, inFaceFragmentB, inFaceAreas, inFaceAreaVectors, inFaceMoments, inFragmentToFluid,
         boundaryFaces.get(), boundaryGlobalIndex.get(),
         boundarySourceFace.get(), invalidCount.get());
     if (boundaryFaceCount > 0u) {
         emitDomainBoundaryFacesKernel<<<blockCount(boundaryFaceCount), BlockSize, 0, stream>>>(
             boundaryFaceCount, inBoundaryFaceIndices, domainFlags.get(),
-            domainOffsets.get(), faceCount, inFaceFragmentA, inFaceFragmentB,
-            inFaceAreasA, inFaceAreasB, inFaceAreaVectorsA, inFaceAreaVectorsB,
-            inFaceMomentsA, inFaceMomentsB, inFaceDomainFaces, fragmentToFluid.get(),
-            inFragmentCentroids, wallTotals,
+            domainOffsets.get(), faceCount, inFaceFragmentA,
+            inFaceAreas, inFaceAreaVectors, inFaceMoments, inFaceDomainFaces, inFragmentToFluid,
+            wallTotals,
             boundaryFaces.get(), boundaryGlobalIndex.get(),
             boundarySourceFace.get(), invalidCount.get());
     }
@@ -817,30 +724,29 @@ bool CFDRuntime::buildTopology(
         return false;
     }
 
-    const uint32_t compactBoundaryCount = wallTotals + domainTotals;
     const uint32_t compactFaceCount = internalTotals + compactBoundaryCount;
     const uint32_t incidenceEntryCount = 2u * internalTotals + compactBoundaryCount;
 
-    if (!d_incidenceCounts.allocate(fluidNodeCount) ||
-        !d_incidenceOffsets.allocate(size_t(fluidNodeCount) + 1u) ||
-        !d_incidenceCursor.allocate(fluidNodeCount) ||
-        !d_incidenceFaces.allocate(incidenceEntryCount) ||
+    cudaUtils::CudaBuffer<uint32_t> incidenceScratch;
+    if (!incidenceScratch.allocate(fluidNodeCount) ||
+        !outIncidenceOffsets.allocate(size_t(fluidNodeCount) + 1u) ||
+        !outIncidenceFaces.allocate(incidenceEntryCount) ||
         !cudaUtils::cudaCheck(
-            cudaMemsetAsync(d_incidenceCounts.get(), 0,
+            cudaMemsetAsync(incidenceScratch.get(), 0,
                             size_t(fluidNodeCount) * sizeof(uint32_t), stream),
             "clear incidence counts") ||
         !cudaUtils::cudaCheck(
-            cudaMemsetAsync(d_incidenceOffsets.get(), 0, sizeof(uint32_t), stream),
+            cudaMemsetAsync(outIncidenceOffsets.get(), 0, sizeof(uint32_t), stream),
             "clear incidence offset head")) {
         return false;
     }
     if (compactFaceCount > 0u) {
         countCompactIncidenceKernel<<<blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-            internalTotals, compactBoundaryCount, d_faceCells.get(),
-            boundaryFaces.get(), d_incidenceCounts.get());
+            internalTotals, compactBoundaryCount, outFaceCells.get(),
+            boundaryFaces.get(), incidenceScratch.get());
         if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch count incidence") ||
             !inclusiveSum(
-                d_incidenceCounts.get(), d_incidenceOffsets.get() + 1u,
+                incidenceScratch.get(), outIncidenceOffsets.get() + 1u,
                 int(fluidNodeCount), scanScratch, stream)) {
             return false;
         }
@@ -848,7 +754,7 @@ bool CFDRuntime::buildTopology(
         if (!cudaUtils::cudaCheck(
                 cudaMemcpyAsync(
                     &totalIncidence,
-                    d_incidenceOffsets.get() + fluidNodeCount,
+                    outIncidenceOffsets.get() + fluidNodeCount,
                     sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
                 "read incidence total") ||
             !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync incidence total")) {
@@ -860,23 +766,23 @@ bool CFDRuntime::buildTopology(
         }
         if (!cudaUtils::cudaCheck(
                 cudaMemcpyAsync(
-                    d_incidenceCursor.get(), d_incidenceOffsets.get(),
+                    incidenceScratch.get(), outIncidenceOffsets.get(),
                     size_t(fluidNodeCount) * sizeof(uint32_t),
                     cudaMemcpyDeviceToDevice, stream),
                 "initialize incidence cursor")) {
             return false;
         }
         fillCompactIncidenceKernel<<<blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-            internalTotals, compactBoundaryCount, d_faceCells.get(),
-            boundaryFaces.get(), d_incidenceCursor.get(),
-            d_incidenceFaces.get());
+            internalTotals, compactBoundaryCount, outFaceCells.get(),
+            boundaryFaces.get(), incidenceScratch.get(),
+            outIncidenceFaces.get());
         if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch fill incidence")) {
             return false;
         }
         sortCompactIncidenceKernel<<<
             blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
-            fluidNodeCount, d_incidenceOffsets.get(),
-            d_incidenceFaces.get());
+            fluidNodeCount, outIncidenceOffsets.get(),
+            outIncidenceFaces.get());
         if (!cudaUtils::cudaCheck(
                 cudaGetLastError(), "launch incidence sort")) {
             return false;
@@ -893,7 +799,7 @@ bool CFDRuntime::buildTopology(
         }
         if (internalTotals > 0u) {
             propagateLabelsKernel<<<blockCount(internalTotals), BlockSize, 0, stream>>>(
-                internalTotals, d_faceCells.get(), labels.get(), changedFlag.get());
+                internalTotals, outFaceCells.get(), labels.get(), changedFlag.get());
         }
         compressLabelsKernel<<<blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
             fluidNodeCount, labels.get());
@@ -951,15 +857,27 @@ bool CFDRuntime::buildTopology(
     }
     buildViscousFaceGeometryKernel<<<
         blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-        internalTotals, compactBoundaryCount, d_faceCells.get(),
-        d_cellCentroids.get(), d_boundaryFaces.get(),
-        d_viscousFaceGeometry.get());
+        internalTotals, compactBoundaryCount, outFaceCells.get(),
+        reinterpret_cast<const glm::vec4*>(centroidMapping.getPointer()), outBoundaryFaces.get(),
+        d_viscousFaceGeometry.get(), invalidCount.get());
     if (!cudaUtils::cudaCheck(
             cudaGetLastError(), "launch viscous face geometry")) {
         return false;
     }
+    invalid = 0;
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&invalid, invalidCount.get(), sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read viscous face geometry error count") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync viscous face geometry")) {
+        return false;
+    }
+    if (invalid != 0u) {
+        std::cerr << "[CFDRuntime] viscous face geometry rejected " << invalid << " entries" << std::endl;
+        return false;
+    }
 
-    outPressureComponentCount = componentCount;
+    pressureComponentCount = componentCount;
     outFaceCount = internalTotals;
     outBoundaryFaceCount = compactBoundaryCount;
     return true;
@@ -969,9 +887,9 @@ bool CFDRuntime::buildStreamlineSeeds(
     const uint32_t* boundaryFaceIndices,
     const uint32_t* faceFragmentA,
     const uint32_t* faceDomainFaces,
-    const double* faceAreasA,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceMomentsA,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
     const uint32_t* boundaryTypesHost,
     uint32_t boundaryFaceCount,
     uint32_t boundaryTypeCount,
@@ -979,13 +897,14 @@ bool CFDRuntime::buildStreamlineSeeds(
     uint32_t seedCapacity,
     uint32_t& outSeedCount,
     float& outStepLength,
+    uint32_t* outSeedFragments,
     cudaStream_t stream) {
     outSeedCount = 0u;
     outStepLength = 0.0f;
     if (inFluidNodeCount == 0u || inFragmentCount == 0u) return true;
     if ((boundaryFaceCount > 0u &&
          (!boundaryFaceIndices || !faceFragmentA || !faceDomainFaces ||
-          !faceAreasA || !faceAreaVectorsA || !faceMomentsA ||
+          !faceAreas || !faceAreaVectors || !faceMoments ||
           !outSeeds || seedCapacity < boundaryFaceCount)) ||
         (boundaryTypeCount > 0u && !boundaryTypesHost)) {
         return false;
@@ -1018,9 +937,9 @@ bool CFDRuntime::buildStreamlineSeeds(
     if (boundaryFaceCount > 0u) {
         buildStreamlineSeedsKernel<<<blockCount(boundaryFaceCount), BlockSize, 0, stream>>>(
             boundaryFaceCount, boundaryFaceIndices, faceFragmentA, faceDomainFaces,
-            faceAreasA, faceAreaVectorsA, faceMomentsA, d_fragmentToFluid.get(),
+            faceAreas, faceAreaVectors, faceMoments, inFragmentToFluid,
             inFragmentCount, d_cellVolumes.get(), deviceBoundaryTypes.get(),
-            boundaryTypeCount, outSeeds, deviceSeedCount.get(),
+            boundaryTypeCount, outSeeds, outSeedFragments, deviceSeedCount.get(),
             deviceInvalid.get());
     }
     if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch streamline seeds")) {
@@ -1060,32 +979,6 @@ bool CFDRuntime::buildStreamlineSeeds(
     return true;
 }
 
-bool CFDRuntime::buildSeedToFluidMapping(
-    const uint32_t* seedToSpaceIndex,
-    const uint32_t* spaceToFragmentIndex,
-    uint32_t seedCount,
-    uint32_t spaceFragmentCount,
-    uint32_t* outSeedToFluid,
-    cudaStream_t stream) {
-    if (seedCount == 0u) return true;
-    if (!seedToSpaceIndex || !spaceToFragmentIndex || !outSeedToFluid ||
-        inFragmentCount == 0u || d_fragmentToFluid.get() == nullptr) {
-        return false;
-    }
-    buildSeedToFluidKernel<<<blockCount(seedCount), BlockSize, 0, stream>>>(
-        seedCount, seedToSpaceIndex, spaceToFragmentIndex, spaceFragmentCount,
-        d_fragmentToFluid.get(), inFragmentCount, outSeedToFluid);
-    return cudaUtils::cudaCheck(cudaGetLastError(), "launch seed to fluid mapping");
-}
-
-bool CFDRuntime::writeFluidCentroids(glm::vec4* outCentroids, cudaStream_t stream) {
-    if (inFluidNodeCount == 0u) return true;
-    if (!outCentroids || d_cellCentroids.get() == nullptr) return false;
-    return cudaUtils::cudaCheck(
-        cudaMemcpyAsync(outCentroids, d_cellCentroids.get(),
-                        size_t(inFluidNodeCount) * sizeof(glm::vec4),
-                        cudaMemcpyDeviceToDevice, stream),
-        "write fluid centroids");
-}
-
 } // namespace cfd
+
+

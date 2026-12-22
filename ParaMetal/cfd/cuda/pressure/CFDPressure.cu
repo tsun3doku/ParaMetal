@@ -278,7 +278,7 @@ bool CFDSolver::buildCompatiblePressureOperator(
     const uint32_t cellCount = runtime.getFluidNodeCount();
     const uint32_t faceCount = runtime.flowFaceCount();
     const uint32_t boundaryFaceCount = runtime.flowBoundaryFaceCount();
-    const uint32_t componentCount = std::max(1u, runtime.pressureComponentCount());
+    const uint32_t componentCount = std::max(1u, runtime.getPressureComponentCount());
     cudaUtils::CudaBuffer<uint32_t> gaugeCell;
 
     if (pressure.compatibleGraphExec != nullptr) {

@@ -6,6 +6,8 @@
 
 #include <glm/glm.hpp>
 
+#include "../cuda/GMLS.cuh"
+
 namespace heat {
 
 inline constexpr uint32_t NoRewindFrame = std::numeric_limits<uint32_t>::max();
@@ -40,18 +42,10 @@ struct GMLSSurfaceStencil {
 };
 static_assert(sizeof(GMLSSurfaceStencil) == 16, "GMLSSurfaceStencil must match GPU stride");
 
-struct GMLSSurfaceWeight {
-    uint32_t cellIndex;
-    float weight;
-};
+using GMLSSurfaceWeight = gmls::GMLSValueWeight;
 static_assert(sizeof(GMLSSurfaceWeight) == 8, "GMLSSurfaceWeight must match GPU stride");
 
-struct GMLSSurfaceGradientWeight {
-    uint32_t cellIndex;
-    float dTdxWeight;
-    float dTdyWeight;
-    float dTdzWeight;
-};
+using GMLSSurfaceGradientWeight = gmls::GMLSGradientWeight;
 static_assert(sizeof(GMLSSurfaceGradientWeight) == 16, "GMLSSurfaceGradientWeight must match GPU stride");
 
 struct AdvectionFace {

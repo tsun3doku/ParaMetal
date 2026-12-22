@@ -5,7 +5,10 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <cuda_runtime.h>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
+#include <glm/glm.hpp>
 #include <unordered_map>
 #include <unordered_set>
 #include <vulkan/vulkan.h>
@@ -24,18 +27,22 @@ public:
         int sliceAxis = 0;
         float slicePosition = 0.5f;
         bool showSliceWireframe = false;
+        bool showEmbeddedWalls = false;
+        const void* boundaryFacesCuda = nullptr;
+        const uint32_t* boundarySourceFaceCuda = nullptr;
+        uint32_t flowBoundaryFaceCount = 0;
+        uint64_t surfaceGeometryHash = 0;
+        const uint32_t* inFaceLoopOffsetsCuda = nullptr;
+        const uint32_t* inLoopVertexOffsetsCuda = nullptr;
+        const glm::dvec3* inLoopVerticesCuda = nullptr;
+        uint32_t inFaceCount = 0;
+        uint32_t inLoopCount = 0;
+        uint32_t inLoopVertexCount = 0;
         const uint32_t* sliceFaceFragmentACuda = nullptr;
         const uint32_t* sliceFaceFragmentBCuda = nullptr;
-        const glm::dvec3* sliceFaceAreaVectorACuda = nullptr;
-        const glm::dvec3* sliceFaceAreaVectorBCuda = nullptr;
-        const uint32_t* sliceFaceLoopOffsetsCuda = nullptr;
-        const uint32_t* sliceLoopVertexOffsetsCuda = nullptr;
-        const glm::dvec3* sliceLoopVerticesCuda = nullptr;
+        const glm::dvec3* sliceFaceAreaVectorCuda = nullptr;
         const uint32_t* sliceFragmentToSpaceIndexCuda = nullptr;
         uint32_t sliceFragmentCount = 0;
-        uint32_t sliceFaceCount = 0;
-        uint32_t sliceLoopCount = 0;
-        uint32_t sliceLoopVertexCount = 0;
         uint64_t sliceGeometryHash = 0;
         bool authoredActive = false;
         bool active = false;
@@ -55,11 +62,16 @@ public:
         VkDeviceSize gradientBufferOffset = 0;
         VkBuffer centroidBuffer = VK_NULL_HANDLE;
         VkDeviceSize centroidBufferOffset = 0;
+        const glm::vec4* fluidCentroidsCuda = nullptr;
+        const uint2* faceCellsCuda = nullptr;
+        const uint32_t* cellIncidenceOffsetsCuda = nullptr;
+        const uint32_t* cellIncidenceFacesCuda = nullptr;
+        uint32_t flowFaceCount = 0;
 
         uint64_t displayHash = 0;
 
         bool anyVisible() const {
-            return showStreamlines || showDomainBox || showVelocityPalette || showSlice;
+            return showStreamlines || showDomainBox || showVelocityPalette || showSlice || showEmbeddedWalls;
         }
 
         bool isValid() const {
@@ -87,9 +99,11 @@ inline uint64_t buildCFDDisplayHash(const CFDDisplayController::Config& config, 
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.sliceAxis));
     HashBuilder::combinePod(hash, config.slicePosition);
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showSliceWireframe ? 1u : 0u));
+    HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showEmbeddedWalls ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.authoredActive ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.active ? 1u : 0u));
     HashBuilder::combinePod(hash, config.canonicalToWorldScale);
     HashBuilder::combine(hash, productDisplayHash);
     return hash;
 }
+

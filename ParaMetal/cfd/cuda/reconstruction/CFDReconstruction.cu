@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 
@@ -36,8 +37,10 @@ enum DiagnosticSlot : uint32_t {
     FaceInvalid,
     LoopOverflow,
     CellInvalid,
-    CellGeometryMismatch,
-    DiagnosticCount,
+    CentralInvalidRecordLow = 4u,
+    CentralInvalidRecordHigh = 5u,
+    CellGeometryMismatch = 6u,
+    DiagnosticCount = 7u,
 };
 
 static_assert(sizeof(glm::vec4) == sizeof(float4),
@@ -55,6 +58,21 @@ __device__ inline bool insertUnique(uint32_t* hash, uint32_t mask, uint32_t valu
     }
     hash[slot] = value;
     return true;
+}
+
+__device__ inline void reportCentralInvalid(
+    uint32_t* diagnostics,
+    uint32_t fragment,
+    uint32_t stencilSize) {
+    atomicAdd(&diagnostics[CentralInvalid], 1u);
+    const uint32_t encodedFragment =
+        fragment == InvalidIndex ? InvalidIndex : fragment + 1u;
+    const unsigned long long record =
+        (static_cast<unsigned long long>(encodedFragment) << 32u) |
+        static_cast<unsigned long long>(stencilSize);
+    atomicMin(
+        reinterpret_cast<unsigned long long*>(diagnostics + CentralInvalidRecordLow),
+        record);
 }
 
 __device__ inline double cross2(const double2& a, const double2& b, const double2& c) {
@@ -88,9 +106,9 @@ __global__ void buildInternalFaceInputsKernel(
     uint32_t faceCount,
     const uint2* __restrict__ faceCells,
     const uint32_t* __restrict__ sources,
-    const double* __restrict__ faceAreasA,
-    const double3* __restrict__ faceAreaVectorsA,
-    const double3* __restrict__ faceMomentsA,
+    const double* __restrict__ faceAreas,
+    const double3* __restrict__ faceAreaVectors,
+    const double3* __restrict__ faceMoments,
     uint32_t* __restrict__ nodeA,
     uint32_t* __restrict__ nodeB,
     double3* __restrict__ normals,
@@ -101,16 +119,16 @@ __global__ void buildInternalFaceInputsKernel(
     if (face >= faceCount) return;
     const uint2 cells = faceCells[face];
     const uint32_t source = sources[face];
-    const double area = faceAreasA[source];
+    const double area = faceAreas[source];
     nodeA[face] = cells.x;
     nodeB[face] = cells.y;
     areas[face] = area;
     centroids[face] = (area > 0.0)
-        ? cudaMath::mul3(faceMomentsA[source], 1.0 / area)
+        ? cudaMath::mul3(faceMoments[source], 1.0 / area)
         : cudaMath::zero3();
     outSources[face] = source;
     normals[face] = (area > 0.0)
-        ? cudaMath::mul3(faceAreaVectorsA[source], 1.0 / area)
+        ? cudaMath::mul3(faceAreaVectors[source], 1.0 / area)
         : cudaMath::zero3();
 }
 
@@ -120,12 +138,9 @@ __global__ void buildBoundaryFaceInputsKernel(
     const uint32_t* __restrict__ sources,
     const uint32_t* __restrict__ fluidToFragment,
     const uint32_t* __restrict__ faceFragmentA,
-    const double* __restrict__ faceAreasA,
-    const double* __restrict__ faceAreasB,
-    const double3* __restrict__ faceAreaVectorsA,
-    const double3* __restrict__ faceAreaVectorsB,
-    const double3* __restrict__ faceMomentsA,
-    const double3* __restrict__ faceMomentsB,
+    const double* __restrict__ faceAreas,
+    const double3* __restrict__ faceAreaVectors,
+    const double3* __restrict__ faceMoments,
     uint32_t* __restrict__ nodeA,
     uint32_t* __restrict__ nodeB,
     double3* __restrict__ normals,
@@ -138,9 +153,10 @@ __global__ void buildBoundaryFaceInputsKernel(
     const uint32_t source = sources[face];
     const uint32_t cell = boundary.cell;
     const bool sideA = (faceFragmentA[source] == fluidToFragment[cell]);
-    const double area = sideA ? faceAreasA[source] : faceAreasB[source];
-    const double3 moment = sideA ? faceMomentsA[source] : faceMomentsB[source];
-    const double3 areaVector = sideA ? faceAreaVectorsA[source] : faceAreaVectorsB[source];
+    const double area = faceAreas[source];
+    const double3 moment = faceMoments[source];
+    const double3 areaVector = sideA
+        ? faceAreaVectors[source] : cudaMath::mul3(faceAreaVectors[source], -1.0);
     nodeA[face] = cell;
     nodeB[face] = 0xffffffffu;
     areas[face] = area;
@@ -773,17 +789,19 @@ __global__ void buildCentralStencilKernel(
     const uint32_t* __restrict__ ringOffsets,
     const uint32_t* __restrict__ ring,
     const ReconCellGeometry* __restrict__ geometry,
+    const uint32_t* __restrict__ fluidToFragment,
     uint32_t* __restrict__ counts,
     uint32_t* __restrict__ neighbors,
     float* __restrict__ ops,
     uint32_t* __restrict__ diagnostics) {
     const uint32_t cell = blockIdx.x * blockDim.x + threadIdx.x;
     if (cell >= cellCount) return;
+    const uint32_t fragment = fluidToFragment[cell];
 
     const ReconCellGeometry target = geometry[cell];
     if (!(target.volume > 0.0) || !(target.h > 0.0)) {
         counts[cell] = 0u;
-        atomicAdd(&diagnostics[CentralInvalid], 1u);
+        reportCentralInvalid(diagnostics, fragment, 0u);
         return;
     }
 
@@ -794,7 +812,7 @@ __global__ void buildCentralStencilKernel(
     const uint32_t count = min(ReconCentralNeighborLimit, poolCount);
     if (count < ReconQuadraticUnknownCount) {
         counts[cell] = 0u;
-        atomicAdd(&diagnostics[CentralInvalid], 1u);
+        reportCentralInvalid(diagnostics, fragment, poolCount);
         return;
     }
 
@@ -854,7 +872,7 @@ __global__ void buildCentralStencilKernel(
     if (!choleskyFactor<ReconQuadraticUnknownCount>(normal, lower, minDiag, maxDiag) ||
         minDiag <= maxDiag * 1e-14) {
         counts[cell] = 0u;
-        atomicAdd(&diagnostics[CentralInvalid], 1u);
+        reportCentralInvalid(diagnostics, fragment, count);
         return;
     }
 
@@ -866,7 +884,7 @@ __global__ void buildCentralStencilKernel(
             const float stored = float(solution[i]);
             if (!isfinite(solution[i]) || !isfinite(stored)) {
                 counts[cell] = 0u;
-                atomicAdd(&diagnostics[CentralInvalid], 1u);
+                reportCentralInvalid(diagnostics, fragment, count);
                 return;
             }
             ops[(i * ReconCentralNeighborLimit + slot) * cellCount + cell] = stored;
@@ -1348,12 +1366,9 @@ bool CFDReconstruction::build(
     const glm::dvec3* fragmentCentroids,
     const double* fragmentVolumes,
     const uint32_t* faceFragmentA,
-    const double* faceAreasA,
-    const double* faceAreasB,
-    const glm::dvec3* faceAreaVectorsA,
-    const glm::dvec3* faceAreaVectorsB,
-    const glm::dvec3* faceMomentsA,
-    const glm::dvec3* faceMomentsB,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
     const uint32_t* faceLoopOffsets,
     const uint32_t* loopVertexOffsets,
     const glm::dvec3* loopVertices,
@@ -1371,9 +1386,8 @@ bool CFDReconstruction::build(
     if (domainFaceCount == 0u || faceCount == 0u ||
         loopCount == 0u || loopVertexCount == 0u ||
         fragmentCentroids == nullptr || fragmentVolumes == nullptr ||
-        faceFragmentA == nullptr || faceAreasA == nullptr || faceAreasB == nullptr ||
-        faceAreaVectorsA == nullptr || faceAreaVectorsB == nullptr ||
-        faceMomentsA == nullptr || faceMomentsB == nullptr ||
+        faceFragmentA == nullptr || faceAreas == nullptr ||
+        faceAreaVectors == nullptr || faceMoments == nullptr ||
         faceLoopOffsets == nullptr || loopVertexOffsets == nullptr ||
         loopVertices == nullptr ||
         runtime.faceCellsCuda() == nullptr ||
@@ -1428,6 +1442,8 @@ bool CFDReconstruction::build(
     }
 
     if (!cudaUtils::cudaCheck(cudaMemsetAsync(d_diagnostics.get(), 0, sizeof(uint32_t) * DiagnosticCount, stream), "clear diagnostics") ||
+        !cudaUtils::cudaCheck(cudaMemsetAsync(d_diagnostics.get() + CentralInvalidRecordLow, 0xFF, sizeof(uint32_t) * 2u, stream),
+                               "initialize central invalid record") ||
         !cudaUtils::cudaCheck(cudaMemsetAsync(d_ringCounts.get(), 0, sizeof(uint32_t) * cellCount, stream), "clear ring counts")) {
         reset();
         return false;
@@ -1442,9 +1458,9 @@ bool CFDReconstruction::build(
         const uint32_t internalBlocks = (internalFaceCount + BlockSize - 1u) / BlockSize;
         buildInternalFaceInputsKernel<<<internalBlocks, BlockSize, 0, stream>>>(
             internalFaceCount, runtime.faceCellsCuda(),
-            runtime.faceGlobalIndexCuda(), faceAreasA,
-            reinterpret_cast<const double3*>(faceAreaVectorsA),
-            reinterpret_cast<const double3*>(faceMomentsA),
+            runtime.faceGlobalIndexCuda(), faceAreas,
+            reinterpret_cast<const double3*>(faceAreaVectors),
+            reinterpret_cast<const double3*>(faceMoments),
             d_faceNodeA.get(), d_faceNodeB.get(), d_faceNormals.get(),
             d_faceAreas.get(), d_faceCentroids.get(), d_faceSources.get());
     }
@@ -1453,11 +1469,9 @@ bool CFDReconstruction::build(
         buildBoundaryFaceInputsKernel<<<boundaryBlocks, BlockSize, 0, stream>>>(
             boundaryFaceCount, runtime.boundaryFacesCuda(),
             runtime.boundarySourceFaceCuda(), runtime.fluidToFragmentCuda(),
-            faceFragmentA, faceAreasA, faceAreasB,
-            reinterpret_cast<const double3*>(faceAreaVectorsA),
-            reinterpret_cast<const double3*>(faceAreaVectorsB),
-            reinterpret_cast<const double3*>(faceMomentsA),
-            reinterpret_cast<const double3*>(faceMomentsB),
+            faceFragmentA, faceAreas,
+            reinterpret_cast<const double3*>(faceAreaVectors),
+            reinterpret_cast<const double3*>(faceMoments),
             d_faceNodeA.get() + internalFaceCount,
             d_faceNodeB.get() + internalFaceCount,
             d_faceNormals.get() + internalFaceCount,
@@ -1537,6 +1551,7 @@ bool CFDReconstruction::build(
 
     buildCentralStencilKernel<<<cellBlocks, BlockSize, 0, stream>>>(
         cellCount, d_ringOffsets.get(), d_ring.get(), d_cellGeometry.get(),
+        runtime.fluidToFragmentCuda(),
         d_centralCount.get(), d_centralNeighbor.get(), d_centralOp.get(),
         d_diagnostics.get());
     if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch central stencils")) {
@@ -1571,9 +1586,24 @@ bool CFDReconstruction::build(
         diagnostics[FaceInvalid] == 0u;
     const bool withinLimits = diagnostics[LoopOverflow] == 0u;
     if (!centralComplete || !geometryValid || !withinLimits) {
+        uint32_t centralInvalidFragment = InvalidIndex;
+        uint32_t centralInvalidStencil = 0u;
+        if (!centralComplete) {
+            uint64_t record = 0;
+            std::memcpy(&record, &diagnostics[CentralInvalidRecordLow], sizeof(record));
+            const uint32_t encodedFragment = uint32_t(record >> 32u);
+            centralInvalidStencil = uint32_t(record);
+            if (encodedFragment != 0u && encodedFragment != InvalidIndex) {
+                centralInvalidFragment = encodedFragment - 1u;
+            }
+        }
         std::cerr << "[CFDRecon] reconstruction build rejected:"
-                  << " centralInvalid=" << diagnostics[CentralInvalid]
-                  << " faceInvalid=" << diagnostics[FaceInvalid]
+                  << " centralInvalid=" << diagnostics[CentralInvalid];
+        if (!centralComplete) {
+            std::cerr << " firstInvalidFragment=" << centralInvalidFragment
+                      << " firstInvalidStencil=" << centralInvalidStencil;
+        }
+        std::cerr << " faceInvalid=" << diagnostics[FaceInvalid]
                   << " overflow=" << diagnostics[LoopOverflow]
                   << " cellInvalid=" << diagnostics[CellInvalid]
                   << " geometryMismatch=" << diagnostics[CellGeometryMismatch]
@@ -1643,3 +1673,4 @@ void CFDReconstruction::reset() {
 }
 
 } // namespace cfd
+

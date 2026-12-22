@@ -21,6 +21,7 @@
 #include <QtGui/6.9.3/QtGui/rhi/qrhi_platform.h>
 
 #include <algorithm>
+#include <vector>
 
 ViewportRenderer::ViewportRenderer(
     RuntimeSystems& runtime,
@@ -260,6 +261,7 @@ void ViewportRenderer::render(QRhiCommandBuffer* commandBuffer) {
         deltaSeconds,
         nativeCommandBuffer->commandBuffer,
         static_cast<uint32_t>(rhi()->currentFrameSlot()));
+
     commandBuffer->endExternal();
 
     runtime.processDeferredWork();

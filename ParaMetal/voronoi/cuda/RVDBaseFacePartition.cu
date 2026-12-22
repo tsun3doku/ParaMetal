@@ -1,7 +1,7 @@
 #include "RVDBaseFacePartition.cuh"
 #include "RVDBaseFaceTopology.hpp"
 #include "RVDModelGeometry.cuh"
-#include "RVDPredicates.cuh"
+#include "../../cuda/RobustPredicates.cuh"
 #include "RVDHostUtils.cuh"
 #include "../../cuda/CudaMath.cuh"
 
@@ -17,7 +17,7 @@
 namespace voronoi {
 
 using cudaMath::add3, cudaMath::cross3, cudaMath::dot3, cudaMath::mul3, cudaMath::normalize3, cudaMath::sub3;
-using rvdDevice::orient2dFilteredDouble;
+using cudaRobust::orient2dFilteredDouble;
 
 namespace {
 
@@ -34,13 +34,17 @@ struct FaceCanonicalKey {
   uint32_t type = FaceCanonicalBaseVertex;
   uint32_t a = InvalidId;
   uint32_t b = InvalidId;
-  uint32_t c = InvalidId;
 };
 
 __device__ inline bool faceCanonicalKeyEqual(
     const FaceCanonicalKey &lhs, const FaceCanonicalKey &rhs) {
-  return lhs.type == rhs.type && lhs.a == rhs.a && lhs.b == rhs.b &&
-         lhs.c == rhs.c;
+  return lhs.type == rhs.type && lhs.a == rhs.a && lhs.b == rhs.b;
+}
+
+__device__ inline uint32_t faceCanonicalVertexId(const FaceCanonicalKey &key) {
+  if (key.type == FaceCanonicalBaseVertex) return key.a;
+  if (key.type == FaceCanonicalCadVertex) return RvdCadVertexIdBit | key.a;
+  return InvalidId;
 }
 
 struct FacePoint2 { double x, y; };
@@ -258,13 +262,16 @@ struct Cycle {
 };
 struct SplitParam { double t = 0.0; FaceCanonicalKey partnerKey; };
 
-struct FaceOverlayWorkspace {
+struct FaceArrangementScratch {
   Segment *segments = nullptr, *splitSegments = nullptr;
   double3 *segmentPlaneNormals = nullptr;
   FacePoint2 *points = nullptr, *cyclePoints = nullptr, *netMoment = nullptr;
   int *pointEdge = nullptr, *cycleOfDirectedEdge = nullptr, *regionOfCycle = nullptr;
   int *splitSources = nullptr, *splitPointA = nullptr, *splitPointB = nullptr;
   FaceCanonicalKey *pointKey = nullptr;
+  uint32_t *pointId = nullptr, *cyclePointIds = nullptr;
+  uint32_t *generatedVertexCursor = nullptr;
+  int *outgoingHead = nullptr, *outgoingNext = nullptr;
   Edge *edges = nullptr;
   uint32_t *edgeModelId = nullptr, *edgeSegmentType = nullptr, *regionMaterial = nullptr;
   Cycle *cycles = nullptr;
@@ -311,7 +318,7 @@ __device__ inline bool faceClipSegmentToConvex(FacePoint2 &a, FacePoint2 &b,
 }
 
 
-__device__ inline uint32_t faceAddSegment(FaceOverlayWorkspace &work,
+__device__ inline uint32_t faceAddSegment(FaceArrangementScratch &work,
                                           FacePoint2 a, FacePoint2 b,
                                           FaceCanonicalKey keyA, FaceCanonicalKey keyB,
                                           uint32_t segmentId, const FacePolygon &boundary,
@@ -425,13 +432,13 @@ __device__ inline int faceSegmentIntersection(const Segment &s0, const Segment &
 }
 
 __device__ inline FaceCanonicalKey faceIntersectionKey(uint32_t segmentA, uint32_t segmentB) {
-  FaceCanonicalKey key{FaceCanonicalIntersection, segmentA, segmentB, InvalidId};
+  FaceCanonicalKey key{FaceCanonicalIntersection, segmentA, segmentB};
   if (key.a > key.b) { const uint32_t t = key.a; key.a = key.b; key.b = t; }
   return key;
 }
 
 __device__ inline int faceSplitSegments(
-    FaceOverlayWorkspace &work,
+    FaceArrangementScratch &work,
     Segment *output, int *outputSource, double eps) {
   int outputCount = 0;
   const Segment *input = work.segments;
@@ -545,14 +552,15 @@ __device__ inline int faceFindCanonicalPoint(
 __device__ inline int faceBuildPoints(
     const FacePolygon &boundary,
     const Segment *segments, const int *segmentSource, int boundaryCount,
-    int count, FaceOverlayWorkspace &work, double eps) {
+    int count, FaceArrangementScratch &work, double eps) {
   const int canonicalCount = int(boundary.count);
   if (canonicalCount > int(work.pointCapacity)) return -1;
   int pointCount = 0;
   for (int i = 0; i < canonicalCount; ++i) {
     work.points[pointCount] = boundary.vertices[i];
     work.pointEdge[pointCount] = -1;
-    work.pointKey[pointCount++] = FaceCanonicalKey{FaceCanonicalBaseVertex, boundary.sourceVertexId[i], InvalidId, InvalidId};
+    work.pointKey[pointCount] = FaceCanonicalKey{FaceCanonicalBaseVertex, boundary.sourceVertexId[i], InvalidId};
+    work.pointId[pointCount++] = boundary.sourceVertexId[i];
   }
   for (int i = 0; i < count; ++i) {
     const int source = segmentSource[i];
@@ -570,9 +578,18 @@ __device__ inline int faceBuildPoints(
         work.points[pointCount] = p;
         work.pointEdge[pointCount] = source < boundaryCount ? source : -1;
         work.pointKey[pointCount] = key;
+        work.pointId[pointCount] = key.type == FaceCanonicalIntersection
+            ? atomicAdd(work.generatedVertexCursor, 1u)
+            : faceCanonicalVertexId(key);
         id = pointCount++;
-      } else if (key.a != InvalidId && work.pointKey[id].a == InvalidId) {
-        work.pointKey[id] = key;
+      } else {
+        const uint32_t keyId = faceCanonicalVertexId(key);
+        if (keyId != InvalidId &&
+            (work.pointId[id] == InvalidId ||
+             work.pointKey[id].type == FaceCanonicalIntersection)) {
+          work.pointKey[id] = key;
+          work.pointId[id] = keyId;
+        }
       }
       if (k == 0) work.splitPointA[i] = id;
       else work.splitPointB[i] = id;
@@ -583,7 +600,7 @@ __device__ inline int faceBuildPoints(
 
 struct FaceDart { int edge, direction; };
 
-__device__ inline FacePoint2 faceDartDirection(const FaceOverlayWorkspace &work, FaceDart dart) {
+__device__ inline FacePoint2 faceDartDirection(const FaceArrangementScratch &work, FaceDart dart) {
   const Edge &edge = work.edges[dart.edge];
   return dart.direction == 0 ? faceSub(work.points[edge.b], work.points[edge.a])
                              : faceSub(work.points[edge.a], work.points[edge.b]);
@@ -593,7 +610,7 @@ __device__ inline int faceDartHalf(FacePoint2 direction) {
   return (direction.y > 0.0 || (direction.y == 0.0 && direction.x > 0.0)) ? 0 : 1;
 }
 
-__device__ inline bool faceDartAngleLess(const FaceOverlayWorkspace &work, FaceDart a, FaceDart b) {
+__device__ inline bool faceDartAngleLess(const FaceArrangementScratch &work, FaceDart a, FaceDart b) {
   const FacePoint2 da = faceDartDirection(work, a), db = faceDartDirection(work, b);
   const int halfA = faceDartHalf(da), halfB = faceDartHalf(db);
   if (halfA != halfB) return halfA < halfB;
@@ -604,26 +621,22 @@ __device__ inline bool faceDartAngleLess(const FaceOverlayWorkspace &work, FaceD
   return a.direction < b.direction;
 }
 
-__device__ inline FaceDart faceNextDart(const FaceOverlayWorkspace &work, int edge, int direction) {
+__device__ inline FaceDart faceNextDart(const FaceArrangementScratch &work, int edge, int direction) {
   const int vertex = direction == 0 ? work.edges[edge].b : work.edges[edge].a;
   const FaceDart reverse{edge, 1 - direction};
   FaceDart bestLess{-1, 0}, bestOverall{-1, 0};
   bool haveLess = false, haveOverall = false;
 
-  for (uint32_t candidateEdge = 0; candidateEdge < work.edgeCount; ++candidateEdge) {
-    for (int candidateDirection = 0; candidateDirection < 2; ++candidateDirection) {
-      const int from = candidateDirection == 0 ? work.edges[candidateEdge].a : work.edges[candidateEdge].b;
-      if (from != vertex) continue;
-      const FaceDart candidate{int(candidateEdge), candidateDirection};
-      if (candidate.edge == reverse.edge && candidate.direction == reverse.direction) continue;
+  for (int dart = work.outgoingHead[vertex]; dart != -1; dart = work.outgoingNext[dart]) {
+    const FaceDart candidate{dart / 2, dart % 2};
+    if (candidate.edge == reverse.edge && candidate.direction == reverse.direction) continue;
 
-      if (!haveOverall || faceDartAngleLess(work, bestOverall, candidate)) {
-        bestOverall = candidate; haveOverall = true;
-      }
-      if (faceDartAngleLess(work, candidate, reverse) &&
-          (!haveLess || faceDartAngleLess(work, bestLess, candidate))) {
-        bestLess = candidate; haveLess = true;
-      }
+    if (!haveOverall || faceDartAngleLess(work, bestOverall, candidate)) {
+      bestOverall = candidate; haveOverall = true;
+    }
+    if (faceDartAngleLess(work, candidate, reverse) &&
+        (!haveLess || faceDartAngleLess(work, bestLess, candidate))) {
+      bestLess = candidate; haveLess = true;
     }
   }
   if (haveLess) return bestLess;
@@ -634,7 +647,7 @@ __device__ inline FaceDart faceNextDart(const FaceOverlayWorkspace &work, int ed
 __device__ inline uint32_t faceClassifyRegion(
     FacePoint2 sample, double3 sample3, double3 normal,
     const cudaGeometry::DeviceModelGeometryView *views, uint32_t modelCount,
-    const FaceOverlayWorkspace &work, uint32_t &materialA, uint32_t &materialB) {
+    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB) {
   materialA = InvalidId; materialB = InvalidId;
   for (uint32_t model = 0; model < modelCount; ++model) {
     const cudaGeometry::DeviceModelGeometryView &view = views[model];
@@ -691,7 +704,7 @@ __device__ inline uint32_t faceClassifyRegion(
 }
 
 __device__ inline bool faceFindRegionSample(
-    const FaceOverlayWorkspace &work, uint32_t i, double eps, FacePoint2 &sample) {
+    const FaceArrangementScratch &work, uint32_t i, double eps, FacePoint2 &sample) {
   const FacePoint2 *cyclePoints = work.cyclePoints + work.cycles[i].firstPoint;
   sample = faceMul(work.cycles[i].moment, 1.0 / work.cycles[i].area);
   auto insideParentAndNoChild = [&](FacePoint2 pt) {
@@ -728,13 +741,13 @@ __device__ inline uint32_t faceCollectRestrictedSegments(
     double3 u, double3 v, double scale,
     const FaceBoundarySegment *const *modelSegments,
     const uint32_t *const *modelSegmentOffsets, uint32_t modelCount,
-    uint32_t &boundaryCount, FaceOverlayWorkspace &work) {
+    uint32_t &boundaryCount, FaceArrangementScratch &work) {
   work.segmentCount = boundaryCount = 0;
   for (uint32_t i = 0; i < boundary.count; ++i) {
     if (work.segmentCount == work.segmentCapacity) return TooManySegments;
     work.segmentPlaneNormals[work.segmentCount] = make_double3(0, 0, 0);
-    FaceCanonicalKey kA{FaceCanonicalBaseVertex, boundary.sourceVertexId[i], InvalidId, InvalidId};
-    FaceCanonicalKey kB{FaceCanonicalBaseVertex, boundary.sourceVertexId[(i + 1) % boundary.count], InvalidId, InvalidId};
+FaceCanonicalKey kA{FaceCanonicalBaseVertex, boundary.sourceVertexId[i], InvalidId};
+FaceCanonicalKey kB{FaceCanonicalBaseVertex, boundary.sourceVertexId[(i + 1) % boundary.count], InvalidId};
     work.segments[work.segmentCount++] = {
         boundary.vertices[i], boundary.vertices[(i + 1) % boundary.count],
         kA, kB, BaseVertexCanonicalBit | i, InvalidId, uint32_t(FaceCutSegmentType::Crossing)};
@@ -751,8 +764,8 @@ __device__ inline uint32_t faceCollectRestrictedSegments(
       const uint32_t begin = modelSegmentOffsets[g][slot], end = modelSegmentOffsets[g][slot + 1];
       for (uint32_t i = begin; i < end; ++i) {
         const FaceBoundarySegment &seg = modelSegments[g][i];
-        FaceCanonicalKey kA{FaceCanonicalCadVertex, seg.canonicalA, InvalidId, InvalidId};
-        FaceCanonicalKey kB{FaceCanonicalCadVertex, seg.canonicalB, InvalidId, InvalidId};
+FaceCanonicalKey kA{FaceCanonicalCadVertex, seg.canonicalA, InvalidId};
+FaceCanonicalKey kB{FaceCanonicalCadVertex, seg.canonicalB, InvalidId};
         const uint32_t err = faceAddSegment(
             work, faceProject(seg.a, origin, u, v), faceProject(seg.b, origin, u, v),
             kA, kB, seg.segmentId, boundary, scale, seg.planeNormal,
@@ -765,7 +778,7 @@ __device__ inline uint32_t faceCollectRestrictedSegments(
 }
 
 __device__ inline void faceDiscardCycle(
-    FaceOverlayWorkspace &work, int cycleIndex, uint32_t firstPoint) {
+    FaceArrangementScratch &work, int cycleIndex, uint32_t firstPoint) {
   work.cyclePointCount = firstPoint;
   for (uint32_t i = 0; i < work.edgeCount * 2; ++i) {
     if (work.cycleOfDirectedEdge[i] == cycleIndex) work.cycleOfDirectedEdge[i] = -1;
@@ -776,7 +789,7 @@ __device__ inline uint32_t faceBuildOverlay(
     uint32_t faceId, const BaseFaceMeasure &base, const FacePolygon &boundary,
     double3 origin, double3 u, double3 v,
     double3 normal, double scale, const cudaGeometry::DeviceModelGeometryView *models,
-    uint32_t modelCount, uint32_t boundaryCount, FaceOverlayWorkspace &work) {
+    uint32_t modelCount, uint32_t boundaryCount, FaceArrangementScratch &work) {
   const double eps = 1024.0 * DBL_EPSILON * fmax(scale, 1.0);
   Segment *split = work.splitSegments;
   int *splitSource = work.splitSources;
@@ -804,6 +817,18 @@ __device__ inline uint32_t faceBuildOverlay(
     work.edges[work.edgeCount++] = {a, b};
   }
 
+  for (uint32_t i = 0; i < work.pointCapacity; ++i) work.outgoingHead[i] = -1;
+  for (uint32_t e = 0; e < work.edgeCount; ++e) {
+    const int a = work.edges[e].a;
+    const int b = work.edges[e].b;
+    const int forward = int(e * 2u);
+    const int reverse = forward + 1;
+    work.outgoingNext[forward] = work.outgoingHead[a];
+    work.outgoingHead[a] = forward;
+    work.outgoingNext[reverse] = work.outgoingHead[b];
+    work.outgoingHead[b] = reverse;
+  }
+
   for (uint32_t i = 0; i < work.edgeCount * 2; ++i) {
     work.visited[i] = 0;
     work.cycleOfDirectedEdge[i] = -1;
@@ -827,7 +852,8 @@ __device__ inline uint32_t faceBuildOverlay(
         work.visited[edge * 2 + direction] = 1;
         work.cycleOfDirectedEdge[edge * 2 + direction] = cycleIndex;
         if (work.cyclePointCount >= work.cyclePointCapacity) return TooManyRegions;
-        work.cyclePoints[work.cyclePointCount++] = work.points[from];
+        work.cyclePoints[work.cyclePointCount] = work.points[from];
+        work.cyclePointIds[work.cyclePointCount++] = work.pointId[from];
         ++cycle.pointCount;
         const FaceDart next = faceNextDart(work, edge, direction);
         if (next.edge < 0) break;
@@ -1080,7 +1106,7 @@ __device__ inline uint32_t classifyAndEmitUncutFace(
 }
 
 __device__ inline uint32_t partitionFaceArrangement(
-    uint32_t faceId, const FacePartitionInput &input, FaceOverlayWorkspace &work) {
+    uint32_t faceId, const FacePartitionInput &input, FaceArrangementScratch &work) {
   work.segmentCount = work.edgeCount = work.cycleCount =
       work.cyclePointCount = work.groupCount = 0;
   work.wholeFace = 0;
@@ -1189,7 +1215,7 @@ __global__ void buildFaceArrangementKernel(
     uint32_t batchStart, uint32_t batchEnd, const uint32_t *cutFaceIndices,
     FacePartitionInput input, uint32_t *outRegionCounts,
     FaceRegion *outCutRegions, uint32_t maxRegionsPerFace,
-    FaceOverlayWorkspace *workspaces, RvdPackedError *packedError) {
+    FaceArrangementScratch *workspaces, RvdPackedError *packedError) {
   const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
   const uint32_t idx = batchStart + local;
   if (idx >= batchEnd) return;
@@ -1229,10 +1255,12 @@ struct FaceLoopExport {
   const uint32_t *uncutVertexBase = nullptr;
   uint32_t *uncutLoopCounts = nullptr;
   double3 *uncutVertices = nullptr;
+  uint32_t *uncutVertexIds = nullptr;
   const uint32_t *cutVertexBase = nullptr;
   const uint32_t *cutLoopBase = nullptr;
   uint32_t *cutLoopVertexCounts = nullptr;
   double3 *cutVertices = nullptr;
+  uint32_t *cutVertexIds = nullptr;
 };
 
 __device__ inline bool faceLoopBoundary(
@@ -1246,20 +1274,24 @@ __device__ inline bool faceLoopBoundary(
 
 __device__ inline uint32_t faceEmitBaseLoop(
     uint32_t faceId, const FaceLoopExport &out, const FacePolygon &boundary,
-    double3 *dst) {
+    double3 *dst, uint32_t *dstIds) {
   const uint32_t begin = out.faceVertexOffsets[faceId];
   for (uint32_t i = 0; i < boundary.count; ++i) {
     dst[i] = out.faceVertices[begin + boundary.localIndex[i]];
+    if (dstIds != nullptr)
+      dstIds[i] = out.faceVertexIds[begin + boundary.localIndex[i]];
   }
   return boundary.count;
 }
 
 __device__ inline uint32_t faceEmitCycleLoop(
-    const FaceOverlayWorkspace &work, uint32_t cycle, double3 *dst) {
+    const FaceArrangementScratch &work, uint32_t cycle, double3 *dst,
+    uint32_t *dstIds) {
   const Cycle &loop = work.cycles[cycle];
   const FacePoint2 *points = work.cyclePoints + loop.firstPoint;
   for (uint32_t i = 0; i < loop.pointCount; ++i) {
     dst[i] = add3(work.origin, add3(mul3(work.u, points[i].x), mul3(work.v, points[i].y)));
+    if (dstIds != nullptr) dstIds[i] = work.cyclePointIds[loop.firstPoint + i];
   }
   return loop.pointCount;
 }
@@ -1290,17 +1322,50 @@ __global__ void emitUncutFacesAndLoopsKernel(
   if (err) { rvdReportError(packedError, err, faceId); return; }
   regions[regionOffsets[faceId]] = region;
   out.uncutLoopCounts[faceId] = faceEmitBaseLoop(
-      faceId, out, boundary, out.uncutVertices + out.uncutVertexBase[faceId]);
+      faceId, out, boundary, out.uncutVertices + out.uncutVertexBase[faceId],
+      out.uncutVertexIds != nullptr
+          ? out.uncutVertexIds + out.uncutVertexBase[faceId] : nullptr);
+}
+
+__global__ void reduceCutFaceLoopCountsKernel(
+    uint32_t count, const uint32_t *regionLoopCounts, uint32_t *faceLoopCounts) {
+  const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
+  if (local >= count) return;
+  uint32_t total = 0u;
+  const uint32_t base = local * MaxRegionsPerCutFace;
+  for (uint32_t region = 0u; region < MaxRegionsPerCutFace; ++region)
+    total += regionLoopCounts[base + region];
+  faceLoopCounts[local] = total;
+}
+
+__global__ void validateCutFaceLoopCountsKernel(
+    uint32_t count, uint32_t start, const uint32_t *cutFaceIndices,
+    const uint32_t *vertexCounts, const uint32_t *faceLoopCounts,
+    uint32_t vertexLimit, uint32_t loopLimit, RvdPackedError *packedError) {
+  const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
+  if (local >= count) return;
+  const uint32_t face = cutFaceIndices[start + local];
+  if (vertexCounts[local] == 0u || faceLoopCounts[local] == 0u) {
+    rvdReportErrorOnce(packedError, EmptyFacePartition, face);
+  } else if (vertexCounts[local] > vertexLimit || faceLoopCounts[local] > loopLimit) {
+    rvdReportErrorOnce(packedError, TooManyRegions, face);
+  }
+}
+
+__global__ void copyOffsetUint32Kernel(
+    uint32_t count, const uint32_t *source, uint32_t offset, uint32_t *destination) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < count) destination[i] = source[i] + offset;
 }
 
 __global__ void countCutFaceLoopsKernel(
     uint32_t batchStart, uint32_t batchEnd, const uint32_t *cutFaceIndices,
-    const FaceOverlayWorkspace *workspaces, uint32_t *outVertexCounts,
+    const FaceArrangementScratch *workspaces, uint32_t *outVertexCounts,
     uint32_t *outRegionLoopCounts) {
   const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
   const uint32_t idx = batchStart + local;
   if (idx >= batchEnd) return;
-  const FaceOverlayWorkspace &work = workspaces[local];
+  const FaceArrangementScratch &work = workspaces[local];
   uint32_t *regionCountDst = outRegionLoopCounts + local * MaxRegionsPerCutFace;
   for (uint32_t region = 0; region < MaxRegionsPerCutFace; ++region) regionCountDst[region] = 0;
 
@@ -1328,15 +1393,17 @@ __global__ void countCutFaceLoopsKernel(
 
 __global__ void emitCutFaceLoopsKernel(
     uint32_t batchStart, uint32_t batchEnd, const uint32_t *cutFaceIndices,
-    const FaceOverlayWorkspace *workspaces, FaceLoopExport out,
+    const FaceArrangementScratch *workspaces, FaceLoopExport out,
     RvdPackedError *packedError) {
   const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
   const uint32_t idx = batchStart + local;
   if (idx >= batchEnd) return;
   const uint32_t faceId = cutFaceIndices[idx];
-  const FaceOverlayWorkspace &work = workspaces[local];
+  const FaceArrangementScratch &work = workspaces[local];
 
   double3 *vertexDst = out.cutVertices + out.cutVertexBase[local];
+  uint32_t *idDst = out.cutVertexIds != nullptr
+      ? out.cutVertexIds + out.cutVertexBase[local] : nullptr;
   uint32_t *loopCountDst = out.cutLoopVertexCounts + out.cutLoopBase[local];
 
   if (work.wholeFace) {
@@ -1347,19 +1414,23 @@ __global__ void emitCutFaceLoopsKernel(
       rvdReportError(packedError, InvalidFacePolygon, faceId);
       return;
     }
-    loopCountDst[0] = faceEmitBaseLoop(faceId, out, boundary, vertexDst);
+    loopCountDst[0] = faceEmitBaseLoop(faceId, out, boundary, vertexDst, idDst);
     return;
   }
 
   uint32_t vertexOffset = 0, loop = 0;
   for (uint32_t cycle = 0; cycle < work.cycleCount; ++cycle) {
     if (work.cycles[cycle].area < 0.0) continue;
-    vertexOffset += faceEmitCycleLoop(work, cycle, vertexDst + vertexOffset);
+    vertexOffset += faceEmitCycleLoop(
+        work, cycle, vertexDst + vertexOffset,
+        idDst != nullptr ? idDst + vertexOffset : nullptr);
     loopCountDst[loop++] = work.cycles[cycle].pointCount;
     for (uint32_t hole = 0; hole < work.cycleCount; ++hole) {
       if (work.cycles[hole].area >= 0.0 ||
           work.cycles[hole].parent != int(cycle)) continue;
-      vertexOffset += faceEmitCycleLoop(work, hole, vertexDst + vertexOffset);
+      vertexOffset += faceEmitCycleLoop(
+          work, hole, vertexDst + vertexOffset,
+          idDst != nullptr ? idDst + vertexOffset : nullptr);
       loopCountDst[loop++] = work.cycles[hole].pointCount;
     }
   }
@@ -1385,8 +1456,8 @@ inline FaceArrangementCapacities makeFaceArrangementCapacities(uint32_t inputSeg
   return c;
 }
 
-inline size_t bindFaceOverlayWorkspace(
-    const FaceArrangementCapacities &c, FaceOverlayWorkspace &work, uint8_t *base) {
+inline size_t bindFaceArrangementScratch(
+    const FaceArrangementCapacities &c, FaceArrangementScratch &work, uint8_t *base) {
   size_t off = 0;
   auto alloc = [&](auto &ptr, size_t count) {
     using Ptr = std::decay_t<decltype(ptr)>;
@@ -1396,8 +1467,12 @@ inline size_t bindFaceOverlayWorkspace(
   };
   alloc(work.segments, c.inputSegments); alloc(work.segmentPlaneNormals, c.inputSegments);
   alloc(work.points, c.points); alloc(work.pointEdge, c.points); alloc(work.pointKey, c.points);
+  alloc(work.pointId, c.points);
   alloc(work.edges, c.edges); alloc(work.edgeModelId, c.edges); alloc(work.edgeSegmentType, c.edges);
   alloc(work.cycleOfDirectedEdge, c.edges * 2); alloc(work.cycles, c.cycles); alloc(work.cyclePoints, c.cyclePoints);
+  alloc(work.cyclePointIds, c.cyclePoints);
+  alloc(work.outgoingHead, c.points);
+  alloc(work.outgoingNext, c.edges * 2);
   alloc(work.regionMaterial, c.cycles); alloc(work.regionResolved, c.cycles); alloc(work.regionCoplanar, c.cycles);
   alloc(work.netArea, c.cycles); alloc(work.netRoundoff, c.cycles); alloc(work.netMoment, c.cycles);
   alloc(work.regionOfCycle, c.cycles); alloc(work.visited, c.edges * 2); alloc(work.groups, c.groups);
@@ -1417,29 +1492,28 @@ struct FacePartitionBuffers {
   cudaUtils::CudaBuffer<uint32_t> cutFaceKeys;
   cudaUtils::CudaBuffer<FaceRegion> cutFaceEmittedRegions;
   cudaUtils::CudaBuffer<RvdPackedError> packedError;
-  cudaUtils::CudaBuffer<FaceOverlayWorkspace> workspaces;
+  cudaUtils::CudaBuffer<FaceArrangementScratch> workspaces;
   cudaUtils::CudaBuffer<uint8_t> arena;
-  std::vector<FaceOverlayWorkspace> hostWorkspaces;
+  std::vector<FaceArrangementScratch> hostWorkspaces;
 
   cudaUtils::CudaBuffer<double3> uncutVertices;
+  cudaUtils::CudaBuffer<uint32_t> uncutVertexIds;
   cudaUtils::CudaBuffer<uint32_t> uncutVertexBase;
 
   cudaUtils::CudaBuffer<uint32_t> cutVertexCounts;
   cudaUtils::CudaBuffer<uint32_t> cutRegionLoopCounts;
+  cudaUtils::CudaBuffer<uint32_t> cutFaceLoopCounts;
   cudaUtils::CudaBuffer<uint32_t> cutVertexBase;
   cudaUtils::CudaBuffer<uint32_t> cutLoopBase;
+  cudaUtils::CudaBuffer<uint32_t> globalCutVertexBase;
+  cudaUtils::CudaBuffer<uint32_t> globalCutLoopBase;
   cudaUtils::CudaBuffer<uint32_t> cutLoopVertexCounts;
   cudaUtils::CudaBuffer<double3> cutVertices;
+  cudaUtils::CudaBuffer<uint32_t> cutVertexIds;
   cudaUtils::CudaBuffer<uint32_t> globalCutRegionLoopCounts;
   cudaUtils::CudaBuffer<uint32_t> globalCutLoopVertexCounts;
   cudaUtils::CudaBuffer<double3> globalCutVertices;
-  std::vector<uint32_t> hostCutVertexCounts;
-  std::vector<uint32_t> hostCutRegionLoopCounts;
-};
-
-struct FaceLoopHostExport {
-  std::vector<uint32_t> cutVertexBase;
-  std::vector<uint32_t> cutLoopBase;
+  cudaUtils::CudaBuffer<uint32_t> globalCutVertexIds;
 };
 
 template <class T>
@@ -1479,15 +1553,20 @@ bool finishPartitionPass(const cudaUtils::CudaBuffer<RvdPackedError> &packedErro
 
 bool runArrangementPass(
     uint32_t cutFaceCount, const FacePartitionInput &input,
-    FacePartitionBuffers &buffers, FaceLoopHostExport &loops, cudaStream_t stream) {
-  loops.cutVertexBase.assign(size_t(cutFaceCount) + 1, 0u);
-  loops.cutLoopBase.assign(size_t(cutFaceCount) + 1, 0u);
+    FacePartitionBuffers &buffers,
+    uint32_t *generatedVertexCursor, cudaStream_t stream) {
+  if (!buffers.globalCutVertexBase.allocate(size_t(cutFaceCount) + 1u) ||
+      !buffers.globalCutLoopBase.allocate(size_t(cutFaceCount) + 1u)) {
+    return false;
+  }
   if (cutFaceCount == 0) return true;
   if (!buffers.globalCutRegionLoopCounts.allocate(
           size_t(cutFaceCount) * MaxRegionsPerCutFace)) {
     return false;
   }
 
+  uint32_t globalVertexBase = 0u, globalLoopBase = 0u;
+  cudaUtils::CudaBuffer<uint8_t> scanScratch;
   const uint32_t batchSize = std::min(cutFaceCount, OverlayBatchSize);
   for (uint32_t start = 0; start < cutFaceCount; start += batchSize) {
     const uint32_t count = std::min(batchSize, cutFaceCount - start);
@@ -1497,13 +1576,14 @@ bool runArrangementPass(
       return false;
     }
     const FaceArrangementCapacities capacities = makeFaceArrangementCapacities(maxInputSegments);
-    FaceOverlayWorkspace dummy{};
-    const size_t bytesPerWorkspace = bindFaceOverlayWorkspace(capacities, dummy, nullptr);
+    FaceArrangementScratch dummy{};
+    const size_t bytesPerWorkspace = bindFaceArrangementScratch(capacities, dummy, nullptr);
     if (!buffers.arena.ensureCapacity(count * bytesPerWorkspace)) return false;
 
     uint8_t *arenaPtr = buffers.arena.get();
     for (uint32_t i = 0; i < count; ++i) {
-      bindFaceOverlayWorkspace(capacities, buffers.hostWorkspaces[i], arenaPtr + i * bytesPerWorkspace);
+      bindFaceArrangementScratch(capacities, buffers.hostWorkspaces[i], arenaPtr + i * bytesPerWorkspace);
+      buffers.hostWorkspaces[i].generatedVertexCursor = generatedVertexCursor;
     }
     if (!buffers.workspaces.uploadAsync(buffers.hostWorkspaces.data(), count, stream)) return false;
 
@@ -1516,8 +1596,9 @@ bool runArrangementPass(
 
     if (!buffers.cutVertexCounts.ensureCapacity(count) ||
         !buffers.cutRegionLoopCounts.ensureCapacity(size_t(count) * MaxRegionsPerCutFace) ||
-        !buffers.cutVertexBase.ensureCapacity(count) ||
-        !buffers.cutLoopBase.ensureCapacity(count)) {
+        !buffers.cutFaceLoopCounts.ensureCapacity(count) ||
+        !buffers.cutVertexBase.ensureCapacity(size_t(count) + 1u) ||
+        !buffers.cutLoopBase.ensureCapacity(size_t(count) + 1u)) {
       return false;
     }
     countCutFaceLoopsKernel<<<
@@ -1526,71 +1607,55 @@ bool runArrangementPass(
         buffers.cutVertexCounts.get(), buffers.cutRegionLoopCounts.get());
     if (!rvdHost::checkLaunch("launch countCutFaceLoopsKernel")) return false;
 
-    buffers.hostCutVertexCounts.resize(count);
-    buffers.hostCutRegionLoopCounts.resize(size_t(count) * MaxRegionsPerCutFace);
-    RvdPackedError hostError = 0;
-    if (!buffers.cutVertexCounts.downloadAsync(
-            buffers.hostCutVertexCounts.data(), count, stream) ||
-        !buffers.cutRegionLoopCounts.downloadAsync(
-            buffers.hostCutRegionLoopCounts.data(),
-            size_t(count) * MaxRegionsPerCutFace, stream) ||
-        !buffers.packedError.downloadAsync(&hostError, 1, stream) ||
-        !rvdHost::synchronize(stream, "download cut face loop counts")) {
+    reduceCutFaceLoopCountsKernel<<<
+        rvdHost::blockCount(count, OverlayBlockSize), OverlayBlockSize, 0, stream>>>(
+        count, buffers.cutRegionLoopCounts.get(), buffers.cutFaceLoopCounts.get());
+    if (!rvdHost::checkLaunch("launch reduceCutFaceLoopCountsKernel")) return false;
+
+    if (!cudaUtils::cudaCheck(
+            cudaMemsetAsync(buffers.cutVertexBase.get(), 0, sizeof(uint32_t), stream),
+            "initialize cut vertex base") ||
+        !rvdHost::inclusiveSum(
+            buffers.cutVertexCounts.get(), buffers.cutVertexBase.get() + 1u,
+            int(count), scanScratch, stream) ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(buffers.cutLoopBase.get(), 0, sizeof(uint32_t), stream),
+            "initialize cut loop base") ||
+        !rvdHost::inclusiveSum(
+            buffers.cutFaceLoopCounts.get(), buffers.cutLoopBase.get() + 1u,
+            int(count), scanScratch, stream)) {
       return false;
     }
-    if (hostError != 0) {
-      std::cerr << "[RVD-FacePartition] "
-                << facePartitionErrorName(rvdErrorCode(hostError))
-                << " face=" << rvdErrorId(hostError) << std::endl;
+    validateCutFaceLoopCountsKernel<<<
+        rvdHost::blockCount(count, OverlayBlockSize), OverlayBlockSize, 0, stream>>>(
+        count, start, buffers.cutFaceIndices.get(), buffers.cutVertexCounts.get(),
+        buffers.cutFaceLoopCounts.get(), capacities.cyclePoints, capacities.cycles,
+        buffers.packedError.get());
+    if (!rvdHost::checkLaunch("launch validateCutFaceLoopCountsKernel") ||
+        !finishPartitionPass(buffers.packedError, stream)) {
       return false;
     }
 
-    std::vector<uint32_t> hostVertexBase(count);
-    std::vector<uint32_t> hostLoopBase(count);
-    uint32_t batchVertexTotal = 0, batchLoopTotal = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-      const uint32_t face = start + i;
-      hostVertexBase[i] = batchVertexTotal;
-      hostLoopBase[i] = batchLoopTotal;
-      uint32_t faceLoops = 0;
-      for (uint32_t region = 0; region < MaxRegionsPerCutFace; ++region) {
-        faceLoops +=
-            buffers.hostCutRegionLoopCounts[size_t(i) * MaxRegionsPerCutFace + region];
-      }
-      if (buffers.hostCutVertexCounts[i] == 0 || faceLoops == 0) {
-        uint32_t failingFace = InvalidId;
-        if (!rvdHost::readAt(failingFace, buffers.cutFaceIndices.get(), face, stream,
-                             "read failing cut face")) {
-          return false;
-        }
-        std::cerr << "[RVD-FacePartition] empty loop export face="
-                  << failingFace << std::endl;
-        return false;
-      }
-      const uint32_t vertexLimit = capacities.cyclePoints;
-      const uint32_t loopLimit = capacities.cycles;
-      if (buffers.hostCutVertexCounts[i] > vertexLimit || faceLoops > loopLimit) {
-        uint32_t failingFace = InvalidId;
-        if (!rvdHost::readAt(failingFace, buffers.cutFaceIndices.get(), face, stream,
-                             "read failing cut face")) {
-          return false;
-        }
-        std::cerr << "[RVD-FacePartition] loop export exceeds workspace face="
-                  << failingFace << " vertices="
-                  << buffers.hostCutVertexCounts[i] << '/' << vertexLimit
-                  << " loops=" << faceLoops << '/' << loopLimit << std::endl;
-        return false;
-      }
-      batchLoopTotal += faceLoops;
-      batchVertexTotal += buffers.hostCutVertexCounts[i];
-      loops.cutVertexBase[face + 1] = loops.cutVertexBase[face] + buffers.hostCutVertexCounts[i];
-      loops.cutLoopBase[face + 1] = loops.cutLoopBase[face] + faceLoops;
+    uint32_t batchVertexTotal = 0u, batchLoopTotal = 0u;
+    if (!rvdHost::readAt(batchVertexTotal, buffers.cutVertexBase.get(), count, stream,
+                         "read batch vertex total") ||
+        !rvdHost::readAt(batchLoopTotal, buffers.cutLoopBase.get(), count, stream,
+                         "read batch loop total")) {
+      return false;
     }
+    copyOffsetUint32Kernel<<<
+        rvdHost::blockCount(count + 1u, OverlayBlockSize), OverlayBlockSize, 0, stream>>>(
+        count + 1u, buffers.cutVertexBase.get(), globalVertexBase,
+        buffers.globalCutVertexBase.get() + start);
+    copyOffsetUint32Kernel<<<
+        rvdHost::blockCount(count + 1u, OverlayBlockSize), OverlayBlockSize, 0, stream>>>(
+        count + 1u, buffers.cutLoopBase.get(), globalLoopBase,
+        buffers.globalCutLoopBase.get() + start);
+    if (!rvdHost::checkLaunch("launch copy global cut bases")) return false;
 
     if (!buffers.cutVertices.ensureCapacity(batchVertexTotal) ||
-        !buffers.cutLoopVertexCounts.ensureCapacity(batchLoopTotal) ||
-        !buffers.cutVertexBase.uploadAsync(hostVertexBase.data(), count, stream) ||
-        !buffers.cutLoopBase.uploadAsync(hostLoopBase.data(), count, stream)) {
+        !buffers.cutVertexIds.ensureCapacity(batchVertexTotal) ||
+        !buffers.cutLoopVertexCounts.ensureCapacity(batchLoopTotal)) {
       return false;
     }
 
@@ -1603,6 +1668,7 @@ bool runArrangementPass(
     loopExport.cutLoopBase = buffers.cutLoopBase.get();
     loopExport.cutLoopVertexCounts = buffers.cutLoopVertexCounts.get();
     loopExport.cutVertices = buffers.cutVertices.get();
+    loopExport.cutVertexIds = buffers.cutVertexIds.get();
 
     emitCutFaceLoopsKernel<<<
         rvdHost::blockCount(count, OverlayBlockSize), OverlayBlockSize, 0, stream>>>(
@@ -1610,11 +1676,13 @@ bool runArrangementPass(
         buffers.workspaces.get(), loopExport, buffers.packedError.get());
     if (!rvdHost::checkLaunch("launch emitCutFaceLoopsKernel")) return false;
 
-    const uint32_t globalVertexBase = loops.cutVertexBase[start];
-    const uint32_t globalLoopBase = loops.cutLoopBase[start];
-    hostError = 0;
+    RvdPackedError hostError = 0;
     if (!growPreserving(
             buffers.globalCutVertices,
+            size_t(globalVertexBase),
+            size_t(globalVertexBase) + batchVertexTotal, stream) ||
+        !growPreserving(
+            buffers.globalCutVertexIds,
             size_t(globalVertexBase),
             size_t(globalVertexBase) + batchVertexTotal, stream) ||
         !growPreserving(
@@ -1637,6 +1705,14 @@ bool runArrangementPass(
                  size_t(batchVertexTotal) * sizeof(double3),
                  cudaMemcpyDeviceToDevice, stream),
              "retain cut vertices")) ||
+        (batchVertexTotal > 0 &&
+         !cudaUtils::cudaCheck(
+             cudaMemcpyAsync(
+                 buffers.globalCutVertexIds.get() + globalVertexBase,
+                 buffers.cutVertexIds.get(),
+                 size_t(batchVertexTotal) * sizeof(uint32_t),
+                 cudaMemcpyDeviceToDevice, stream),
+             "retain cut vertex ids")) ||
         (batchLoopTotal > 0 &&
          !cudaUtils::cudaCheck(
              cudaMemcpyAsync(
@@ -1655,6 +1731,8 @@ bool runArrangementPass(
                 << " face=" << rvdErrorId(hostError) << std::endl;
       return false;
     }
+    globalVertexBase += batchVertexTotal;
+    globalLoopBase += batchLoopTotal;
   }
 
   return finishPartitionPass(buffers.packedError, stream);
@@ -1788,10 +1866,13 @@ __global__ void scatterLoopVerticesKernel(
     const uint32_t *uncutVertexBase,
     const uint32_t *uncutLoopVertexCounts,
     const double3 *uncutVertices,
+    const uint32_t *uncutVertexIds,
     const uint32_t *cutVertexBase,
     const uint32_t *cutLoopBase,
     const double3 *globalCutVertices,
-    double3 *outVertices) {
+    const uint32_t *globalCutVertexIds,
+    double3 *outVertices,
+    uint32_t *outVertexIds) {
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
   if (region >= totalRegions) return;
   const uint32_t face = regionFace[region];
@@ -1803,6 +1884,8 @@ __global__ void scatterLoopVerticesKernel(
     const uint32_t destination = loopVertexOffsets[loopBase];
     for (uint32_t v = 0u; v < count; ++v) {
       outVertices[destination + v] = uncutVertices[source + v];
+      if (outVertexIds != nullptr)
+        outVertexIds[destination + v] = uncutVertexIds[source + v];
     }
     return;
   }
@@ -1817,6 +1900,8 @@ __global__ void scatterLoopVerticesKernel(
         (loopVertexOffsets[loop] - loopVertexOffsets[faceLoopBase]);
     for (uint32_t v = 0u; v < count; ++v) {
       outVertices[destination + v] = globalCutVertices[source + v];
+      if (outVertexIds != nullptr)
+        outVertexIds[destination + v] = globalCutVertexIds[source + v];
     }
   }
 }
@@ -1831,7 +1916,7 @@ bool buildFacePartitionsGPU(
   if (faceCount == 0) {
     faceTopology.devRegionOffsets.reset();
     faceTopology.devRegions.reset();
-
+    faceTopology.devLoopVertexIds.reset();
     return true;
   }
 
@@ -1917,7 +2002,8 @@ bool buildFacePartitionsGPU(
     return false;
   }
 
-  if (!buffers.uncutVertices.allocate(uncutVertexCount)) {
+  if (!buffers.uncutVertices.allocate(uncutVertexCount) ||
+      !buffers.uncutVertexIds.allocate(uncutVertexCount)) {
     return false;
   }
 
@@ -1929,6 +2015,7 @@ bool buildFacePartitionsGPU(
   loopExport.uncutVertexBase = buffers.uncutVertexBase.get();
   loopExport.uncutLoopCounts = uncutLoopCounts.get();
   loopExport.uncutVertices = buffers.uncutVertices.get();
+  loopExport.uncutVertexIds = buffers.uncutVertexIds.get();
 
   if (!allocatePartitionBuffers(faceCount, cutFaceCount, faceTopology, stream, buffers)) return false;
 
@@ -1937,8 +2024,7 @@ bool buildFacePartitionsGPU(
       faceCount, buffers.regionCounts.get());
   if (!rvdHost::checkLaunch("launch setAllRegionCountsToOneKernel")) return false;
 
-  FaceLoopHostExport cutLoops;
-  if (!runArrangementPass(cutFaceCount, input, buffers, cutLoops, stream)) return false;
+  if (!runArrangementPass(cutFaceCount, input, buffers, baseDomain.devGeneratedVertexCursor.get(), stream)) return false;
 
   cudaUtils::CudaBuffer<uint8_t> scanScratch;
   if (!rvdHost::exclusiveSum(buffers.regionCounts.get(), faceTopology.devRegionOffsets.get(), int(faceCount + 1), scanScratch, stream)) return false;
@@ -1966,21 +2052,10 @@ bool buildFacePartitionsGPU(
   cudaUtils::CudaBuffer<uint32_t> faceCutIndex;
   cudaUtils::CudaBuffer<uint32_t> regionLoopCount;
   cudaUtils::CudaBuffer<uint32_t> loopVertexCounts;
-  cudaUtils::CudaBuffer<uint32_t> deviceCutVertexBase;
-  cudaUtils::CudaBuffer<uint32_t> deviceCutLoopBase;
   if (!faceCutIndex.allocate(faceCount) ||
       !faceTopology.devRegionFace.allocate(totalRegions) ||
       !regionLoopCount.allocate(totalRegions) ||
-      !faceTopology.devFaceLoopOffsets.allocate(size_t(totalRegions) + 1u) ||
-      !deviceCutVertexBase.allocate(size_t(cutFaceCount) + 1u) ||
-      !deviceCutLoopBase.allocate(size_t(cutFaceCount) + 1u)) {
-    return false;
-  }
-  if (cutFaceCount > 0u &&
-      (!deviceCutVertexBase.uploadAsync(
-           cutLoops.cutVertexBase.data(), size_t(cutFaceCount) + 1u, stream) ||
-       !deviceCutLoopBase.uploadAsync(
-           cutLoops.cutLoopBase.data(), size_t(cutFaceCount) + 1u, stream))) {
+      !faceTopology.devFaceLoopOffsets.allocate(size_t(totalRegions) + 1u)) {
     return false;
   }
 
@@ -2027,7 +2102,7 @@ bool buildFacePartitionsGPU(
         totalRegions, faceTopology.devRegionOffsets.get(),
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
         faceTopology.devFaceLoopOffsets.get(), uncutLoopCounts.get(),
-        deviceCutLoopBase.get(), buffers.globalCutLoopVertexCounts.get(),
+        buffers.globalCutLoopBase.get(), buffers.globalCutLoopVertexCounts.get(),
         loopVertexCounts.get());
   }
   if (!rvdHost::checkLaunch("launch loop vertex counts") ||
@@ -2044,7 +2119,8 @@ bool buildFacePartitionsGPU(
   if (!rvdHost::readAt(
           loopVertexTotal, faceTopology.devLoopVertexOffsets.get(), loopTotal, stream,
           "read loop vertex count") ||
-      !faceTopology.devLoopVertices.allocate(loopVertexTotal)) {
+      !faceTopology.devLoopVertices.allocate(loopVertexTotal) ||
+      !faceTopology.devLoopVertexIds.allocate(loopVertexTotal)) {
     return false;
   }
   if (totalRegions > 0u) {
@@ -2053,9 +2129,11 @@ bool buildFacePartitionsGPU(
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
         faceTopology.devFaceLoopOffsets.get(), faceTopology.devLoopVertexOffsets.get(),
         buffers.uncutVertexBase.get(), uncutLoopCounts.get(),
-        buffers.uncutVertices.get(), deviceCutVertexBase.get(),
-        deviceCutLoopBase.get(), buffers.globalCutVertices.get(),
-        faceTopology.devLoopVertices.get());
+        buffers.uncutVertices.get(), buffers.uncutVertexIds.get(),
+        buffers.globalCutVertexBase.get(),
+        buffers.globalCutLoopBase.get(), buffers.globalCutVertices.get(),
+        buffers.globalCutVertexIds.get(), faceTopology.devLoopVertices.get(),
+        faceTopology.devLoopVertexIds.get());
   }
   if (!rvdHost::checkLaunch("launch loop vertex scatter") ||
       !rvdHost::synchronize(stream, "synchronize face loop export")) {

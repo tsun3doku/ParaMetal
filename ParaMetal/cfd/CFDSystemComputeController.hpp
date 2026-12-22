@@ -20,12 +20,9 @@ public:
 
         const uint32_t* inFaceFragmentA = nullptr;
         const uint32_t* inFaceFragmentB = nullptr;
-        const double* inFaceAreasA = nullptr;
-        const double* inFaceAreasB = nullptr;
-        const glm::dvec3* inFaceAreaVectorsA = nullptr;
-        const glm::dvec3* inFaceAreaVectorsB = nullptr;
-        const glm::dvec3* inFaceMomentsA = nullptr;
-        const glm::dvec3* inFaceMomentsB = nullptr;
+        const double* inFaceAreas = nullptr;
+        const glm::dvec3* inFaceAreaVectors = nullptr;
+        const glm::dvec3* inFaceMoments = nullptr;
         const uint8_t* inFaceTypes = nullptr;
         const uint32_t* inFaceDomainFaces = nullptr;
 
@@ -33,27 +30,17 @@ public:
         const uint32_t* inFaceLoopOffsets = nullptr;
         const uint32_t* inLoopVertexOffsets = nullptr;
         const glm::dvec3* inLoopVertices = nullptr;
-
-        const uint32_t* inSeedToSpaceIndex = nullptr;
-        const uint32_t* inSpaceToFragmentIndex = nullptr;
+        const uint32_t* inFragmentToFluid = nullptr;
+        const uint32_t* inFluidToFragment = nullptr;
+        const uint32_t* inFragmentFaceOffsets = nullptr;
+        const uint32_t* inFragmentFaceSides = nullptr;
 
         uint32_t inFragmentCount = 0;
         uint32_t inFaceCount = 0;
         uint32_t inLoopCount = 0;
         uint32_t inLoopVertexCount = 0;
         uint32_t inBoundaryFaceCount = 0;
-        uint32_t inSeedCount = 0;
         uint32_t inSpaceFragmentCount = 0;
-
-        glm::vec3 domainMin{0.0f};
-        glm::vec3 domainMax{0.0f};
-        glm::vec3 volumeGridMin{0.0f};
-        glm::ivec3 volumeGridDim{0, 0, 0};
-        float volumeGridCellSize = 0.0f;
-
-        bool hasUniqueSeedToSpaceMapping = false;
-        VkBuffer seedIdGridBuffer = VK_NULL_HANDLE;
-        VkDeviceSize seedIdGridBufferOffset = 0;
 
         float kinematicViscosity = 1.516e-5f;
         glm::vec3 initialVelocity{0.0f};
@@ -128,3 +115,4 @@ private:
 };
 
 } // namespace cfd
+

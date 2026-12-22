@@ -1,5 +1,5 @@
 #include "HeatProbeRuntime.hpp"
-#include "util/GMLS.hpp"
+#include "HeatGmls.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -309,49 +309,54 @@ bool HeatProbeRuntime::rebuildWeights(
                 return a.distSq < b.distSq;
             });
 
-        std::vector<glm::dvec3> sourcePositions;
+        std::vector<glm::vec4> sourcePositions;
         sourcePositions.reserve(k);
-        double maxDistSq = 0.0;
+        std::vector<uint32_t> supportIndices(k);
         for (size_t i = 0; i < k; ++i) {
-            sourcePositions.push_back(glm::dvec3(candidates[i].worldCentroid));
-            maxDistSq = std::max(maxDistSq, static_cast<double>(candidates[i].distSq));
+            sourcePositions.push_back(glm::vec4(candidates[i].worldCentroid, 1.0f));
+            supportIndices[i] = static_cast<uint32_t>(i);
         }
 
-        const double kernelRadius = std::max(std::sqrt(maxDistSq) * 2.0, 1e-4);
-
-        std::vector<double> computedValueWeights;
-        std::vector<glm::dvec3> computedGradientWeights;
-        const bool success = GMLS::computeSurfaceWeights(
-            glm::dvec3(ch.worldPosition),
+        const std::vector<glm::dvec3> targetPositions{glm::dvec3(ch.worldPosition)};
+        const std::vector<uint32_t> supportOffsets{0u, static_cast<uint32_t>(k)};
+        heat::GmlsWeightResult gmlsResult;
+        const bool success = k > 0 && heat::computeGmlsWeightsCuda(
+            targetPositions,
             sourcePositions,
-            kernelRadius,
-            computedValueWeights,
-            computedGradientWeights);
+            supportOffsets,
+            supportIndices,
+            1.0e-4,
+            false,
+            gmlsResult);
 
         ch.stencilWeights.clear();
 
-        if (success && computedValueWeights.size() == k) {
-            double sum = 0.0;
-            bool allFinite = true;
-            for (double w : computedValueWeights) {
-                if (!std::isfinite(w)) allFinite = false;
-                sum += w;
-            }
-
-            if (allFinite && std::isfinite(sum)) {
-                ch.stencilWeights.reserve(k);
-                for (size_t i = 0; i < k; ++i) {
-                    ch.stencilWeights.push_back({
-                        candidates[i].runtimeModelId,
-                        candidates[i].localIndex,
-                        static_cast<float>(computedValueWeights[i])
-                    });
+        bool valid = success &&
+            gmlsResult.targetStatus.size() == 1u &&
+            gmlsResult.targetStatus[0] == static_cast<uint32_t>(gmls::TargetStatus::Ok) &&
+            gmlsResult.valueWeights.size() == k;
+        if (valid) {
+            ch.stencilWeights.reserve(k);
+            for (size_t i = 0; i < k; ++i) {
+                const gmls::GMLSValueWeight& weight = gmlsResult.valueWeights[i];
+                if (weight.cellIndex >= k) {
+                    valid = false;
+                    break;
                 }
-                ch.weightsDirty = false;
-                anyRebuilt = true;
-                continue;
+                const CandidateFragment& candidate = candidates[weight.cellIndex];
+                ch.stencilWeights.push_back({
+                    candidate.runtimeModelId,
+                    candidate.localIndex,
+                    weight.weight
+                });
             }
         }
+        if (valid) {
+            ch.weightsDirty = false;
+            anyRebuilt = true;
+            continue;
+        }
+        ch.stencilWeights.clear();
 
         std::cerr << "[HeatProbeRuntime] GMLS stencil failed for probe '" << ch.name
                   << "' (id=" << ch.id << ") at position ("

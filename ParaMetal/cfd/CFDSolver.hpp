@@ -32,12 +32,9 @@ public:
         const glm::dvec3* fragmentCentroids,
         const double* fragmentVolumes,
         const uint32_t* faceFragmentA,
-        const double* faceAreasA,
-        const double* faceAreasB,
-        const glm::dvec3* faceAreaVectorsA,
-        const glm::dvec3* faceAreaVectorsB,
-        const glm::dvec3* faceMomentsA,
-        const glm::dvec3* faceMomentsB,
+        const double* faceAreas,
+        const glm::dvec3* faceAreaVectors,
+        const glm::dvec3* faceMoments,
         const uint32_t* faceLoopOffsets,
         const uint32_t* loopVertexOffsets,
         const glm::dvec3* loopVertices,
@@ -52,8 +49,6 @@ public:
         float* canonicalBoundaryFlux,
         uint32_t canonicalBoundaryFaceCount,
         float4* velocityGradients = nullptr);
-
-    bool bindCompletionSemaphore(cudaExternalSemaphore_t semaphore);
     bool bindReleaseSemaphore(cudaExternalSemaphore_t semaphore);
 
     bool initializeVelocity(const glm::vec3& initialVelocity);
@@ -72,12 +67,11 @@ public:
         float kinematicViscosity,
         float macroDt,
         float targetCourant = 0.5f,
-        uint64_t completionValue = 0,
         uint64_t releaseWaitValue = 0);
 
     bool waitForRelease(uint64_t value);
-
     int getCudaDevice() const { return cudaDevice; }
+    cudaStream_t stream() const { return flowStream; }
     bool hasFailed() const { return failed; }
     float getLastStepGpuMs() const { return lastStepGpuMs; }
 
@@ -196,8 +190,6 @@ private:
     uint32_t externalCanonicalFaceCount = 0u;
     float* externalCanonicalBoundaryFlux = nullptr;
     uint32_t externalCanonicalBoundaryFaceCount = 0u;
-
-    cudaExternalSemaphore_t completionSemaphore = nullptr;
     cudaExternalSemaphore_t releaseSemaphore = nullptr;
 
     static constexpr uint32_t MaxCfdSubsteps = 1024u;
@@ -214,3 +206,4 @@ private:
 };
 
 } // namespace cfd
+

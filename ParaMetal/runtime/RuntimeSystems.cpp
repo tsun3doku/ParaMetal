@@ -118,7 +118,7 @@ void RuntimeSystems::tickFrame(float deltaTime, VkCommandBuffer commandBuffer, u
 
         uint32_t maxAdvanceFrame = timelineRuntime.getMaxFrame();
         if (timelineRuntime.isPlaying()) {
-            const uint32_t availableFrame = simGraph->getPlaybackAvailableFrame();
+            const uint32_t availableFrame = simGraph->getSimulationAvailableFrame();
             if (availableFrame != UINT32_MAX) {
                 maxAdvanceFrame = std::min(maxAdvanceFrame, availableFrame);
             }

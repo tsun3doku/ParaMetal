@@ -64,10 +64,8 @@ static __global__ void cellMomentsKernel(
 
 bool buildCellMoments(
     uint32_t faceCount,
-    const std::vector<double>& faceAreasA,
-    const std::vector<double>& faceAreasB,
-    const std::vector<glm::dvec3>& faceAreaVectorsA,
-    const std::vector<glm::dvec3>& faceAreaVectorsB,
+    const std::vector<double>& faceAreas,
+    const std::vector<glm::dvec3>& faceAreaVectors,
     const std::vector<uint32_t>& faceLoopOffsets,
     const std::vector<uint32_t>& loopVertexOffsets,
     const std::vector<glm::dvec3>& loopVertices,
@@ -81,8 +79,8 @@ bool buildCellMoments(
     outMoments.assign(size_t(cellCount) * cudaMoments::monomialLimit, 0.0);
     if (cellCount == 0u) return true;
 
-    if (faceAreasA.size() != faceCount || faceAreasB.size() != faceCount ||
-        faceAreaVectorsA.size() != faceCount || faceAreaVectorsB.size() != faceCount) {
+    if (faceAreas.size() != faceCount ||
+        faceAreaVectors.size() != faceCount) {
         std::cerr << "[DomainMoments] face array sizes invalid faces=" << faceCount << "\n";
         return false;
     }
@@ -146,20 +144,16 @@ bool buildCellMoments(
             }
         }
         glm::dvec3 normalA(0.0);
-        if (std::isfinite(faceAreasA[faceIndex]) && faceAreasA[faceIndex] > 0.0) {
-            normalA = faceAreaVectorsA[faceIndex] / faceAreasA[faceIndex];
-        } else if (std::isfinite(faceAreasB[faceIndex]) && faceAreasB[faceIndex] > 0.0) {
-            normalA = -faceAreaVectorsB[faceIndex] / faceAreasB[faceIndex];
+        if (std::isfinite(faceAreas[faceIndex]) && faceAreas[faceIndex] > 0.0) {
+            normalA = faceAreaVectors[faceIndex] / faceAreas[faceIndex];
         } else {
             std::cerr << "[DomainMoments] face " << faceIndex
-                      << " has no positive area areaA=" << faceAreasA[faceIndex]
-                      << " areaB=" << faceAreasB[faceIndex] << "\n";
+                      << " has no positive area area=" << faceAreas[faceIndex] << "\\n";
             return false;
         }
         if (!GeometryUtils::isFinite(normalA)) {
             std::cerr << "[DomainMoments] face " << faceIndex
-                      << " has non-finite normal areaA=" << faceAreasA[faceIndex]
-                      << " areaB=" << faceAreasB[faceIndex] << "\n";
+                      << " has non-finite normal area=" << faceAreas[faceIndex] << "\\n";
             return false;
         }
         faceNormals[faceIndex] = make_double3(normalA.x, normalA.y, normalA.z);
@@ -207,3 +201,4 @@ bool buildCellMoments(
 }
 
 } // namespace domainMoments
+
