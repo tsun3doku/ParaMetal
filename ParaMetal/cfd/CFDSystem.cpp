@@ -224,18 +224,12 @@ bool CFDSystem::configure(
     for (uint32_t i = 0; i < DomainBoundaryCount; ++i) {
         boundaryTypesHost[i] = static_cast<uint32_t>(boundaryConditions[i].type);
     }
-    streamlineSeedCount = 0;
-    d_streamlineSeeds.reset();
-    d_streamlineSeedFragments.reset();
-    if (boundaryFaceCount > 0u) {
-        if (!d_streamlineSeeds.allocate(boundaryFaceCount) ||
-            !d_streamlineSeedFragments.allocate(boundaryFaceCount)) {
-            std::cerr << "[CFDSystem] Failed to allocate streamline seed buffers\n";
-            cleanup();
-            return false;
-        }
+    if (!streamlineStage) {
+        streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice);
     }
-    if (!runtime.buildStreamlineSeeds(
+    if (!streamlineStage->buildSeeds(
+            runtime,
+            solver.getCudaDevice(),
             boundaryFaceIndicesCuda,
             faceFragmentACuda,
             faceDomainFacesCuda,
@@ -245,28 +239,13 @@ bool CFDSystem::configure(
             boundaryTypesHost,
             boundaryFaceCount,
             DomainBoundaryCount,
-            d_streamlineSeeds.get(),
-            boundaryFaceCount,
-            streamlineSeedCount,
-            streamlineStepLength,
-            d_streamlineSeedFragments.get(),
-            nullptr) ||
-        !cudaUtils::cudaCheck(cudaStreamSynchronize(nullptr), "sync streamline seeds")) {
+            fragmentGeometry)) {
         std::cerr << "[CFDSystem] Streamline seed generation failed\n";
         cleanup();
         return false;
     }
-
-    if (!streamlineStage) {
-        streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice);
-    }
-    streamlineStage->cleanup();
-    if (streamlineSeedCount > 0u &&
-        d_streamlineSeeds.get() != nullptr &&
-        d_streamlineSeedFragments.get() != nullptr) {
-        if (!streamlineStage->initialize(streamlineSeedCount, solver.getCudaDevice())) {
-            std::cerr << "[CFDSystem] Streamline stage unavailable; streamlines disabled\n";
-        }
+    if (streamlineStage->seedCount() > 0u && !streamlineStage->isValid()) {
+        std::cerr << "[CFDSystem] Streamline stage unavailable; streamlines disabled\n";
     }
 
     const VkDeviceSize positionAlignment =
@@ -308,6 +287,7 @@ bool CFDSystem::configure(
 
     playbackAllocationFailed = false;
 
+    completedSimulationSteps = 0;
     simulatedTime = 0.0f;
     physicsAccumulator = 0.0f;
     currentDisplayFrame = 0;
@@ -430,15 +410,12 @@ void CFDSystem::cleanup() {
         outGradientBuffer = VK_NULL_HANDLE;
         outGradientBufferOffset = 0;
     }
-    d_streamlineSeeds.reset();
-    d_streamlineSeedFragments.reset();
+    streamlineReadbackRequested = false;
     playback.cleanup();
     if (streamlineStage) {
         streamlineStage->cleanup();
         streamlineStage.reset();
     }
-    streamlineStepLength = 0.0f;
-    streamlineSeedCount = 0;
     runtime.cleanup();
     initialized = false;
 }
@@ -485,6 +462,20 @@ bool CFDSystem::setTargetCourant(float value) {
     return true;
 }
 
+void CFDSystem::setVisualizationGeneration(bool streamlines) {
+    if (generateStreamlines == streamlines) {
+        return;
+    }
+    generateStreamlines = streamlines;
+    if (streamlines) {
+        streamlinesDirty = true;
+    }
+}
+
+void CFDSystem::requestStreamlineReconstruction() {
+    streamlineReadbackRequested = true;
+}
+
 bool CFDSystem::resetSimulationState(uint64_t releaseWaitValue) {
     cfdPublishedValue = 0;
     completedSimulationSteps = 0;
@@ -493,6 +484,8 @@ bool CFDSystem::resetSimulationState(uint64_t releaseWaitValue) {
     physicsAccumulator = 0.0f;
     needsInitialCapture = true;
     displayDirty = true;
+    streamlinesDirty = true;
+    streamlineReadbackRequested = false;
     currentDisplayFrame = 0;
     currentReplayFromHistory = false;
     currentHistoryUnavailable = false;
@@ -533,12 +526,10 @@ uint32_t CFDSystem::getTimelineFrameCount() const {
 }
 
 uint32_t CFDSystem::getSimulationAvailableFrame() const {
-    if (fixedTimeStep <= 0.0f) {
-        return 0u;
-    }
-    const uint32_t frame = static_cast<uint32_t>(
-        std::round(simulatedTime / fixedTimeStep));
-    return std::min(frame, computeTimelineFrameCount());
+    return static_cast<uint32_t>(
+        std::min<uint64_t>(
+            completedSimulationSteps,
+            computeTimelineFrameCount()));
 }
 
 void CFDSystem::updateDisplayFrameState(const SimTickContext& context) {
@@ -624,22 +615,24 @@ bool CFDSystem::waitForPublicationRelease(cudaStream_t stream) {
     cfdReleaseWaitValue = 0u;
     return true;
 }
-bool CFDSystem::publishDisplayState(cudaStream_t stream) {
+bool CFDSystem::publishDisplayState(cudaStream_t stream, bool displayChanged) {
     const float4* velocity = reinterpret_cast<const float4*>(runtime.velocityCuda());
     const float4* gradients = runtime.velocityGradientsCuda();
-    bool clearOutput = false;
     if (currentHistoryUnavailable) {
         velocity = nullptr;
         gradients = nullptr;
-        clearOutput = true;
     } else if (currentReplayFromHistory) {
         velocity = playback.frameCuda(currentDisplayFrame);
         gradients = nullptr;
-        clearOutput = velocity == nullptr;
     }
 
-    if (streamlineStage && streamlineStage->isValid()) {
-        if (clearOutput || velocity == nullptr) {
+    if (displayChanged) {
+        streamlinesDirty = true;
+    }
+    if (((generateStreamlines || streamlineReadbackRequested) && streamlinesDirty) &&
+        streamlineStage &&
+        streamlineStage->isValid()) {
+        if (velocity == nullptr) {
             if (!streamlineStage->clearOutput(stream)) {
                 return false;
             }
@@ -647,19 +640,21 @@ bool CFDSystem::publishDisplayState(cudaStream_t stream) {
             cfd::CFDStreamlineLaunch input{};
             input.geometry = fragmentGeometry;
             input.fragmentToFluid = runtime.fragmentToFluidCuda();
-            input.seeds = reinterpret_cast<const float4*>(d_streamlineSeeds.get());
-            input.seedFragments = d_streamlineSeedFragments.get();
+            input.seeds = streamlineStage->seedPositions();
+            input.seedFragments = streamlineStage->seedFragments();
             input.velocity = velocity;
             input.gradients = gradients;
             input.centroids = reinterpret_cast<const float4*>(runtime.cellCentroidsCuda());
-            input.seedCount = streamlineSeedCount;
+            input.seedCount = streamlineStage->seedCount();
             input.fluidNodeCount = runtime.getFluidNodeCount();
             input.maxSegmentsPerLine = CFDStreamlineStage::MaxSegmentsPerLine;
-            input.stepLength = streamlineStepLength;
+            input.stepLength = streamlineStage->stepLength();
             if (!streamlineStage->launch(input, stream)) {
                 return false;
             }
         }
+        streamlinesDirty = false;
+        streamlineReadbackRequested = false;
     }
 
     if (cfdReadyCudaSemaphore == nullptr) return false;
@@ -674,7 +669,6 @@ bool CFDSystem::publishDisplayState(cudaStream_t stream) {
         return false;
     }
     pendingSubmission = true;
-    displayDirty = true;
     return true;
 }
 
@@ -696,6 +690,24 @@ void CFDSystem::update(const SimTickContext& context) {
     updateDisplayFrameState(context);
 
     if (pendingSubmission || !inputsValid) return;
+    if (streamlineReadbackRequested && !streamlinesDirty && !displayDirty &&
+        !currentHistoryUnavailable) {
+        streamlineReadbackRequested = false;
+    }
+
+    cudaStream_t stream = solver.stream();
+    if (stream == nullptr) return;
+
+    if (!playback.isValid() && !playbackAllocationFailed) {
+        playbackAllocationFailed = !initializePlayback();
+    }
+    if (needsInitialCapture) {
+        if (playback.isValid()) {
+            playback.recordFrame(
+                reinterpret_cast<const float4*>(runtime.velocityCuda()), stream);
+        }
+        needsInitialCapture = false;
+    }
 
     const bool canAdvance = getSimNodeState() == SimNodeState::Running && context.playing && simulatedTime < simulationDuration;
     bool publish = false;
@@ -703,16 +715,15 @@ void CFDSystem::update(const SimTickContext& context) {
     if (canAdvance) {
         physicsAccumulator = std::min(physicsAccumulator + context.deltaSeconds, fixedTimeStep);
         if (physicsAccumulator >= fixedTimeStep) {
-            if (!playback.isValid() && !playbackAllocationFailed) {
-                playbackAllocationFailed = !initializePlayback();
-            }
             const CFDSolver::StepOutcome stepOutcome = solver.stepCfd(
                 kinematicViscosity, fixedTimeStep, targetCourant, cfdReleaseWaitValue);
             switch (stepOutcome) {
             case CFDSolver::StepOutcome::Completed:
                 cfdReleaseWaitValue = 0u;
                 ++completedSimulationSteps;
-                simulatedTime = std::min(simulationDuration, simulatedTime + fixedTimeStep);
+                simulatedTime = std::min(
+                    simulationDuration,
+                    static_cast<float>(completedSimulationSteps) * fixedTimeStep);
                 physicsAccumulator = std::max(0.0f, physicsAccumulator - fixedTimeStep);
                 stepped = true;
                 publish = true;
@@ -731,30 +742,32 @@ void CFDSystem::update(const SimTickContext& context) {
         physicsAccumulator = 0.0f;
         if (displayDirty) publish = true;
     }
+    publish |= ((generateStreamlines || streamlineReadbackRequested) && streamlinesDirty) &&
+        streamlineStage &&
+        streamlineStage->isValid();
     if (!publish) return;
 
-    if (!playback.isValid() && !playbackAllocationFailed) {
-        playbackAllocationFailed = !initializePlayback();
-    }
-
-    cudaStream_t stream = solver.stream();
-    if (stream == nullptr) return;
     if (!stepped && !waitForPublicationRelease(stream)) {
         pendingSubmission = false;
         displayDirty = false;
         return;
     }
 
-    if (stepped || needsInitialCapture) {
+    if (stepped) {
         if (playback.isValid()) {
             playback.recordFrame(
                 reinterpret_cast<const float4*>(runtime.velocityCuda()), stream);
         }
-        needsInitialCapture = false;
         updateDisplayFrameState(context);
     }
 
-    if (!publishDisplayState(stream)) {
+    if (stepped &&
+        !currentReplayFromHistory &&
+        !currentHistoryUnavailable) {
+        displayDirty = true;
+    }
+
+    if (!publishDisplayState(stream, displayDirty)) {
         std::cerr << "[CFDSystem] CUDA publication failed\n";
         pendingSubmission = false;
         displayDirty = false;

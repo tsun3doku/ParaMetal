@@ -34,12 +34,16 @@ public:
 
     void update(const SimTickContext& context) override;
     bool ensureConfigured();
-    bool setupDescriptors(const std::vector<VkBuffer>& surfaceBuffers, const std::vector<VkDeviceSize>& surfaceOffsets, const std::vector<VkBuffer>& gradientBuffers, const std::vector<VkDeviceSize>& gradientOffsets);
     void recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t currentFrame) override;
     bool createComputeCommandBuffers(uint32_t maxFramesInFlight);
     void cleanup();
 
     void setParams(float simulationDuration);
+    void setVisualizationGeneration(
+        bool surfaceTemperatures,
+        bool surfaceGradients,
+        bool fluidVolume);
+    void requestSurfaceTemperatureReconstruction();
     void setHeatModels(
         const std::vector<std::vector<glm::vec3>>& modelSurfacePositions,
         const std::vector<std::vector<glm::vec3>>& modelSurfaceNormals,
@@ -55,6 +59,9 @@ public:
         units::LengthUnit worldUnit);
 
     void clearGlobalVoronoiInput();
+    void setDeviceTopology(const HeatDomainRuntime::DeviceTopology& topology) {
+        domainRuntime.setDeviceTopology(topology);
+    }
 
     void setHeatFluid(
         float density,
@@ -181,16 +188,17 @@ private:
     float getInitialTemperatureC(uint32_t runtimeModelId) const;
     void configureModelProperties(HeatModelRuntime& model, uint32_t runtimeModelId) const;
     bool rebuildDomainRuntime();
-    void resetVoronoiTemperatures();
-    // upload surface/gradient buffers and wire descriptors
-    bool prepareSurfaceData();
 
     void forwardSim(const SimTickContext& context);
     void updateDisplayFrameState(const SimTickContext& context);
-    void onEnteredInactive() override { computeWorkPendingThisFrame = false; surfaceDataDirty = true; }
-    void releaseGmlsBuffers();
-    void configureGMLSSurfaceWeights(bool heatVoronoiReady);
-    bool recreateDescriptorPools();
+    bool historicalSurfaceTemperaturesAvailable() const;
+    void onEnteredInactive() override {
+        computeWorkPendingThisFrame = false;
+        surfaceTemperatureReadbackRequested = false;
+        surfaceDataDirty = true;
+        surfaceGradientDirty = true;
+        fluidVolumeDirty = true;
+    }
     void configureModelSimResources();
 
     VulkanDevice& vulkanDevice;
@@ -222,6 +230,7 @@ private:
 
     float simulationDuration = 5.0f;
     float simulatedTime = 0.0f;
+    uint32_t simulationStep = 0;
     bool shouldStepPhysics = false;
     bool physicsStepCompletedThisFrame = false;
     // terminal solve failure flag
@@ -246,25 +255,18 @@ private:
 
     std::unordered_map<uint32_t, uint32_t> simNodeCounts;
     std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
-    struct ModelGMLSSurfaceBuffers {
-        VkBuffer stencilBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stencilBufferOffset = 0;
-        VkBuffer valueWeightBuffer = VK_NULL_HANDLE;
-        VkDeviceSize valueWeightBufferOffset = 0;
-        size_t valueWeightCount = 0;
-        VkBuffer gradientWeightBuffer = VK_NULL_HANDLE;
-        VkDeviceSize gradientWeightBufferOffset = 0;
-        size_t gradientWeightCount = 0;
-    };
-    std::unordered_map<uint32_t, ModelGMLSSurfaceBuffers> modelGMLSSurfaceBuffersByModelId;
 
     std::unique_ptr<HeatFluidVolumeStage> fluidVolumeStage;
-    bool fluidVolumeDirty = false;
-    bool lastFluidReplayFromHistory = false;
-    uint32_t lastFluidDisplayFrame = 0;
+    bool fluidVolumeDirty = true;
+    bool lastReplayFromHistory = false;
+    uint32_t lastDisplayFrame = 0;
 
     bool surfaceDataDirty = true;
-    uint64_t renderedFrameCounter = 0;
+    bool surfaceGradientDirty = true;
+    bool surfaceTemperatureReadbackRequested = false;
+    bool generateSurfaceTemperatures = false;
+    bool generateSurfaceGradients = false;
+    bool generateFluidVolume = false;
 };
 
 

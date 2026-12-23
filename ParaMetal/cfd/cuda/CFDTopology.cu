@@ -1,14 +1,16 @@
-#include "../CFDRuntime.hpp"
+﻿#include "../CFDRuntime.hpp"
 #include "../CFDBoundaryConditions.hpp"
 #include "../CFDGpuStructs.hpp"
 
 #include "../../cuda/CudaCheck.cuh"
 #include "../../cuda/CudaBuffer.cuh"
+#include "../../cuda/FragmentQuery.cuh"
 
 #include <cub/cub.cuh>
 
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 namespace cfd {
 
@@ -433,6 +435,7 @@ __global__ void buildStreamlineSeedsKernel(
     const float* __restrict__ cellVolumes,
     const uint32_t* __restrict__ boundaryTypes,
     uint32_t boundaryTypeCount,
+    fragmentQuery::DeviceFragmentGeometry geometry,
     glm::vec4* __restrict__ seeds,
     uint32_t* __restrict__ seedFragments,
     uint32_t* __restrict__ seedCount,
@@ -466,8 +469,13 @@ __global__ void buildStreamlineSeedsKernel(
     }
     const double inset = 0.5 * cbrt(volume);
     const glm::vec3 position = glm::vec3(centroid - outward * inset);
+    const double3 seedPosition = make_double3(
+        double(position.x), double(position.y), double(position.z));
+    if (!fragmentQuery::pointInFragment(geometry, fragment, seedPosition)) {
+        return;
+    }
     const uint32_t slot = atomicAdd(seedCount, 1u);
-    if (seedFragments != nullptr) seedFragments[slot] = fragment;
+    seedFragments[slot] = fragment;
     seeds[slot] = glm::vec4(position, 1.0f);
 }
 
@@ -517,17 +525,18 @@ void CFDRuntime::clearTopology() {
     pressureComponentCount = 0;
     outFaceCount = 0;
     outBoundaryFaceCount = 0;
-    outFaceCells.reset();
+    d_faceCells.reset();
     d_faceAreaVectors.reset();
     d_faceGlobalIndex.reset();
-    outBoundaryFaces.reset();
+    d_boundaryFaces.reset();
     d_boundaryGlobalIndex.reset();
-    outBoundarySourceFace.reset();
+    d_boundarySourceFace.reset();
     d_cellVolumes.reset();
     d_viscousFaceGeometry.reset();
     d_pressureComponents.reset();
-    outIncidenceOffsets.reset();
-    outIncidenceFaces.reset();
+    d_incidenceOffsets.reset();
+    d_incidenceFaces.reset();
+    inFragmentCount = 0u;
     inFragmentToFluid = nullptr;
     inFluidToFragment = nullptr;
 }
@@ -576,12 +585,12 @@ bool CFDRuntime::buildTopology(
     cudaUtils::CudaBuffer<uint32_t> wallOffsets;
     cudaUtils::CudaBuffer<uint32_t> domainFlags;
     cudaUtils::CudaBuffer<uint32_t> domainOffsets;
-    auto& internalCells = outFaceCells;
+    auto& internalCells = d_faceCells;
     auto& internalAreaVectors = d_faceAreaVectors;
     auto& internalGlobalIndex = d_faceGlobalIndex;
-    auto& boundaryFaces = outBoundaryFaces;
+    auto& boundaryFaces = d_boundaryFaces;
     auto& boundaryGlobalIndex = d_boundaryGlobalIndex;
-    auto& boundarySourceFace = outBoundarySourceFace;
+    auto& boundarySourceFace = d_boundarySourceFace;
     auto& labels = d_pressureComponents;
     cudaUtils::CudaBuffer<uint32_t> rootFlags;
     cudaUtils::CudaBuffer<uint32_t> rootOffsets;
@@ -729,24 +738,24 @@ bool CFDRuntime::buildTopology(
 
     cudaUtils::CudaBuffer<uint32_t> incidenceScratch;
     if (!incidenceScratch.allocate(fluidNodeCount) ||
-        !outIncidenceOffsets.allocate(size_t(fluidNodeCount) + 1u) ||
-        !outIncidenceFaces.allocate(incidenceEntryCount) ||
+        !d_incidenceOffsets.allocate(size_t(fluidNodeCount) + 1u) ||
+        !d_incidenceFaces.allocate(incidenceEntryCount) ||
         !cudaUtils::cudaCheck(
             cudaMemsetAsync(incidenceScratch.get(), 0,
                             size_t(fluidNodeCount) * sizeof(uint32_t), stream),
             "clear incidence counts") ||
         !cudaUtils::cudaCheck(
-            cudaMemsetAsync(outIncidenceOffsets.get(), 0, sizeof(uint32_t), stream),
+            cudaMemsetAsync(d_incidenceOffsets.get(), 0, sizeof(uint32_t), stream),
             "clear incidence offset head")) {
         return false;
     }
     if (compactFaceCount > 0u) {
         countCompactIncidenceKernel<<<blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-            internalTotals, compactBoundaryCount, outFaceCells.get(),
+            internalTotals, compactBoundaryCount, d_faceCells.get(),
             boundaryFaces.get(), incidenceScratch.get());
         if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch count incidence") ||
             !inclusiveSum(
-                incidenceScratch.get(), outIncidenceOffsets.get() + 1u,
+                incidenceScratch.get(), d_incidenceOffsets.get() + 1u,
                 int(fluidNodeCount), scanScratch, stream)) {
             return false;
         }
@@ -754,7 +763,7 @@ bool CFDRuntime::buildTopology(
         if (!cudaUtils::cudaCheck(
                 cudaMemcpyAsync(
                     &totalIncidence,
-                    outIncidenceOffsets.get() + fluidNodeCount,
+                    d_incidenceOffsets.get() + fluidNodeCount,
                     sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
                 "read incidence total") ||
             !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync incidence total")) {
@@ -766,23 +775,23 @@ bool CFDRuntime::buildTopology(
         }
         if (!cudaUtils::cudaCheck(
                 cudaMemcpyAsync(
-                    incidenceScratch.get(), outIncidenceOffsets.get(),
+                    incidenceScratch.get(), d_incidenceOffsets.get(),
                     size_t(fluidNodeCount) * sizeof(uint32_t),
                     cudaMemcpyDeviceToDevice, stream),
                 "initialize incidence cursor")) {
             return false;
         }
         fillCompactIncidenceKernel<<<blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-            internalTotals, compactBoundaryCount, outFaceCells.get(),
+            internalTotals, compactBoundaryCount, d_faceCells.get(),
             boundaryFaces.get(), incidenceScratch.get(),
-            outIncidenceFaces.get());
+            d_incidenceFaces.get());
         if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch fill incidence")) {
             return false;
         }
         sortCompactIncidenceKernel<<<
             blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
-            fluidNodeCount, outIncidenceOffsets.get(),
-            outIncidenceFaces.get());
+            fluidNodeCount, d_incidenceOffsets.get(),
+            d_incidenceFaces.get());
         if (!cudaUtils::cudaCheck(
                 cudaGetLastError(), "launch incidence sort")) {
             return false;
@@ -799,7 +808,7 @@ bool CFDRuntime::buildTopology(
         }
         if (internalTotals > 0u) {
             propagateLabelsKernel<<<blockCount(internalTotals), BlockSize, 0, stream>>>(
-                internalTotals, outFaceCells.get(), labels.get(), changedFlag.get());
+                internalTotals, d_faceCells.get(), labels.get(), changedFlag.get());
         }
         compressLabelsKernel<<<blockCount(fluidNodeCount), BlockSize, 0, stream>>>(
             fluidNodeCount, labels.get());
@@ -857,8 +866,8 @@ bool CFDRuntime::buildTopology(
     }
     buildViscousFaceGeometryKernel<<<
         blockCount(compactFaceCount), BlockSize, 0, stream>>>(
-        internalTotals, compactBoundaryCount, outFaceCells.get(),
-        reinterpret_cast<const glm::vec4*>(centroidMapping.getPointer()), outBoundaryFaces.get(),
+        internalTotals, compactBoundaryCount, d_faceCells.get(),
+        reinterpret_cast<const glm::vec4*>(centroidMapping.getPointer()), d_boundaryFaces.get(),
         d_viscousFaceGeometry.get(), invalidCount.get());
     if (!cudaUtils::cudaCheck(
             cudaGetLastError(), "launch viscous face geometry")) {
@@ -897,6 +906,7 @@ bool CFDRuntime::buildStreamlineSeeds(
     uint32_t seedCapacity,
     uint32_t& outSeedCount,
     float& outStepLength,
+    const fragmentQuery::DeviceFragmentGeometry& geometry,
     uint32_t* outSeedFragments,
     cudaStream_t stream) {
     outSeedCount = 0u;
@@ -905,7 +915,15 @@ bool CFDRuntime::buildStreamlineSeeds(
     if ((boundaryFaceCount > 0u &&
          (!boundaryFaceIndices || !faceFragmentA || !faceDomainFaces ||
           !faceAreas || !faceAreaVectors || !faceMoments ||
-          !outSeeds || seedCapacity < boundaryFaceCount)) ||
+          !outSeeds || !outSeedFragments || seedCapacity < boundaryFaceCount ||
+          geometry.fragmentFaceOffsets == nullptr ||
+          geometry.fragmentFaceSides == nullptr ||
+          geometry.faceFragmentA == nullptr ||
+          geometry.faceFragmentB == nullptr ||
+          geometry.faceLoopOffsets == nullptr ||
+          geometry.loopVertexOffsets == nullptr ||
+          geometry.loopVertices == nullptr ||
+          geometry.faceAreaVectors == nullptr)) ||
         (boundaryTypeCount > 0u && !boundaryTypesHost)) {
         return false;
     }
@@ -939,7 +957,7 @@ bool CFDRuntime::buildStreamlineSeeds(
             boundaryFaceCount, boundaryFaceIndices, faceFragmentA, faceDomainFaces,
             faceAreas, faceAreaVectors, faceMoments, inFragmentToFluid,
             inFragmentCount, d_cellVolumes.get(), deviceBoundaryTypes.get(),
-            boundaryTypeCount, outSeeds, outSeedFragments, deviceSeedCount.get(),
+            boundaryTypeCount, geometry, outSeeds, outSeedFragments, deviceSeedCount.get(),
             deviceInvalid.get());
     }
     if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch streamline seeds")) {

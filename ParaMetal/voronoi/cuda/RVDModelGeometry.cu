@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <unordered_map>
 
 namespace voronoi::cudaGeometry {
 
@@ -420,6 +421,21 @@ void DeviceModelGeometry::reset() {
   voxelTriangleIds.reset();
   voxelOffsets.reset();
   bvh.reset();
+  faceTriangleIds.reset();
+  vertexTriangleOffsets.reset();
+  vertexTriangleIds.reset();
+  edgeVertexA.reset();
+  edgeVertexB.reset();
+  edgeTriangleOffsets.reset();
+  edgeTriangleIds.reset();
+  faceCount = 0;
+  vertexCount = 0;
+  edgeCount = 0;
+  intrinsicSurfacePositions.reset();
+  intrinsicLocationTypes.reset();
+  intrinsicElementIds.reset();
+  intrinsicBaryCoords.reset();
+  intrinsicVertexCount = 0;
   voxelGrid = {};
   runtimeModelId = 0;
   boundsMin = make_float3(0.0f, 0.0f, 0.0f);
@@ -452,6 +468,187 @@ DeviceModelGeometryView DeviceModelGeometry::view() const {
   v.boundsMin = boundsMin;
   v.boundsMax = boundsMax;
   return v;
+}
+
+bool uploadSourceLookup(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    DeviceModelGeometry& geometry,
+    cudaStream_t stream) {
+  const uint32_t vertexCount = uint32_t(positions.size());
+  const uint32_t triangleCount = uint32_t(indices.size() / 3u);
+
+  std::vector<uint32_t> faceTriangleIds;
+  faceTriangleIds.reserve(triangleCount);
+  std::vector<uint32_t> vertexTriangleCounts(vertexCount, 0u);
+
+  struct EdgeRecord {
+    uint32_t a = 0;
+    uint32_t b = 0;
+  };
+  std::unordered_map<uint64_t, uint32_t> edgeMap;
+  edgeMap.reserve(size_t(triangleCount) * 2u);
+  std::vector<EdgeRecord> edgeRecords;
+  edgeRecords.reserve(size_t(triangleCount) * 2u);
+  std::vector<uint32_t> edgeTriangleCounts;
+
+  const auto recordEdge = [&](uint32_t a, uint32_t b, bool countOnly, uint32_t triangle) -> uint32_t {
+    const uint32_t lo = std::min(a, b);
+    const uint32_t hi = std::max(a, b);
+    const uint64_t key = (uint64_t(lo) << 32u) | uint64_t(hi);
+    if (!countOnly) {
+      auto it = edgeMap.find(key);
+      if (it != edgeMap.end()) return it->second;
+      const uint32_t id = uint32_t(edgeRecords.size());
+      edgeMap.emplace(key, id);
+      edgeRecords.push_back(EdgeRecord{a, b});
+      edgeTriangleCounts.push_back(0u);
+      return id;
+    }
+    const auto it = edgeMap.find(key);
+    if (it == edgeMap.end()) return InvalidId;
+    (void)triangle;
+    ++edgeTriangleCounts[it->second];
+    return it->second;
+  };
+
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount ||
+        i0 == i1 || i1 == i2 || i2 == i0) {
+      continue;
+    }
+    faceTriangleIds.push_back(t);
+    ++vertexTriangleCounts[i0];
+    ++vertexTriangleCounts[i1];
+    ++vertexTriangleCounts[i2];
+    recordEdge(i0, i1, false, t);
+    recordEdge(i1, i2, false, t);
+    recordEdge(i2, i0, false, t);
+  }
+
+  std::vector<uint32_t> vertexTriangleOffsets(size_t(vertexCount) + 1u, 0u);
+  for (uint32_t v = 0u; v < vertexCount; ++v) {
+    vertexTriangleOffsets[v + 1u] = vertexTriangleOffsets[v] + vertexTriangleCounts[v];
+  }
+  std::vector<uint32_t> vertexTriangleIds(vertexTriangleOffsets.back());
+  std::vector<uint32_t> vertexCursor = vertexTriangleOffsets;
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount ||
+        i0 == i1 || i1 == i2 || i2 == i0) {
+      continue;
+    }
+    vertexTriangleIds[vertexCursor[i0]++] = t;
+    vertexTriangleIds[vertexCursor[i1]++] = t;
+    vertexTriangleIds[vertexCursor[i2]++] = t;
+  }
+
+  const uint32_t edgeCount = uint32_t(edgeRecords.size());
+  std::vector<uint32_t> edgeVertexA(edgeCount);
+  std::vector<uint32_t> edgeVertexB(edgeCount);
+  for (uint32_t e = 0u; e < edgeCount; ++e) {
+    edgeVertexA[e] = edgeRecords[e].a;
+    edgeVertexB[e] = edgeRecords[e].b;
+  }
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount ||
+        i0 == i1 || i1 == i2 || i2 == i0) {
+      continue;
+    }
+    recordEdge(i0, i1, true, t);
+    recordEdge(i1, i2, true, t);
+    recordEdge(i2, i0, true, t);
+  }
+  std::vector<uint32_t> edgeTriangleOffsets(size_t(edgeCount) + 1u, 0u);
+  for (uint32_t e = 0u; e < edgeCount; ++e) {
+    edgeTriangleOffsets[e + 1u] = edgeTriangleOffsets[e] + edgeTriangleCounts[e];
+  }
+  std::vector<uint32_t> edgeTriangleIds(edgeTriangleOffsets.back());
+  std::vector<uint32_t> edgeCursor = edgeTriangleOffsets;
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount ||
+        i0 == i1 || i1 == i2 || i2 == i0) {
+      continue;
+    }
+    const auto appendEdgeTriangle = [&](uint32_t a, uint32_t b) {
+      const uint32_t lo = std::min(a, b);
+      const uint32_t hi = std::max(a, b);
+      const uint64_t key = (uint64_t(lo) << 32u) | uint64_t(hi);
+      const auto it = edgeMap.find(key);
+      if (it == edgeMap.end()) return;
+      edgeTriangleIds[edgeCursor[it->second]++] = t;
+    };
+    appendEdgeTriangle(i0, i1);
+    appendEdgeTriangle(i1, i2);
+    appendEdgeTriangle(i2, i0);
+  }
+
+  geometry.faceCount = uint32_t(faceTriangleIds.size());
+  geometry.vertexCount = vertexCount;
+  geometry.edgeCount = edgeCount;
+  if (!geometry.faceTriangleIds.allocate(faceTriangleIds.size()) ||
+      !geometry.vertexTriangleOffsets.allocate(vertexTriangleOffsets.size()) ||
+      !geometry.vertexTriangleIds.allocate(vertexTriangleIds.size()) ||
+      !geometry.edgeVertexA.allocate(edgeVertexA.size()) ||
+      !geometry.edgeVertexB.allocate(edgeVertexB.size()) ||
+      !geometry.edgeTriangleOffsets.allocate(edgeTriangleOffsets.size()) ||
+      !geometry.edgeTriangleIds.allocate(edgeTriangleIds.size())) {
+    return false;
+  }
+  return geometry.faceTriangleIds.uploadAsync(faceTriangleIds.data(), faceTriangleIds.size(), stream) &&
+         geometry.vertexTriangleOffsets.uploadAsync(vertexTriangleOffsets.data(), vertexTriangleOffsets.size(), stream) &&
+         geometry.vertexTriangleIds.uploadAsync(vertexTriangleIds.data(), vertexTriangleIds.size(), stream) &&
+         geometry.edgeVertexA.uploadAsync(edgeVertexA.data(), edgeVertexA.size(), stream) &&
+         geometry.edgeVertexB.uploadAsync(edgeVertexB.data(), edgeVertexB.size(), stream) &&
+         geometry.edgeTriangleOffsets.uploadAsync(edgeTriangleOffsets.data(), edgeTriangleOffsets.size(), stream) &&
+         geometry.edgeTriangleIds.uploadAsync(edgeTriangleIds.data(), edgeTriangleIds.size(), stream);
+}
+
+bool uploadIntrinsicSurfaceGeometry(
+    const ModelGeometry& source,
+    DeviceModelGeometry& geometry,
+    cudaStream_t stream) {
+  geometry.intrinsicVertexCount = 0u;
+  if (source.intrinsicSurfacePositions == nullptr &&
+      source.intrinsicLocationTypes == nullptr &&
+      source.intrinsicElementIds == nullptr &&
+      source.intrinsicBaryCoords == nullptr) {
+    return true;
+  }
+  if (source.intrinsicSurfacePositions == nullptr ||
+      source.intrinsicLocationTypes == nullptr ||
+      source.intrinsicElementIds == nullptr ||
+      source.intrinsicBaryCoords == nullptr) {
+    return false;
+  }
+  const size_t count = source.intrinsicSurfacePositions->size();
+  if (source.intrinsicLocationTypes->size() != count ||
+      source.intrinsicElementIds->size() != count ||
+      source.intrinsicBaryCoords->size() != count ||
+      count > size_t(UINT32_MAX)) {
+    return false;
+  }
+  geometry.intrinsicVertexCount = uint32_t(count);
+  if (count == 0u) return true;
+  return geometry.intrinsicSurfacePositions.allocate(count) &&
+         geometry.intrinsicLocationTypes.allocate(count) &&
+         geometry.intrinsicElementIds.allocate(count) &&
+         geometry.intrinsicBaryCoords.allocate(count) &&
+         geometry.intrinsicSurfacePositions.uploadAsync(source.intrinsicSurfacePositions->data(), count, stream) &&
+         geometry.intrinsicLocationTypes.uploadAsync(source.intrinsicLocationTypes->data(), count, stream) &&
+         geometry.intrinsicElementIds.uploadAsync(source.intrinsicElementIds->data(), count, stream) &&
+         geometry.intrinsicBaryCoords.uploadAsync(source.intrinsicBaryCoords->data(), count, stream);
 }
 
 bool uploadModelGeometry(
@@ -530,6 +727,10 @@ bool uploadModelGeometry(
     geometry.reset();
     return false;
   }
+  if (!uploadSourceLookup(positions, indices, geometry, stream)) {
+    geometry.reset();
+    return false;
+  }
   return true;
 }
 
@@ -550,7 +751,8 @@ bool uploadGeometries(
             source.runtimeModelId,
             source.voxelResolution,
             geometries[i],
-            stream)) {
+            stream) ||
+        !uploadIntrinsicSurfaceGeometry(source, geometries[i], stream)) {
       std::cerr << "[RVD] failed to upload geometry model="
                 << source.runtimeModelId << std::endl;
       return false;

@@ -156,14 +156,14 @@ __global__ void emitSurfaceLoopVerticesKernel(
   }
 }
 
-__global__ void markFluidBoundariesBaseKernel(
+__global__ void markSpaceBoundariesBaseKernel(
     uint32_t regionCount,
     uint32_t cellCount,
     uint32_t baseFaceCount,
     const uint32_t *regionFace,
     const BaseFace *faces,
     const FaceRegion *regions,
-    uint32_t *hasFluidBoundary,
+    uint32_t *hasSpaceBoundary,
     uint32_t *error) {
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
   if (region >= regionCount) return;
@@ -182,18 +182,18 @@ __global__ void markFluidBoundariesBaseKernel(
   }
   const FaceRegion &partition = regions[region];
   if (face.cellA != InvalidId && partition.materialA == InvalidId) {
-    atomicOr(&hasFluidBoundary[face.cellA], 1u);
+    atomicOr(&hasSpaceBoundary[face.cellA], 1u);
   }
   if (face.cellB != InvalidId && partition.materialB == InvalidId) {
-    atomicOr(&hasFluidBoundary[face.cellB], 1u);
+    atomicOr(&hasSpaceBoundary[face.cellB], 1u);
   }
 }
 
-__global__ void markFluidBoundariesSurfaceKernel(
+__global__ void markSpaceBoundariesSurfaceKernel(
     uint32_t regionCount,
     uint32_t cellCount,
     const SurfaceRegionOutput *regions,
-    uint32_t *hasFluidBoundary,
+    uint32_t *hasSpaceBoundary,
     uint32_t *error) {
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
   if (region >= regionCount) return;
@@ -204,7 +204,7 @@ __global__ void markFluidBoundariesSurfaceKernel(
     return;
   }
   if (output.contactFacing == 0u && output.outsideMaterialId == InvalidId) {
-    atomicOr(&hasFluidBoundary[output.cellId], 1u);
+    atomicOr(&hasSpaceBoundary[output.cellId], 1u);
   }
 }
 
@@ -213,7 +213,7 @@ __global__ void markActivePhasesKernel(
     uint32_t modelCount,
     uint32_t phaseCount,
     const double4 *const *moments,
-    const uint32_t *hasFluidBoundary,
+    const uint32_t *hasSpaceBoundary,
     uint32_t *flags,
     uint32_t *error) {
   const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -231,7 +231,7 @@ __global__ void markActivePhasesKernel(
     flags[index] = raw.w > 0.0 ? 1u : 0u;
   } else {
     bool hasSolid = false;
-    if (hasFluidBoundary[cell] == 0u) {
+    if (hasSpaceBoundary[cell] == 0u) {
       for (uint32_t m = 0u; m < modelCount; ++m) {
         if (moments[m][cell].w > 0.0) {
           hasSolid = true;
@@ -450,7 +450,7 @@ __global__ void emitSurfaceFragmentFacesKernel(
   faces[baseRegionCount + regionId] = face;
 }
 
-__global__ void accumulateFluidBoundaryKernel(
+__global__ void accumulateSpaceBoundaryKernel(
     uint32_t faceCount,
     uint32_t fragmentCount,
     uint32_t cellCount,
@@ -495,7 +495,7 @@ __global__ void accumulateFluidBoundaryKernel(
   }
 }
 
-__global__ void finalizeFluidFragmentsKernel(
+__global__ void finalizeSpaceFragmentsKernel(
     uint32_t fragmentCount,
     uint32_t cellCount,
     FragmentGpu *fragments,
@@ -676,7 +676,7 @@ static bool buildDeviceFragments(
   }
 
   cudaUtils::CudaBuffer<const double4 *> deviceMoments;
-  cudaUtils::CudaBuffer<uint32_t> hasFluidBoundary;
+  cudaUtils::CudaBuffer<uint32_t> hasSpaceBoundary;
   cudaUtils::CudaBuffer<uint32_t> flags;
   cudaUtils::CudaBuffer<uint32_t> offsets;
   cudaUtils::CudaBuffer<uint32_t> phaseMap;
@@ -685,14 +685,14 @@ static bool buildDeviceFragments(
   if (!deviceMoments.allocate(modelCount) ||
       (modelCount > 0u &&
        !deviceMoments.uploadAsync(hostMoments.data(), modelCount, stream)) ||
-      !hasFluidBoundary.allocate(cellCount) ||
+      !hasSpaceBoundary.allocate(cellCount) ||
       !flags.allocate(totalPhases) ||
       !offsets.allocate(size_t(totalPhases) + 1u) ||
       !phaseMap.allocate(totalPhases) ||
       !error.allocate(2u) ||
       !rvdHost::zero(
-          hasFluidBoundary.get(), size_t(cellCount) * sizeof(uint32_t), stream,
-          "clear fluid boundaries") ||
+          hasSpaceBoundary.get(), size_t(cellCount) * sizeof(uint32_t), stream,
+          "clear space boundaries") ||
       !cudaUtils::cudaCheck(
           cudaMemsetAsync(error.get(), 0, sizeof(uint32_t), stream),
           "clear fragment error count") ||
@@ -704,23 +704,23 @@ static bool buildDeviceFragments(
 
   const DeviceKnn knn = input.seedSpatialIndex->deviceKnn();
   if (regionCount > 0u) {
-    markFluidBoundariesBaseKernel<<<
+    markSpaceBoundariesBaseKernel<<<
         rvdHost::blockCount(regionCount), rvdHost::BlockSize, 0, stream>>>(
         regionCount, cellCount, faceTopology.totalBaseFaces,
         faceTopology.devRegionFace.get(),
         faceTopology.devBaseFaces.get(), faceTopology.devRegions.get(),
-        hasFluidBoundary.get(), error.get());
+        hasSpaceBoundary.get(), error.get());
   }
   if (surfacePartition.regionCount > 0u) {
-    markFluidBoundariesSurfaceKernel<<<
+    markSpaceBoundariesSurfaceKernel<<<
         rvdHost::blockCount(surfacePartition.regionCount), rvdHost::BlockSize, 0, stream>>>(
         surfacePartition.regionCount, cellCount, surfacePartition.outputs.get(),
-        hasFluidBoundary.get(), error.get());
+        hasSpaceBoundary.get(), error.get());
   }
   markActivePhasesKernel<<<
       rvdHost::blockCount(totalPhases), rvdHost::BlockSize, 0, stream>>>(
       cellCount, modelCount, phaseCount, deviceMoments.get(),
-      hasFluidBoundary.get(), flags.get(), error.get());
+      hasSpaceBoundary.get(), flags.get(), error.get());
   if (!rvdHost::checkLaunch("launch fragment phase marking") ||
       !rvdHost::inclusiveSum(flags.get(), offsets.get() + 1u, int(totalPhases), scanScratch, stream) ||
       !cudaUtils::cudaCheck(cudaMemsetAsync(offsets.get(), 0, sizeof(uint32_t), stream), "initialize fragment offsets")) {
@@ -898,55 +898,55 @@ bool buildFragmentsAndFaces(
 
   totalBaseFragmentFaces = baseRegionCount;
   result.devFaceCount = totalFaceCount;
-  cudaUtils::CudaBuffer<double> fluidVolumes;
-  cudaUtils::CudaBuffer<double3> fluidMoments;
+  cudaUtils::CudaBuffer<double> spaceVolumes;
+  cudaUtils::CudaBuffer<double3> spaceMoments;
   cudaUtils::CudaBuffer<uint32_t> incidentCounts;
-  cudaUtils::CudaBuffer<uint32_t> fluidError;
+  cudaUtils::CudaBuffer<uint32_t> spaceError;
   const uint32_t fragmentCount = result.devFragmentCount;
   if (fragmentCount > 0u && result.devFaceCount > 0u) {
-    if (!fluidVolumes.allocate(fragmentCount) ||
-        !fluidMoments.allocate(fragmentCount) ||
+    if (!spaceVolumes.allocate(fragmentCount) ||
+        !spaceMoments.allocate(fragmentCount) ||
         !incidentCounts.allocate(fragmentCount) ||
-        !fluidError.allocate(2u) ||
+        !spaceError.allocate(2u) ||
         !rvdHost::zero(
-            fluidVolumes.get(), size_t(fragmentCount) * sizeof(double), stream,
-            "clear fluid volumes") ||
+            spaceVolumes.get(), size_t(fragmentCount) * sizeof(double), stream,
+            "clear space volumes") ||
         !rvdHost::zero(
-            fluidMoments.get(), size_t(fragmentCount) * sizeof(double3), stream,
-            "clear fluid moments") ||
+            spaceMoments.get(), size_t(fragmentCount) * sizeof(double3), stream,
+            "clear space moments") ||
         !rvdHost::zero(
             incidentCounts.get(), size_t(fragmentCount) * sizeof(uint32_t), stream,
             "clear incident counts") ||
         !cudaUtils::cudaCheck(
-            cudaMemsetAsync(fluidError.get(), 0, sizeof(uint32_t), stream),
-            "clear fluid error count") ||
+            cudaMemsetAsync(spaceError.get(), 0, sizeof(uint32_t), stream),
+            "clear space error count") ||
         !cudaUtils::cudaCheck(
-            cudaMemsetAsync(fluidError.get() + 1, 0xFF, sizeof(uint32_t), stream),
-            "clear fluid error index")) {
+            cudaMemsetAsync(spaceError.get() + 1, 0xFF, sizeof(uint32_t), stream),
+            "clear space error index")) {
       return false;
     }
     const DeviceKnn knn = input.seedSpatialIndex->deviceKnn();
-    accumulateFluidBoundaryKernel<<<
+    accumulateSpaceBoundaryKernel<<<
         rvdHost::blockCount(result.devFaceCount), rvdHost::BlockSize, 0, stream>>>(
         result.devFaceCount, fragmentCount, cellCount,
         result.devFaces.get(), result.devFragments.get(), knn.seeds,
-        fluidVolumes.get(), fluidMoments.get(), incidentCounts.get(),
-        fluidError.get());
-    finalizeFluidFragmentsKernel<<<
+        spaceVolumes.get(), spaceMoments.get(), incidentCounts.get(),
+        spaceError.get());
+    finalizeSpaceFragmentsKernel<<<
         rvdHost::blockCount(fragmentCount), rvdHost::BlockSize, 0, stream>>>(
         fragmentCount, cellCount, result.devFragments.get(), knn.seeds,
-        fluidVolumes.get(), fluidMoments.get(), incidentCounts.get(),
-        fluidError.get());
-    uint32_t hostFluidError[2] = {0u, InvalidId};
-    if (!rvdHost::checkLaunch("launch fluid finalization") ||
+        spaceVolumes.get(), spaceMoments.get(), incidentCounts.get(),
+        spaceError.get());
+    uint32_t hostSpaceError[2] = {0u, InvalidId};
+    if (!rvdHost::checkLaunch("launch space finalization") ||
         !cudaUtils::cudaCheck(
-            cudaMemcpyAsync(hostFluidError, fluidError.get(), 2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
-            "read fluid error") ||
-        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync fluid finalization")) {
+            cudaMemcpyAsync(hostSpaceError, spaceError.get(), 2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+            "read space error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync space finalization")) {
       return false;
     }
-    if (hostFluidError[0] != 0u) {
-      std::cerr << "[RVDTopology] invalid fluid fragment=" << hostFluidError[1] << std::endl;
+    if (hostSpaceError[0] != 0u) {
+      std::cerr << "[RVDTopology] invalid space fragment=" << hostSpaceError[1] << std::endl;
       return false;
     }
   }

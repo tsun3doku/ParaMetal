@@ -1,6 +1,9 @@
-#include "HeatModelRuntime.hpp"
+﻿#include "HeatModelRuntime.hpp"
 
+#include "cuda/CudaVulkanDevice.hpp"
 #include "heat/HeatSystemPlayback.hpp"
+#include "util/GeometryUtils.hpp"
+#include "vulkan/CommandBufferManager.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "vulkan/MemoryAllocator.hpp"
 #include "vulkan/VulkanBuffer.hpp"
@@ -40,41 +43,83 @@ void HeatModelRuntime::setMaterialProperties(float density, float specificHeat, 
     this->conductivity = conductivity;
 }
 
-void HeatModelRuntime::retainSurfaceBuffers(
-    VkBuffer surface,
-    VkDeviceSize surfaceOffset,
-    VkBuffer gradient,
-    VkDeviceSize gradientOffset) {
-    if (surfaceBuffer == surface && surfaceGradientBuffer == gradient) {
-        return;
+void HeatModelRuntime::clearSurfaceBuffers() {
+    if (surfaceBuffer != VK_NULL_HANDLE || surfaceGradientBuffer != VK_NULL_HANDLE) {
+        (void)vkDeviceWaitIdle(vulkanDevice.getDevice());
     }
-    releaseSurfaceBuffers();
-    surfaceBuffer = surface;
-    surfaceBufferOffset = surfaceOffset;
-    surfaceGradientBuffer = gradient;
-    surfaceGradientBufferOffset = gradientOffset;
-}
-
-void HeatModelRuntime::releaseSurfaceBuffers() {
     freeBuffer(memoryAllocator, surfaceBuffer, surfaceBufferOffset);
     freeBuffer(memoryAllocator, surfaceGradientBuffer, surfaceGradientBufferOffset);
 }
 
+bool HeatModelRuntime::allocateSurfaceBuffers(CommandPool& uploadPool) {
+    clearSurfaceBuffers();
+    const size_t vertexCount = getSurfaceVertexCount();
+    if (vertexCount == 0 || surfaceNormals.size() != vertexCount ||
+        surfaceTriangleIndices.size() < 3) {
+        return false;
+    }
+
+    const std::vector<float> vertexAreas = computeVertexAreas(surfacePositions, surfaceTriangleIndices);
+    std::vector<heat::SurfacePoint> surfacePoints(vertexCount);
+    for (size_t vertexId = 0; vertexId < vertexCount; ++vertexId) {
+        heat::SurfacePoint& surfacePoint = surfacePoints[vertexId];
+        surfacePoint.position = surfacePositions[vertexId];
+        surfacePoint.temperatureC = initialTemperatureC;
+        surfacePoint.normal = surfaceNormals[vertexId];
+        surfacePoint.vertexArea = vertexId < vertexAreas.size() ? vertexAreas[vertexId] : 0.0f;
+        surfacePoint.color = glm::vec4(1.0f);
+    }
+
+    const VkDeviceSize storageAlignment =
+        vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
+    VkBuffer newSurfaceBuffer = VK_NULL_HANDLE;
+    VkDeviceSize newSurfaceOffset = 0;
+    VkBuffer newGradientBuffer = VK_NULL_HANDLE;
+    VkDeviceSize newGradientOffset = 0;
+    if (uploadDeviceBuffer(
+            memoryAllocator,
+            uploadPool,
+            surfacePoints.data(),
+            sizeof(heat::SurfacePoint) * vertexCount,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            storageAlignment,
+            newSurfaceBuffer,
+            newSurfaceOffset) != VK_SUCCESS) {
+        return false;
+    }
+    std::vector<glm::vec4> zeroGradients(vertexCount, glm::vec4(0.0f));
+    if (uploadDeviceBuffer(
+            memoryAllocator,
+            uploadPool,
+            zeroGradients.data(),
+            sizeof(glm::vec4) * vertexCount,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            storageAlignment,
+            newGradientBuffer,
+            newGradientOffset) != VK_SUCCESS) {
+        freeBuffer(memoryAllocator, newSurfaceBuffer, newSurfaceOffset);
+        return false;
+    }
+    surfaceBuffer = newSurfaceBuffer;
+    surfaceBufferOffset = newSurfaceOffset;
+    surfaceGradientBuffer = newGradientBuffer;
+    surfaceGradientBufferOffset = newGradientOffset;
+    return true;
+}
+
 void HeatModelRuntime::cleanup() {
-    releaseSurfaceBuffers();
+    clearSurfaceBuffers();
+    clearGMLSSurfaceBuffers();
     if (playback) {
         playback->cleanup();
         playback.reset();
     }
 
-    surfaceComputeSetA = VK_NULL_HANDLE;
-    surfaceComputeSetB = VK_NULL_HANDLE;
-    surfaceGradientComputeSetA = VK_NULL_HANDLE;
-    surfaceGradientComputeSetB = VK_NULL_HANDLE;
-    surfaceHistoryComputeSetA = VK_NULL_HANDLE;
-    surfaceHistoryComputeSetB = VK_NULL_HANDLE;
-    surfaceGradientHistorySetA = VK_NULL_HANDLE;
-    surfaceGradientHistorySetB = VK_NULL_HANDLE;
+    surfaceComputeSets.fill(VK_NULL_HANDLE);
+    surfaceGradientComputeSets.fill(VK_NULL_HANDLE);
+    surfaceHistoryComputeSets.fill(VK_NULL_HANDLE);
+    surfaceGradientHistorySets.fill(VK_NULL_HANDLE);
 
     cleanupSimulationBuffers();
     initialized = false;
@@ -87,7 +132,7 @@ void HeatModelRuntime::cleanupPlayback() {
     }
 }
 
-bool HeatModelRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity) {
+bool HeatModelRuntime::initializePlayback(uint32_t frameCapacity) {
     if (simNodeCount == 0 || frameCapacity == 0) return true;
     if (!tempBufferA.isValid() || !tempBufferB.isValid()) return false;
     if (!playback) {
@@ -98,7 +143,7 @@ bool HeatModelRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator&
         playback->getNodeCount() == simNodeCount) {
         return true;
     }
-    if (!playback->initialize(device, allocator, simNodeCount, frameCapacity)) {
+    if (!playback->initialize(vulkanDevice, memoryAllocator, simNodeCount, frameCapacity)) {
         playback->cleanup();
         playback.reset();
         return false;
@@ -106,44 +151,82 @@ bool HeatModelRuntime::initializePlayback(VulkanDevice& device, MemoryAllocator&
     return true;
 }
 
-void HeatModelRuntime::setGMLSSurfaceWeights(
-    VkBuffer stencilBuffer,
-    VkDeviceSize stencilBufferOffset,
-    VkBuffer valueWeightBuffer,
-    VkDeviceSize valueWeightBufferOffset,
+bool HeatModelRuntime::allocateGMLSSurfaceBuffers(
+    size_t stencilCount,
     size_t valueWeightCount,
-    VkBuffer gradientWeightBuffer,
-    VkDeviceSize gradientWeightBufferOffset,
     size_t gradientWeightCount) {
-    gmlsSurfaceStencilBuffer = stencilBuffer;
-    gmlsSurfaceStencilBufferOffset = stencilBufferOffset;
-    gmlsSurfaceWeightBuffer = valueWeightBuffer;
-    gmlsSurfaceWeightBufferOffset = valueWeightBufferOffset;
+    clearGMLSSurfaceBuffers();
+    if (stencilCount == 0 || valueWeightCount == 0 || gradientWeightCount == 0) {
+        return false;
+    }
+    const int cudaDevice = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
+    if (cudaDevice < 0 || cudaSetDevice(cudaDevice) != cudaSuccess) {
+        return false;
+    }
+    const auto allocateMapped = [&](VulkanExternalBuffer& buffer,
+                                    CudaExternalBuffer& cudaBuffer,
+                                    size_t bytes) {
+        return buffer.initialize(
+                   vulkanDevice, VkDeviceSize(bytes),
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) &&
+            cudaBuffer.ensureMapped(buffer, cudaDevice);
+    };
+    if (!allocateMapped(gmlsStencilBuffer, cudaGmlsStencilBuffer,
+                        stencilCount * sizeof(heat::GMLSSurfaceStencil)) ||
+        !allocateMapped(gmlsValueWeightBuffer, cudaGmlsValueWeightBuffer,
+                        valueWeightCount * sizeof(gmls::GMLSValueWeight)) ||
+        !allocateMapped(gmlsGradientWeightBuffer, cudaGmlsGradientWeightBuffer,
+                        gradientWeightCount * sizeof(gmls::GMLSGradientWeight))) {
+        clearGMLSSurfaceBuffers();
+        return false;
+    }
+    gmlsStencilCount = stencilCount;
     gmlsSurfaceWeightCount = valueWeightCount;
-    gmlsSurfaceGradientWeightBuffer = gradientWeightBuffer;
-    gmlsSurfaceGradientWeightBufferOffset = gradientWeightBufferOffset;
     gmlsSurfaceGradientWeightCount = gradientWeightCount;
+    return true;
+}
+
+heat::GMLSSurfaceStencil* HeatModelRuntime::gmlsStencilDevice() const {
+    return reinterpret_cast<heat::GMLSSurfaceStencil*>(cudaGmlsStencilBuffer.getPointer());
+}
+
+gmls::GMLSValueWeight* HeatModelRuntime::gmlsValueWeightDevice() const {
+    return reinterpret_cast<gmls::GMLSValueWeight*>(cudaGmlsValueWeightBuffer.getPointer());
+}
+
+gmls::GMLSGradientWeight* HeatModelRuntime::gmlsGradientWeightDevice() const {
+    return reinterpret_cast<gmls::GMLSGradientWeight*>(
+        cudaGmlsGradientWeightBuffer.getPointer());
+}
+
+void HeatModelRuntime::clearGMLSSurfaceBuffers() {
+    if (gmlsStencilCount > 0 || gmlsSurfaceWeightCount > 0 ||
+        gmlsSurfaceGradientWeightCount > 0) {
+        (void)cudaDeviceSynchronize();
+    }
+    cudaGmlsStencilBuffer.cleanup();
+    cudaGmlsValueWeightBuffer.cleanup();
+    cudaGmlsGradientWeightBuffer.cleanup();
+    gmlsStencilBuffer.cleanup();
+    gmlsValueWeightBuffer.cleanup();
+    gmlsGradientWeightBuffer.cleanup();
+    gmlsStencilCount = 0;
+    gmlsSurfaceWeightCount = 0;
+    gmlsSurfaceGradientWeightCount = 0;
 }
 
 bool HeatModelRuntime::updateAllDescriptors(
-    VkBuffer surfaceBuffer,
-    VkDeviceSize surfaceBufferOffset,
-    VkBuffer surfaceGradientBuffer,
-    VkDeviceSize surfaceGradientBufferOffset,
     VkDescriptorSetLayout surfaceLayout,
     VkDescriptorSetLayout gradientLayout,
     VkDescriptorPool surfacePool,
-    VkBuffer playbackBuffer,
-    VkDeviceSize playbackBufferOffset,
     bool forceReallocate) {
     const size_t surfaceVertexCount = getSurfaceVertexCount();
     if (surfaceVertexCount == 0 ||
-        gmlsSurfaceStencilBuffer == VK_NULL_HANDLE ||
-        gmlsSurfaceWeightBuffer == VK_NULL_HANDLE ||
-        gmlsSurfaceGradientWeightBuffer == VK_NULL_HANDLE ||
+        gmlsStencilDevice() == nullptr ||
+        gmlsValueWeightDevice() == nullptr ||
+        gmlsGradientWeightDevice() == nullptr ||
         surfaceBuffer == VK_NULL_HANDLE ||
         surfaceGradientBuffer == VK_NULL_HANDLE ||
-        playbackBuffer == VK_NULL_HANDLE ||
         !tempBufferA.isValid() ||
         !tempBufferB.isValid() ||
         simNodeCount == 0) {
@@ -151,105 +234,112 @@ bool HeatModelRuntime::updateAllDescriptors(
     }
 
     if (forceReallocate) {
-        surfaceComputeSetA = VK_NULL_HANDLE;
-        surfaceComputeSetB = VK_NULL_HANDLE;
-        surfaceGradientComputeSetA = VK_NULL_HANDLE;
-        surfaceGradientComputeSetB = VK_NULL_HANDLE;
-        surfaceHistoryComputeSetA = VK_NULL_HANDLE;
-        surfaceHistoryComputeSetB = VK_NULL_HANDLE;
-        surfaceGradientHistorySetA = VK_NULL_HANDLE;
-        surfaceGradientHistorySetB = VK_NULL_HANDLE;
+        surfaceComputeSets.fill(VK_NULL_HANDLE);
+        surfaceGradientComputeSets.fill(VK_NULL_HANDLE);
+        surfaceHistoryComputeSets.fill(VK_NULL_HANDLE);
+        surfaceGradientHistorySets.fill(VK_NULL_HANDLE);
     }
 
-    if (surfaceComputeSetA == VK_NULL_HANDLE || surfaceComputeSetB == VK_NULL_HANDLE) {
-        std::vector<VkDescriptorSetLayout> layouts = { surfaceLayout, surfaceLayout };
-        VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 2, layouts.data()};
-        VkDescriptorSet sets[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
-        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, sets) == VK_SUCCESS) {
-            surfaceComputeSetA = sets[0];
-            surfaceComputeSetB = sets[1];
+    if (surfaceComputeSets[0] == VK_NULL_HANDLE || surfaceComputeSets[1] == VK_NULL_HANDLE) {
+        const std::array<VkDescriptorSetLayout, 2> layouts{surfaceLayout, surfaceLayout};
+        VkDescriptorSetAllocateInfo allocInfo{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 2, layouts.data()};
+        std::array<VkDescriptorSet, 2> sets{VK_NULL_HANDLE, VK_NULL_HANDLE};
+        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, sets.data()) != VK_SUCCESS) {
+            return false;
         }
+        surfaceComputeSets = sets;
     }
 
-    if (surfaceGradientComputeSetA == VK_NULL_HANDLE || surfaceGradientComputeSetB == VK_NULL_HANDLE) {
-        std::vector<VkDescriptorSetLayout> gradLayouts = { gradientLayout, gradientLayout };
-        VkDescriptorSetAllocateInfo gradAllocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 2, gradLayouts.data()};
-        VkDescriptorSet gradSets[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
-        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &gradAllocInfo, gradSets) == VK_SUCCESS) {
-            surfaceGradientComputeSetA = gradSets[0];
-            surfaceGradientComputeSetB = gradSets[1];
+    if (surfaceGradientComputeSets[0] == VK_NULL_HANDLE ||
+        surfaceGradientComputeSets[1] == VK_NULL_HANDLE) {
+        const std::array<VkDescriptorSetLayout, 2> layouts{gradientLayout, gradientLayout};
+        VkDescriptorSetAllocateInfo allocInfo{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 2, layouts.data()};
+        std::array<VkDescriptorSet, 2> sets{VK_NULL_HANDLE, VK_NULL_HANDLE};
+        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, sets.data()) != VK_SUCCESS) {
+            return false;
         }
+        surfaceGradientComputeSets = sets;
     }
 
-    if (surfaceHistoryComputeSetA == VK_NULL_HANDLE || surfaceHistoryComputeSetB == VK_NULL_HANDLE ||
-        surfaceGradientHistorySetA == VK_NULL_HANDLE || surfaceGradientHistorySetB == VK_NULL_HANDLE) {
-
-        std::vector<VkDescriptorSetLayout> historyLayouts = { surfaceLayout, surfaceLayout, gradientLayout, gradientLayout };
-        VkDescriptorSetAllocateInfo historyAllocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 4, historyLayouts.data()};
-        VkDescriptorSet historySets[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
-        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &historyAllocInfo, historySets) == VK_SUCCESS) {
-            surfaceHistoryComputeSetA = historySets[0];
-            surfaceHistoryComputeSetB = historySets[1];
-            surfaceGradientHistorySetA = historySets[2];
-            surfaceGradientHistorySetB = historySets[3];
+    if (surfaceHistoryComputeSets[0] == VK_NULL_HANDLE ||
+        surfaceHistoryComputeSets[1] == VK_NULL_HANDLE ||
+        surfaceGradientHistorySets[0] == VK_NULL_HANDLE ||
+        surfaceGradientHistorySets[1] == VK_NULL_HANDLE) {
+        const std::array<VkDescriptorSetLayout, 4> layouts{
+            surfaceLayout, surfaceLayout, gradientLayout, gradientLayout};
+        VkDescriptorSetAllocateInfo allocInfo{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, surfacePool, 4, layouts.data()};
+        std::array<VkDescriptorSet, 4> sets{
+            VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, sets.data()) != VK_SUCCESS) {
+            return false;
         }
+        surfaceHistoryComputeSets = {sets[0], sets[1]};
+        surfaceGradientHistorySets = {sets[2], sets[3]};
     }
 
-    if (surfaceComputeSetA == VK_NULL_HANDLE ||
-        surfaceGradientComputeSetA == VK_NULL_HANDLE ||
-        surfaceHistoryComputeSetA == VK_NULL_HANDLE ||
-        surfaceGradientHistorySetA == VK_NULL_HANDLE) return false;
+    if (surfaceComputeSets[0] == VK_NULL_HANDLE || surfaceComputeSets[1] == VK_NULL_HANDLE ||
+        surfaceGradientComputeSets[0] == VK_NULL_HANDLE || surfaceGradientComputeSets[1] == VK_NULL_HANDLE ||
+        surfaceHistoryComputeSets[0] == VK_NULL_HANDLE || surfaceHistoryComputeSets[1] == VK_NULL_HANDLE ||
+        surfaceGradientHistorySets[0] == VK_NULL_HANDLE || surfaceGradientHistorySets[1] == VK_NULL_HANDLE) {
+        return false;
+    }
 
-    VkDescriptorBufferInfo surfaceInfo{ surfaceBuffer, surfaceBufferOffset, sizeof(heat::SurfacePoint) * surfaceVertexCount };
-    VkDescriptorBufferInfo gradientInfo{ surfaceGradientBuffer, surfaceGradientBufferOffset, sizeof(glm::vec4) * surfaceVertexCount };
-    VkDescriptorBufferInfo playbackInfo{ playbackBuffer, playbackBufferOffset, sizeof(heat::SimPlaybackUniform) };
-    VkDescriptorBufferInfo gmlsStencilInfo{ gmlsSurfaceStencilBuffer, gmlsSurfaceStencilBufferOffset, surfaceVertexCount * sizeof(heat::GMLSSurfaceStencil) };
-    VkDescriptorBufferInfo gmlsValueWeightInfo{ gmlsSurfaceWeightBuffer, gmlsSurfaceWeightBufferOffset, gmlsSurfaceWeightCount * sizeof(heat::GMLSSurfaceWeight) };
-    VkDescriptorBufferInfo gmlsGradientWeightInfo{ gmlsSurfaceGradientWeightBuffer, gmlsSurfaceGradientWeightBufferOffset, gmlsSurfaceGradientWeightCount * sizeof(heat::GMLSSurfaceGradientWeight) };
-    
-    const VkDescriptorSet sTempSets[2] = { surfaceComputeSetA, surfaceComputeSetB };
-    const VkDescriptorSet sGradSets[2] = { surfaceGradientComputeSetA, surfaceGradientComputeSetB };
-    const VkBuffer tempBuffers[2] = { tempBufferA.getBuffer(), tempBufferB.getBuffer() };
-    const VkDeviceSize tempOffsets[2] = { 0, 0 };
+    VkDescriptorBufferInfo surfaceInfo{
+        surfaceBuffer, surfaceBufferOffset, sizeof(heat::SurfacePoint) * surfaceVertexCount};
+    VkDescriptorBufferInfo gradientInfo{
+        surfaceGradientBuffer, surfaceGradientBufferOffset, sizeof(glm::vec4) * surfaceVertexCount};
+    VkDescriptorBufferInfo gmlsStencilInfo{
+        gmlsStencilBuffer.getBuffer(), 0, gmlsStencilCount * sizeof(heat::GMLSSurfaceStencil)};
+    VkDescriptorBufferInfo gmlsValueWeightInfo{
+        gmlsValueWeightBuffer.getBuffer(), 0, gmlsSurfaceWeightCount * sizeof(gmls::GMLSValueWeight)};
+    VkDescriptorBufferInfo gmlsGradientWeightInfo{
+        gmlsGradientWeightBuffer.getBuffer(), 0,
+        gmlsSurfaceGradientWeightCount * sizeof(gmls::GMLSGradientWeight)};
+    const std::array<VkBuffer, 2> tempBuffers{tempBufferA.getBuffer(), tempBufferB.getBuffer()};
 
     for (uint32_t pass = 0; pass < 2; ++pass) {
-        VkDescriptorBufferInfo nodeTempInfo{ tempBuffers[pass], tempOffsets[pass], simNodeCount * sizeof(float) };
+        VkDescriptorBufferInfo nodeTempInfo{tempBuffers[pass], 0, simNodeCount * sizeof(float)};
+        const VkDescriptorSet surfaceSet = surfaceComputeSets[pass];
+        const VkDescriptorSet gradientSet = surfaceGradientComputeSets[pass];
+        const std::array<VkWriteDescriptorSet, 4> sTempWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, surfaceSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &nodeTempInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, surfaceSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, surfaceSet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, surfaceSet, 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr}}};
+        vkUpdateDescriptorSets(vulkanDevice.getDevice(),
+            static_cast<uint32_t>(sTempWrites.size()), sTempWrites.data(), 0, nullptr);
 
-            std::array<VkWriteDescriptorSet, 4> sTempWrites{};
-        sTempWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sTempSets[pass], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &nodeTempInfo, nullptr};
-        sTempWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sTempSets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-        sTempWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sTempSets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-        sTempWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sTempSets[pass], 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr};
-        vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(sTempWrites.size()), sTempWrites.data(), 0, nullptr);
-
-            std::array<VkWriteDescriptorSet, 5> sGradWrites{};
-        sGradWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sGradSets[pass], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &nodeTempInfo, nullptr};
-        sGradWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sGradSets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-        sGradWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sGradSets[pass], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr};
-        sGradWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sGradSets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-        sGradWrites[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sGradSets[pass], 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr};
-        vkUpdateDescriptorSets(vulkanDevice.getDevice(), 5, sGradWrites.data(), 0, nullptr);
+        const std::array<VkWriteDescriptorSet, 5> sGradWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &nodeTempInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientSet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientSet, 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr}}};
+        vkUpdateDescriptorSets(vulkanDevice.getDevice(),
+            static_cast<uint32_t>(sGradWrites.size()), sGradWrites.data(), 0, nullptr);
     }
 
-    {
-        const VkDescriptorSet historySets[2] = { surfaceHistoryComputeSetA, surfaceHistoryComputeSetB };
-        const VkDescriptorSet gradHistorySets[2] = { surfaceGradientHistorySetA, surfaceGradientHistorySetB };
-        for (uint32_t pass = 0; pass < 2; ++pass) {
-            std::array<VkWriteDescriptorSet, 3> hTempWrites{};
-            hTempWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-            hTempWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-            hTempWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySets[pass], 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr};
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(hTempWrites.size()), hTempWrites.data(), 0, nullptr);
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        const VkDescriptorSet historySet = surfaceHistoryComputeSets[pass];
+        const VkDescriptorSet gradientHistorySet = surfaceGradientHistorySets[pass];
+        const std::array<VkWriteDescriptorSet, 3> hTempWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr}}};
+        vkUpdateDescriptorSets(vulkanDevice.getDevice(),
+            static_cast<uint32_t>(hTempWrites.size()), hTempWrites.data(), 0, nullptr);
 
-            std::array<VkWriteDescriptorSet, 4> hGradWrites{};
-            hGradWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr};
-            hGradWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr};
-            hGradWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr};
-            hGradWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradHistorySets[pass], 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr};
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(hGradWrites.size()), hGradWrites.data(), 0, nullptr);
-        }
+        const std::array<VkWriteDescriptorSet, 4> hGradWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsGradientWeightInfo, nullptr}}};
+        vkUpdateDescriptorSets(vulkanDevice.getDevice(),
+            static_cast<uint32_t>(hGradWrites.size()), hGradWrites.data(), 0, nullptr);
     }
-
     return true;
 }
 
@@ -297,8 +387,8 @@ void HeatModelRuntime::cleanupSimulationBuffers() {
 
 void HeatModelRuntime::updateHistoryDescriptorOffset(uint32_t displayFrame, uint32_t currentFrame) {
     const bool useB = (currentFrame % 2) == 1;
-    const VkDescriptorSet historySet = useB ? surfaceHistoryComputeSetB : surfaceHistoryComputeSetA;
-    const VkDescriptorSet gradientSet = useB ? surfaceGradientHistorySetB : surfaceGradientHistorySetA;
+    const VkDescriptorSet historySet = surfaceHistoryComputeSets[useB ? 1u : 0u];
+    const VkDescriptorSet gradientSet = surfaceGradientHistorySets[useB ? 1u : 0u];
 
     if (historySet == VK_NULL_HANDLE ||
         gradientSet == VK_NULL_HANDLE ||

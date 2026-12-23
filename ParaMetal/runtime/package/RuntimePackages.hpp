@@ -272,6 +272,12 @@ inline uint64_t packageUpdateHash(const HeatPackage& package) {
     uint64_t hash = HashBuilder::start();
     HashBuilder::combine(hash, package.computeHash());
     HashBuilder::combine(hash, package.probeConfigHash);
+    HashBuilder::combine(
+        hash, package.display.showHeatOverlay ? 1u : 0u);
+    HashBuilder::combine(
+        hash, package.display.showFluxVectors ? 1u : 0u);
+    HashBuilder::combine(
+        hash, package.display.showFluidVolume ? 1u : 0u);
     return hash;
 }
 
@@ -279,5 +285,7 @@ inline uint64_t packageUpdateHash(const CFDPackage& package) {
     uint64_t hash = HashBuilder::start();
     HashBuilder::combine(hash, package.computeHash());
     HashBuilder::combineFloat(hash, package.targetCourant);
+    HashBuilder::combine(
+        hash, package.display.showStreamlines ? 1u : 0u);
     return hash;
 }

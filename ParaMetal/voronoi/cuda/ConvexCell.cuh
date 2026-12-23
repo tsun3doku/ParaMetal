@@ -54,7 +54,6 @@ struct ConvexCellStorageT {
     int planeNeighborIds[Limits::P];
     double planeAreas[Limits::P];
     double planeAreaAbsSums[Limits::P];
-    double3 planeMoments[Limits::P];
     uint32_t vertexCount = 0;
     uint32_t planeCount = 0;
 };
@@ -76,7 +75,6 @@ struct ConvexCell {
     uint3* vertices = nullptr;
     double* planeAreas = nullptr;
     double* planeAreaAbsSums = nullptr;
-    double3* planeMoments = nullptr;
     uint32_t planeCapacity = 0;
     uint32_t vertexCapacity = 0;
     int vertexCount = 0;
@@ -94,7 +92,6 @@ struct ConvexCell {
         vertices = storage.vertices;
         planeAreas = storage.planeAreas;
         planeAreaAbsSums = storage.planeAreaAbsSums;
-        planeMoments = storage.planeMoments;
         planeCapacity = planeLimit;
         vertexCapacity = vertexLimit;
     }
@@ -133,7 +130,6 @@ struct ConvexCell {
             target.planeNeighborIds[p] = planeNeighborIds[p];
             target.planeAreas[p] = planeAreas[p];
             target.planeAreaAbsSums[p] = planeAreaAbsSums[p];
-            if (planeMoments != nullptr) target.planeMoments[p] = planeMoments[p];
         }
         for (int v = 0; v < vertexCount; ++v) {
             target.vertices[v] = vertices[v];
@@ -145,9 +141,6 @@ struct ConvexCell {
         for (int p = 0; p < count; ++p) {
             planeAreas[p] = 0.0;
             planeAreaAbsSums[p] = 0.0;
-            if (planeMoments != nullptr) {
-                planeMoments[p] = make_double3(0.0, 0.0, 0.0);
-            }
         }
     }
 
@@ -166,9 +159,6 @@ struct ConvexCell {
             planeNeighborIds[i] = domainFaceTag(i);
             planeAreas[i] = 0.0;
             planeAreaAbsSums[i] = 0.0;
-            if (planeMoments != nullptr) {
-                planeMoments[i] = make_double3(0.0, 0.0, 0.0);
-            }
         }
 
         vertices[0] = make_uint3(2, 5, 0);
@@ -359,9 +349,6 @@ struct ConvexCell {
                     planeNeighborIds[newPlaneCount] = planeNeighborIds[p];
                     planeAreas[newPlaneCount] = planeAreas[p];
                     planeAreaAbsSums[newPlaneCount] = planeAreaAbsSums[p];
-                    if (planeMoments != nullptr) {
-                        planeMoments[newPlaneCount] = planeMoments[p];
-                    }
                     boundaryNext[p] = uint32_t(newPlaneCount);
                 } else {
                     boundaryNext[p] = uint32_t(p);
@@ -398,9 +385,6 @@ struct ConvexCell {
         planeNeighborIds[planeCount] = neighborId;
         planeAreas[planeCount] = 0.0;
         planeAreaAbsSums[planeCount] = 0.0;
-        if (planeMoments != nullptr) {
-            planeMoments[planeCount] = make_double3(0.0, 0.0, 0.0);
-        }
         ++planeCount;
         return clipLastPlane(changed);
     }
@@ -555,7 +539,6 @@ __device__ inline bool accumulatePlaneMeasures(
         uint32_t incomingEdge = startEdge;
         int visitedVertices = 2;
         double signedArea = 0.0;
-        double3 relativeMoment = make_double3(0.0, 0.0, 0.0);
         double3 currentPosition = cell.vertexPosition(cell.vertices[currentVertex]);
         while (currentVertex != startVertex && visitedVertices <= faceVertexCount) {
             const uint3 currentTriplet = cell.vertices[currentVertex];
@@ -576,12 +559,6 @@ __device__ inline bool accumulatePlaneMeasures(
                 const double3 nextOffset = sub3(nextPosition, anchor);
                 const double triangleArea = 0.5 * dot3(cross3(currentOffset, nextOffset), unitNormal);
                 signedArea += triangleArea;
-                if (cell.planeMoments != nullptr) {
-                    relativeMoment = add3(
-                        relativeMoment,
-                        mul3(add3(currentOffset, nextOffset),
-                             triangleArea / 3.0));
-                }
                 currentPosition = nextPosition;
             }
 
@@ -601,21 +578,6 @@ __device__ inline bool accumulatePlaneMeasures(
         }
         const double faceArea = fabs(signedArea);
         if (!(faceArea > 0.0)) continue;
-
-        if (cell.planeMoments != nullptr) {
-            const double orientation = signedArea < 0.0 ? -1.0 : 1.0;
-            const double3 faceMoment = add3(
-                mul3(anchor, faceArea),
-                mul3(relativeMoment, orientation));
-            if (!isfinite(faceMoment.x) ||
-                !isfinite(faceMoment.y) ||
-                !isfinite(faceMoment.z)) {
-                cell.fail(RVDStatus::NonFiniteGeometry);
-                return false;
-            }
-            cell.planeMoments[plane] = add3(
-                cell.planeMoments[plane], mul3(faceMoment, sign));
-        }
 
         cell.planeAreas[plane] += sign * faceArea;
         cell.planeAreaAbsSums[plane] += faceArea;

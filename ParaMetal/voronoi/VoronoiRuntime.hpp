@@ -29,6 +29,9 @@ public:
     const std::vector<std::vector<uint32_t>>& getGlobalRemeshTriangleIndices() const { return inGlobalRemeshTriangleIndices; }
     const std::vector<std::vector<glm::vec3>>& getGlobalRemeshSurfacePositions() const { return inGlobalRemeshSurfacePositions; }
     const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceTriangleIndices() const { return inGlobalRemeshSurfaceTriangleIndices; }
+    const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceVertexLocationTypes() const { return inGlobalRemeshSurfaceVertexLocationTypes; }
+    const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceVertexElementIds() const { return inGlobalRemeshSurfaceVertexElementIds; }
+    const std::vector<std::vector<glm::vec3>>& getGlobalRemeshSurfaceVertexBaryCoords() const { return inGlobalRemeshSurfaceVertexBaryCoords; }
     float getGlobalVolumePadding() const { return inGlobalVolumePadding; }
 
     std::vector<glm::vec4>& getSeedPositions() { return inSeedPositions; }
@@ -55,6 +58,9 @@ public:
         const std::vector<std::vector<uint32_t>>& triangleIndices,
         const std::vector<std::vector<glm::vec3>>& surfacePositions,
         const std::vector<std::vector<uint32_t>>& surfaceTriangleIndices,
+        const std::vector<std::vector<uint32_t>>& surfaceVertexLocationTypes,
+        const std::vector<std::vector<uint32_t>>& surfaceVertexElementIds,
+        const std::vector<std::vector<glm::vec3>>& surfaceVertexBaryCoords,
         float volumePadding);
 
     void cleanup();
@@ -84,6 +90,9 @@ private:
     std::vector<std::vector<uint32_t>> inGlobalRemeshTriangleIndices;
     std::vector<std::vector<glm::vec3>> inGlobalRemeshSurfacePositions;
     std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceTriangleIndices;
+    std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceVertexLocationTypes;
+    std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceVertexElementIds;
+    std::vector<std::vector<glm::vec3>> inGlobalRemeshSurfaceVertexBaryCoords;
     float inGlobalVolumePadding = 0.0f;
 
     bool voronoiReady = false;

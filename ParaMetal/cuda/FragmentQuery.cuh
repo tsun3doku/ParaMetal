@@ -50,18 +50,17 @@ __device__ inline bool pointInFace(const DeviceFragmentGeometry &g, uint32_t fac
             const uint32_t j = i + 1u < end ? i + 1u : begin;
             const double2 a = projectFacePoint(g.loopVertices[i], dropAxis);
             const double2 b = projectFacePoint(g.loopVertices[j], dropAxis);
+            const bool straddles = (a.y > p.y) != (b.y > p.y);
+            const bool boundaryCandidate =
+                p.x >= fmin(a.x, b.x) && p.x <= fmax(a.x, b.x) &&
+                p.y >= fmin(a.y, b.y) && p.y <= fmax(a.y, b.y);
+            if (!straddles && !boundaryCandidate) continue;
             const int side = orientationSign(a, b, p);
-            if (side == 0) {
-                if (p.x >= fmin(a.x, b.x) && p.x <= fmax(a.x, b.x) &&
-                    p.y >= fmin(a.y, b.y) && p.y <= fmax(a.y, b.y)) {
-                    return true;
-                }
-                continue;
-            }
-            if (a.y <= p.y) {
-                if (b.y > p.y && side > 0) inside = !inside;
-            } else {
-                if (b.y <= p.y && side < 0) inside = !inside;
+            if (side == 0 && boundaryCandidate) return true;
+            if (straddles &&
+                ((b.y > a.y && side > 0) ||
+                 (b.y < a.y && side < 0))) {
+                inside = !inside;
             }
         }
     }
@@ -106,40 +105,48 @@ __device__ inline bool pointInFragment(const DeviceFragmentGeometry &g, uint32_t
 __device__ inline bool segmentFaceIntersection(
     const DeviceFragmentGeometry &g,
     uint32_t face,
+    const double3 &normal,
     double3 start,
     double3 direction,
+    double denom,
+    double minT,
     double maxT,
     double &outT) {
-    const double3 normal = g.faceAreaVectors[face];
-    if (normal.x == 0.0 && normal.y == 0.0 && normal.z == 0.0) return false;
-    if (cudaRobust::dot3FilteredExact(normal, direction).sign == 0) return false;
-    const double denom = cudaMath::dot3(normal, direction);
     const uint32_t loopBegin = g.faceLoopOffsets[face];
     const uint32_t originIndex = g.loopVertexOffsets[loopBegin];
     const double3 origin = g.loopVertices[originIndex];
     const double t = cudaMath::dot3(normal, cudaMath::sub3(origin, start)) / denom;
-    if (!(t >= 0.0) || !(t <= maxT)) return false;
+    if (!(t >= minT) || !(t <= maxT)) return false;
     const double3 hit = cudaMath::add3(start, cudaMath::mul3(direction, t));
     if (!pointInFace(g, face, hit)) return false;
     outT = t;
     return true;
 }
 
-__device__ inline bool traceSegment(
+enum class TraceResult : uint8_t {
+    Interior,
+    Crossing,
+    Unresolved
+};
+
+__device__ inline TraceResult traceSegment(
     const DeviceFragmentGeometry &g,
     uint32_t fragment,
+    uint32_t entryFaceSide,
     double3 start,
     double3 end,
+    double minT,
     double &outT,
     uint32_t &outNeighbor,
-    uint32_t &outFaceSide) {
+    uint32_t &outExitFaceSide) {
     outT = 1.0;
     outNeighbor = InvalidFragment;
-    outFaceSide = InvalidFragment;
-    if (fragment == InvalidFragment) return false;
+    outExitFaceSide = InvalidFragment;
+    if (fragment == InvalidFragment) return TraceResult::Unresolved;
     const double3 direction = cudaMath::sub3(end, start);
     double bestT = 1.0;
     bool found = false;
+    bool unresolved = false;
     double bestAlignment = -1.0e300;
     const uint32_t begin = g.fragmentFaceOffsets[fragment];
     const uint32_t endSide = g.fragmentFaceOffsets[fragment + 1u];
@@ -148,29 +155,39 @@ __device__ inline bool traceSegment(
         const uint32_t face = sideId >> 1u;
         const double sideSign = (sideId & 1u) == 0u ? 1.0 : -1.0;
         const double3 outward = cudaMath::mul3(g.faceAreaVectors[face], sideSign);
-        if (cudaRobust::dot3FilteredExact(outward, direction).sign <= 0) continue;
+        const cudaRobust::Dot3Result projection =
+            cudaRobust::dot3FilteredExact(outward, direction);
+        if (projection.sign <= 0) continue;
+        const double denom = projection.value;
+        if (!(denom != 0.0) || !isfinite(denom)) {
+            unresolved = true;
+            continue;
+        }
         double t = 0.0;
-        if (!segmentFaceIntersection(g, face, start, direction, bestT, t)) continue;
-        if (found && t > bestT) continue;
-
+        if (sideId == entryFaceSide && minT == 0.0) {
+            t = 0.0;
+        } else if (!segmentFaceIntersection(
+                       g, face, outward, start, direction, denom,
+                       minT, bestT, t)) {
+            continue;
+        }
         const double alignment =
-            cudaMath::dot3(outward, direction) /
-            cudaMath::length3(outward);
-
+            denom / cudaMath::length3(outward);
         if (found && t == bestT) {
             if (alignment < bestAlignment) continue;
             if (alignment == bestAlignment &&
-                sideId > outFaceSide) continue;
+                sideId > outExitFaceSide) continue;
         }
 
         bestAlignment = alignment;
         bestT = t;
         found = true;
-        outFaceSide = sideId;
+        outExitFaceSide = sideId;
         outNeighbor = (sideId & 1u) == 0u ? g.faceFragmentB[face] : g.faceFragmentA[face];
     }
     outT = bestT;
-    return found;
+    if (found) return TraceResult::Crossing;
+    return unresolved ? TraceResult::Unresolved : TraceResult::Interior;
 }
 
 } // namespace fragmentQuery

@@ -39,6 +39,7 @@ bool agglomerateFragments(
     cudaUtils::CudaBuffer<uint32_t> &outCellFragmentOffsets,
     cudaUtils::CudaBuffer<uint32_t> &outCellFragments,
     uint32_t &outCellMembershipCount,
+    cudaUtils::CudaBuffer<uint32_t> &outSurfaceRegionFinalFragments,
     cudaStream_t stream = nullptr);
 
 } // namespace voronoi

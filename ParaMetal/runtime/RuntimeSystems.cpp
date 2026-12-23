@@ -140,6 +140,11 @@ void RuntimeSystems::tickFrame(float deltaTime, VkCommandBuffer commandBuffer, u
 
     reclaimRetiredGenerations();
 
+    runtimeExport.preparePending(
+        getNodeGraphController(),
+        compute.heatSystemComputeController(),
+        compute.cfdSystemComputeController());
+
     runtimeController.tick(
         deltaTime,
         frameCounter,

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "../../cuda/CudaBuffer.cuh"
+#include "RVDModelGeometry.cuh"
 
 #include <cstdint>
+#include <vector>
 
 namespace voronoi {
 
@@ -17,6 +19,7 @@ struct SurfaceRegionOutput {
   uint32_t firstVertex;
   uint32_t vertexCount;
   uint32_t contactFacing;
+  uint32_t sourceTriangleId;
 };
 
 struct SurfacePartitionDevice {
@@ -26,5 +29,34 @@ struct SurfacePartitionDevice {
   uint32_t regionCount = 0u;
   uint32_t vertexCount = 0u;
 };
+
+struct IntrinsicRegionIncidence {
+  cudaUtils::CudaBuffer<uint32_t> offsets;
+  cudaUtils::CudaBuffer<uint32_t> regionIds;
+  uint32_t vertexCount = 0u;
+  uint32_t entryCount = 0u;
+};
+
+struct SurfaceIncidenceDevice {
+  std::vector<uint32_t> runtimeModelIds;
+  std::vector<uint32_t> vertexCounts;
+  cudaUtils::CudaBuffer<uint32_t> vertexOffsets;
+  cudaUtils::CudaBuffer<uint32_t> vertexFragments;
+};
+
+bool resolveIntrinsicSurfaceRegions(
+    const std::vector<cudaGeometry::DeviceModelGeometry> &geometries,
+    const SurfacePartitionDevice &surfacePartition,
+    std::vector<IntrinsicRegionIncidence> &outIncidences,
+    cudaStream_t stream = nullptr);
+
+bool finalizeSurfaceIncidence(
+    const std::vector<IntrinsicRegionIncidence> &regionIncidences,
+    const cudaUtils::CudaBuffer<uint32_t> &regionFinalFragments,
+    uint32_t regionCount,
+    uint32_t finalFragmentCount,
+    const std::vector<uint32_t> &runtimeModelIds,
+    SurfaceIncidenceDevice &outIncidence,
+    cudaStream_t stream = nullptr);
 
 } // namespace voronoi

@@ -7,6 +7,7 @@
 #include "RVDFragments.cuh"
 #include "RVDBaseFacePartition.cuh"
 #include "RVDModelGeometry.cuh"
+#include "RVDSurfacePartition.cuh"
 #include "RVDSurfacePartition.hpp"
 #include "RVDContact.cuh"
 #include "RVDLloyd.cuh"
@@ -726,6 +727,15 @@ public:
       std::cerr << "[RVD] surface adjacency construction failed" << std::endl;
       return false;
     }
+    std::vector<IntrinsicRegionIncidence> regionIncidences;
+    if (!stage([&] {
+          return resolveIntrinsicSurfaceRegions(
+              geometries, surfacePartition, regionIncidences, stream);
+        })) {
+      std::cerr << "[RVD] intrinsic surface incidence resolution failed" << std::endl;
+      clearGpuTopology();
+      return false;
+    }
     for (auto &model : models) {
       model.devSurfaces.reset();
       model.devSurfaceNormals.reset();
@@ -760,6 +770,7 @@ public:
     const uint32_t originalBaseRegionCount = totalBaseFragmentFaces;
 
     cudaUtils::CudaBuffer<FragmentFaceGpu> fragmentFacesScratch;
+    cudaUtils::CudaBuffer<uint32_t> surfaceRegionFinalFragments;
     if (!stage([&] {
           if (!agglomerateFragments(
                   baseDomain,
@@ -782,6 +793,7 @@ public:
                   outCellFragmentOffsets,
                   outCellFragments,
                   outCellMembershipCount,
+                  surfaceRegionFinalFragments,
                   stream)) {
             std::cerr << "[RVD] fragment agglomeration failed" << std::endl;
             clearGpuTopology();
@@ -793,6 +805,27 @@ public:
       clearGpuTopology();
       return false;
     }
+    if (!stage([&] {
+          std::vector<uint32_t> runtimeModelIds;
+          runtimeModelIds.reserve(input.geometries->size());
+          for (const ModelGeometry &geometry : *input.geometries) {
+            runtimeModelIds.push_back(geometry.runtimeModelId);
+          }
+          return finalizeSurfaceIncidence(
+              regionIncidences,
+              surfaceRegionFinalFragments,
+              surfacePartition.regionCount,
+              outFragmentCount,
+              runtimeModelIds,
+              outSurfaceIncidence,
+              stream);
+        })) {
+      std::cerr << "[RVD] final surface incidence resolution failed" << std::endl;
+      clearGpuTopology();
+      return false;
+    }
+    surfaceRegionFinalFragments.reset();
+    regionIncidences.clear();
     candidate.devFragments.reset();
     candidate.devFaces.reset();
     candidate.devFaceLoopOffsets.reset();
@@ -867,6 +900,10 @@ private:
     outContactCouplingAreas.reset();
     outFragmentToSpaceIndex.reset();
     outSpaceToFragmentIndex.reset();
+    outSurfaceIncidence.runtimeModelIds.clear();
+    outSurfaceIncidence.vertexCounts.clear();
+    outSurfaceIncidence.vertexOffsets.reset();
+    outSurfaceIncidence.vertexFragments.reset();
     outFragmentCount = 0;
     outFaceCount = 0;
     outLoopCount = 0;
@@ -1234,6 +1271,7 @@ private:
   cudaUtils::CudaBuffer<double> outContactCouplingAreas;
   cudaUtils::CudaBuffer<uint32_t> outFragmentToSpaceIndex;
   cudaUtils::CudaBuffer<uint32_t> outSpaceToFragmentIndex;
+  SurfaceIncidenceDevice outSurfaceIncidence;
   uint32_t outFragmentCount = 0;
   uint32_t outFaceCount = 0;
   uint32_t outLoopCount = 0;
@@ -1358,6 +1396,22 @@ const uint32_t *RVD::fragmentToSpaceIndexCuda() const {
 
 const uint32_t *RVD::spaceToFragmentIndexCuda() const {
   return implementation->outSpaceToFragmentIndex.get();
+}
+
+const uint32_t *RVD::surfaceIncidenceVertexOffsetsCuda() const {
+  return implementation->outSurfaceIncidence.vertexOffsets.get();
+}
+
+const uint32_t *RVD::surfaceIncidenceVertexFragmentsCuda() const {
+  return implementation->outSurfaceIncidence.vertexFragments.get();
+}
+
+const std::vector<uint32_t> &RVD::surfaceIncidenceRuntimeModelIds() const {
+  return implementation->outSurfaceIncidence.runtimeModelIds;
+}
+
+const std::vector<uint32_t> &RVD::surfaceIncidenceVertexCounts() const {
+  return implementation->outSurfaceIncidence.vertexCounts;
 }
 
 uint32_t RVD::fragmentCountCuda() const {

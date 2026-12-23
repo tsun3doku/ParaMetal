@@ -9,7 +9,7 @@ namespace voronoi {
 
 constexpr double DiffusionQualityLimit = 20.0;
 constexpr double ConditionLimit = 1.0e5;
-constexpr double FluidVolumeFloorFraction = 0.1;
+constexpr double SpaceVolumeFloorFraction = 0.1;
 
 namespace {
 
@@ -115,14 +115,14 @@ __global__ void computeVolumeFloorsKernel(
     const DeviceFragment *fragments,
     const double4 *baseMoments,
     double invBaseVolumeScale,
-    double fluidVolumeFloorFraction,
+    double spaceVolumeFloorFraction,
     double *volumeFloors) {
   const uint32_t fragment = blockIdx.x * blockDim.x + threadIdx.x;
   if (fragment >= fragmentCount) return;
   const double4 moment = baseMoments[fragments[fragment].cellId];
   const double minimumFraction =
       fragments[fragment].materialId == InvalidId
-          ? fluidVolumeFloorFraction
+          ? spaceVolumeFloorFraction
           : 1.0e-4;
   volumeFloors[fragment] =
       minimumFraction * moment.w * invBaseVolumeScale / 6.0;
@@ -172,6 +172,18 @@ static __device__ inline void accumulateWeightedNormalCovariance(
   atomicAdd(&covariance[5], normal.y * normal.z * invArea);
 }
 
+static __device__ inline bool computeFragmentCentroid(
+    const DeviceFragment &fragment,
+    double3 &centroid) {
+  if (!(fragment.volume > 0.0) || !isfinite(fragment.volume)) return false;
+  const double invVolume = 1.0 / fragment.volume;
+  centroid = make_double3(
+      fragment.centroidMoment.x * invVolume,
+      fragment.centroidMoment.y * invVolume,
+      fragment.centroidMoment.z * invVolume);
+  return isfinite(centroid.x) && isfinite(centroid.y) && isfinite(centroid.z);
+}
+
 static __device__ inline double areaOverDistance(
     double area,
     const double3 &moment,
@@ -192,12 +204,53 @@ static __device__ inline double areaOverDistance(
   return area / distance;
 }
 
+static __device__ inline double areaOverDistanceBetweenCentroids(
+    double area,
+    const double3 &neighborCentroid,
+    const double3 &centroid) {
+  if (!(area > 0.0) || !isfinite(area) ||
+      !isfinite(neighborCentroid.x) || !isfinite(neighborCentroid.y) ||
+      !isfinite(neighborCentroid.z) || !isfinite(centroid.x) ||
+      !isfinite(centroid.y) || !isfinite(centroid.z)) {
+    return INFINITY;
+  }
+  const double distance = cudaMath::length3(
+      cudaMath::sub3(neighborCentroid, centroid));
+  if (!(distance > 0.0) || !isfinite(distance)) return INFINITY;
+  return area / distance;
+}
+
+static __device__ inline void accumulateSpaceFragmentFace(
+    uint32_t root,
+    uint32_t otherRoot,
+    uint32_t numFragments,
+    const FragmentFaceGpu &face,
+    const DeviceFragment *fragments,
+    double *devAreaOverDistance) {
+  if (root >= numFragments) return;
+  const DeviceFragment &fragment = fragments[root];
+  if (fragment.materialId != InvalidId) return;
+  double3 centroid;
+  if (!computeFragmentCentroid(fragment, centroid)) return;
+  double3 otherCentroid;
+  if (otherRoot < numFragments && otherRoot != root &&
+      fragments[otherRoot].materialId == InvalidId &&
+      computeFragmentCentroid(fragments[otherRoot], otherCentroid)) {
+    atomicAdd(
+        &devAreaOverDistance[root],
+        areaOverDistanceBetweenCentroids(face.area, otherCentroid, centroid));
+    return;
+  }
+  atomicAdd(&devAreaOverDistance[root],
+            areaOverDistance(face.area, face.moment, centroid));
+}
+
 static __device__ inline double fragmentQualityDeficit(
     double volume,
     double volumeFloor,
     uint32_t faceCount,
     double conditionNumber,
-    bool isFluid,
+    bool isSpace,
     double diffusionQuality) {
   double volumeDeficit = 0.0;
   if (!isfinite(volume) || !isfinite(volumeFloor) || !(volumeFloor > 0.0)) {
@@ -218,7 +271,7 @@ static __device__ inline double fragmentQualityDeficit(
   }
 
   double diffusionDeficit = 0.0;
-  if (isFluid) {
+  if (isSpace) {
     if (!isfinite(diffusionQuality)) {
       diffusionDeficit = 1.0;
     } else if (diffusionQuality > DiffusionQualityLimit) {
@@ -267,35 +320,15 @@ __global__ void accumulateFaceStatsKernel(
     atomicAdd(&devFaceCount[rootA], 1u);
     accumulateWeightedNormalCovariance(
         &devCovariance[rootA * 6], face.areaVector, face.area);
-    if (fragments[rootA].materialId == InvalidId) {
-      const double volume = fragments[rootA].volume;
-      if (volume > 0.0 && isfinite(volume)) {
-        const double invVolume = 1.0 / volume;
-        const double3 centroid = make_double3(
-            fragments[rootA].centroidMoment.x * invVolume,
-            fragments[rootA].centroidMoment.y * invVolume,
-            fragments[rootA].centroidMoment.z * invVolume);
-        atomicAdd(&devAreaOverDistance[rootA],
-                  areaOverDistance(face.area, face.moment, centroid));
-      }
-    }
+    accumulateSpaceFragmentFace(
+        rootA, rootB, numFragments, face, fragments, devAreaOverDistance);
   }
   if (rootB < numFragments && face.area > 0.0) {
     atomicAdd(&devFaceCount[rootB], 1u);
     accumulateWeightedNormalCovariance(
         &devCovariance[rootB * 6], cudaMath::mul3(face.areaVector, -1.0), face.area);
-    if (fragments[rootB].materialId == InvalidId) {
-      const double volume = fragments[rootB].volume;
-      if (volume > 0.0 && isfinite(volume)) {
-        const double invVolume = 1.0 / volume;
-        const double3 centroid = make_double3(
-            fragments[rootB].centroidMoment.x * invVolume,
-            fragments[rootB].centroidMoment.y * invVolume,
-            fragments[rootB].centroidMoment.z * invVolume);
-        atomicAdd(&devAreaOverDistance[rootB],
-                  areaOverDistance(face.area, face.moment, centroid));
-      }
-    }
+    accumulateSpaceFragmentFace(
+        rootB, rootA, numFragments, face, fragments, devAreaOverDistance);
   }
 }
 
@@ -321,11 +354,16 @@ __global__ void evaluateFragmentQualityKernel(
     fragments[idx].normalCovariance[k] = devCovariance[idx * 6 + k];
   }
   if (fragments[idx].materialId == InvalidId) {
-    if (fragments[idx].volume > 0.0 && isfinite(fragments[idx].volume)) {
+    const double referenceVolume =
+        volumeFloors[idx] / SpaceVolumeFloorFraction;
+    if (fragments[idx].volume > 0.0 && isfinite(fragments[idx].volume) &&
+        referenceVolume > 0.0 && isfinite(referenceVolume)) {
       const double sumAreaOverDistance = devAreaOverDistance[idx];
+      const double h = cbrt(referenceVolume);
       fragments[idx].diffusionQuality =
-          (isfinite(sumAreaOverDistance) && sumAreaOverDistance >= 0.0)
-              ? sumAreaOverDistance / cbrt(fragments[idx].volume)
+          (isfinite(sumAreaOverDistance) && sumAreaOverDistance >= 0.0 &&
+           isfinite(h) && h > 0.0)
+              ? h * h * sumAreaOverDistance / fragments[idx].volume
               : INFINITY;
     } else {
       fragments[idx].diffusionQuality = INFINITY;
@@ -492,9 +530,11 @@ __global__ void evaluatePairCandidatesKernel(
           ? UINT32_MAX
           : uint32_t(unionFaceCount64);
 
-  const bool isFluid = fragments[u].materialId == InvalidId;
+  const bool isSpace = fragments[u].materialId == InvalidId;
   double unionQuality = 0.0;
-  if (isFluid) {
+  double neighborWorstBefore = 0.0;
+  double neighborWorstAfter = 0.0;
+  if (isSpace) {
     const double invVolume = 1.0 / unionVolume;
     const double3 unionCentroid = make_double3(
         (fragments[u].centroidMoment.x + fragments[v].centroidMoment.x) *
@@ -511,7 +551,6 @@ __global__ void evaluatePairCandidatesKernel(
       for (uint32_t segment = segStart; segment < segEnd; ++segment) {
         const uint32_t value = halfFaceValues[segment];
         const uint32_t faceIndex = value >> 1;
-        const uint32_t side = value & 1u;
         const FragmentFaceGpu &face = faces[faceIndex];
         const uint32_t rootA = face.fragmentA < numFragments
             ? parent[face.fragmentA]
@@ -522,40 +561,99 @@ __global__ void evaluatePairCandidatesKernel(
         if ((rootA == u && rootB == v) || (rootA == v && rootB == u)) {
           continue;
         }
+        const bool sideIsU = rootA == u || rootB == u;
+        const bool sideIsV = rootA == v || rootB == v;
+        if (!sideIsU && !sideIsV) continue;
+        const uint32_t selfRoot = sideIsU ? u : v;
+        const uint32_t otherRoot = rootA == selfRoot ? rootB : rootA;
         const double area = face.area;
-        const double3 moment = face.moment;
-        sumAreaOverDistance +=
-            areaOverDistance(area, moment, unionCentroid);
+        if (!(area > 0.0) || !isfinite(area)) continue;
+        double3 otherCentroid;
+        if (otherRoot < numFragments && otherRoot != u && otherRoot != v &&
+            fragments[otherRoot].materialId == InvalidId &&
+            computeFragmentCentroid(fragments[otherRoot], otherCentroid)) {
+          sumAreaOverDistance += areaOverDistanceBetweenCentroids(
+              area, otherCentroid, unionCentroid);
+          const double neighborQuality = fragments[otherRoot].diffusionQuality;
+          double3 selfCentroid;
+          if (isfinite(neighborQuality) &&
+              computeFragmentCentroid(fragments[selfRoot], selfCentroid)) {
+            const double oldDistance = cudaMath::length3(
+                cudaMath::sub3(otherCentroid, selfCentroid));
+            const double newDistance = cudaMath::length3(
+                cudaMath::sub3(otherCentroid, unionCentroid));
+            const double neighborReferenceVolume =
+                volumeFloors[otherRoot] / SpaceVolumeFloorFraction;
+            const double neighborVolume = fragments[otherRoot].volume;
+            if (oldDistance > 0.0 && isfinite(oldDistance) &&
+                newDistance > 0.0 && isfinite(newDistance) &&
+                neighborReferenceVolume > 0.0 &&
+                isfinite(neighborReferenceVolume) &&
+                neighborVolume > 0.0 && isfinite(neighborVolume)) {
+              const double neighborH = cbrt(neighborReferenceVolume);
+              const double delta =
+                  area * (1.0 / newDistance - 1.0 / oldDistance);
+              const double neighborAfter =
+                  neighborQuality +
+                  neighborH * neighborH * delta / neighborVolume;
+              if (isfinite(neighborAfter)) {
+                neighborWorstBefore =
+                    fmax(neighborWorstBefore, neighborQuality);
+                neighborWorstAfter = fmax(neighborWorstAfter, neighborAfter);
+              }
+            }
+          }
+        } else {
+          sumAreaOverDistance +=
+              areaOverDistance(area, face.moment, unionCentroid);
+        }
       }
     }
+    const double unionReferenceVolume =
+        unionFloor / SpaceVolumeFloorFraction;
+    const double unionH = cbrt(unionReferenceVolume);
     unionQuality =
-        (isfinite(sumAreaOverDistance) && sumAreaOverDistance >= 0.0)
-            ? sumAreaOverDistance / cbrt(unionVolume)
+        (isfinite(sumAreaOverDistance) && sumAreaOverDistance >= 0.0 &&
+         unionReferenceVolume > 0.0 && isfinite(unionReferenceVolume) &&
+         isfinite(unionH) && unionH > 0.0)
+            ? unionH * unionH * sumAreaOverDistance / unionVolume
             : INFINITY;
   }
 
-  const double deficitU = fragmentQualityDeficit(
-      fragments[u].volume, volumeFloors[u],
-      fragments[u].faceCount, condU, isFluid,
-      fragments[u].diffusionQuality);
-  const double deficitV = fragmentQualityDeficit(
-      fragments[v].volume, volumeFloors[v],
-      fragments[v].faceCount, condV, isFluid,
-      fragments[v].diffusionQuality);
-  const double deficitUnion = fragmentQualityDeficit(unionVolume, unionFloor, unionFaceCount, unionCond, isFluid, unionQuality);
-  const double improvement = deficitU + deficitV - deficitUnion;
-  if (!isfinite(improvement)) return;
-
-  if (isFluid) {
+  double improvement = 0.0;
+  if (isSpace) {
     if (!isfinite(unionQuality)) return;
-    const double worstQuality = fmax(fragments[u].diffusionQuality, fragments[v].diffusionQuality);
+    const double qualityU = fragments[u].diffusionQuality;
+    const double qualityV = fragments[v].diffusionQuality;
+    const double worstQuality = fmax(qualityU, qualityV);
+    const double worstBefore = fmax(worstQuality, neighborWorstBefore);
+    const double worstAfter = fmax(unionQuality, neighborWorstAfter);
+    if (!(worstBefore > 0.0) || !isfinite(worstAfter)) return;
+    improvement = 1.0 - worstAfter / worstBefore;
     if (worstQuality > DiffusionQualityLimit) {
       if (unionQuality >= worstQuality) return;
       if (!(improvement > 0.0)) return;
-    } else if (unionQuality > DiffusionQualityLimit) {
-      return;
+    } else {
+      if (unionQuality > DiffusionQualityLimit) return;
+      if (neighborWorstAfter >
+          fmax(neighborWorstBefore, DiffusionQualityLimit)) {
+        return;
+      }
     }
+  } else {
+    const double deficitU = fragmentQualityDeficit(
+        fragments[u].volume, volumeFloors[u],
+        fragments[u].faceCount, condU, false,
+        fragments[u].diffusionQuality);
+    const double deficitV = fragmentQualityDeficit(
+        fragments[v].volume, volumeFloors[v],
+        fragments[v].faceCount, condV, false,
+        fragments[v].diffusionQuality);
+    const double deficitUnion = fragmentQualityDeficit(
+        unionVolume, unionFloor, unionFaceCount, unionCond, false, 0.0);
+    improvement = deficitU + deficitV - deficitUnion;
   }
+  if (!isfinite(improvement)) return;
 
   const uint32_t score = packCandidateScore(improvement, sharedArea);
 
@@ -1073,6 +1171,27 @@ bool publishFinalFaces(
   return rvdHost::checkLaunch("launch publishCompactedFacesKernel");
 }
 
+__global__ void mapSurfaceRegionFinalFragmentsKernel(
+    uint32_t surfaceRegionCount,
+    uint32_t baseFaceCount,
+    uint32_t faceCount,
+    const FragmentFaceGpu *faces,
+    const uint32_t *oldFragToNew,
+    uint32_t oldFragmentCount,
+    uint32_t *outRegionFragments) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= surfaceRegionCount) return;
+  uint32_t result = InvalidId;
+  const uint32_t faceIndex = baseFaceCount + region;
+  if (faceIndex < faceCount) {
+    const uint32_t oldFragment = faces[faceIndex].fragmentA;
+    if (oldFragment < oldFragmentCount) {
+      result = oldFragToNew[oldFragment];
+    }
+  }
+  outRegionFragments[region] = result;
+}
+
 __global__ void publishCompactedFragmentsKernel(
     uint32_t fragmentCount,
     const DeviceFragment *inFragments,
@@ -1151,12 +1270,14 @@ bool agglomerateFragments(
     cudaUtils::CudaBuffer<uint32_t> &outCellFragmentOffsets,
     cudaUtils::CudaBuffer<uint32_t> &outCellFragments,
     uint32_t &outCellMembershipCount,
+    cudaUtils::CudaBuffer<uint32_t> &outSurfaceRegionFinalFragments,
     cudaStream_t stream) {
   outFaceCount = 0;
   outFragmentCount = 0;
   outLoopCount = 0;
   outLoopVertexCount = 0;
   outCellMembershipCount = 0;
+  outSurfaceRegionFinalFragments.reset();
   const FragmentGpu *inputFragments = build.devFragments.get();
   const FragmentFaceGpu *inputFaces = build.devFaces.get();
   const uint32_t numFragments = build.devFragmentCount;
@@ -1226,7 +1347,7 @@ bool agglomerateFragments(
   computeVolumeFloorsKernel<<<
       rvdHost::blockCount(numFragments), rvdHost::BlockSize, 0, stream>>>(
       numFragments, devFragments.get(), baseDomain.devBaseMoments.get(),
-      baseDomain.invBaseVolumeScale, FluidVolumeFloorFraction,
+      baseDomain.invBaseVolumeScale, SpaceVolumeFloorFraction,
       devVolumeFloors.get());
   if (!rvdHost::checkLaunch("launch compute volume floors")) return false;
 
@@ -1493,6 +1614,16 @@ bool agglomerateFragments(
       numCompacted, devNewToOld.get(), inputFragments, devSeedPositions.get());
   if (!rvdHost::checkLaunch("launch compacted fragment maps")) {
     return false;
+  }
+  const uint32_t surfaceRegionCount =
+      numFaces > totalBaseFragmentFaces ? numFaces - totalBaseFragmentFaces : 0u;
+  if (surfaceRegionCount > 0u) {
+    if (!outSurfaceRegionFinalFragments.allocate(surfaceRegionCount)) return false;
+    mapSurfaceRegionFinalFragmentsKernel<<<
+        rvdHost::blockCount(surfaceRegionCount), rvdHost::BlockSize, 0, stream>>>(
+        surfaceRegionCount, totalBaseFragmentFaces, numFaces, inputFaces,
+        devOldFragToNew.get(), numFragments, outSurfaceRegionFinalFragments.get());
+    if (!rvdHost::checkLaunch("launch surface region final fragment map")) return false;
   }
 
   markKeptFacesKernel<<<rvdHost::blockCount(numFaces), rvdHost::BlockSize, 0, stream>>>(

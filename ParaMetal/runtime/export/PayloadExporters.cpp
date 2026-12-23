@@ -4,7 +4,6 @@
 #include "LineWriter.hpp"
 #include "MeshWriter.hpp"
 #include "PointWriter.hpp"
-#include "cfd/CFDSystem.hpp"
 #include "cfd/CFDSystemComputeController.hpp"
 #include "domain/GeometryData.hpp"
 #include "domain/HeatData.hpp"
@@ -237,6 +236,18 @@ class HeatContourExporter final : public PayloadExporter {
 public:
     explicit HeatContourExporter(HeatSystemComputeController* controller) : heatController(controller) {}
     uint8_t payloadType() const noexcept override { return payloadtypes::Heat; }
+    bool prepareProduct(
+        const ExportOutput& output,
+        const ExportProductKey&,
+        std::string& outError) const override {
+        const uint64_t socketKey = NodeSocketKey(output.nodeId, output.socketId).value;
+        if (!heatController ||
+            !heatController->requestSurfaceTemperatureReconstruction(socketKey)) {
+            outError = "Heat runtime is unavailable";
+            return false;
+        }
+        return true;
+    }
     void appendProducts(const ExportOutput& output, const NodeGraphController& graph,
                        std::vector<ExportProduct>& out) const override {
         const HeatData* heat = hasValue(output)
@@ -300,25 +311,33 @@ class StreamlineExporter final : public PayloadExporter {
 public:
     explicit StreamlineExporter(cfd::CFDSystemComputeController* controller) : cfdController(controller) {}
     uint8_t payloadType() const noexcept override { return payloadtypes::CFD; }
+    bool prepareProduct(
+        const ExportOutput& output,
+        const ExportProductKey&,
+        std::string& outError) const override {
+        const uint64_t socketKey = NodeSocketKey(output.nodeId, output.socketId).value;
+        if (!cfdController || !cfdController->requestStreamlineReconstruction(socketKey)) {
+            outError = "CFD runtime is unavailable";
+            return false;
+        }
+        return true;
+    }
     void appendProducts(const ExportOutput& output, const NodeGraphController&,
                        std::vector<ExportProduct>& out) const override {
         const std::string error = evaluationError(output);
         const uint64_t socketKey = NodeSocketKey(output.nodeId, output.socketId).value;
-        const cfd::CFDSystem* system = cfdController ? cfdController->getSystem(socketKey) : nullptr;
+        const bool hasRuntime = cfdController && cfdController->hasSystem(socketKey);
         ExportProduct p{};
         p.key = {output.nodeId, output.socketId, {}};
         p.labelNodeId = output.nodeId;
         p.typeName = "streamline";
         p.supportedFormats = lineFormats;
         p.defaultFormat = ExportFormat::OBJ;
-        p.available = error.empty() && hasValue(output) && system &&
-            system->streamlineVertexBuffer() != VK_NULL_HANDLE &&
-            system->streamlineVertexCount() > 0;
+        p.available = error.empty() && hasValue(output) && hasRuntime;
         if (!p.available) {
             p.unavailableReason = !error.empty() ? error
                 : !hasValue(output) ? "CFD payload is unavailable"
-                : !system ? "CFD runtime is unavailable"
-                : "CFD streamlines are unavailable";
+                : "CFD runtime is unavailable";
         }
         out.push_back(std::move(p));
     }
@@ -328,11 +347,11 @@ public:
         if (format != ExportFormat::OBJ) return {false, "CFD streamlines support OBJ only", 0};
         if (!cfdController) return {false, "CFD runtime is unavailable", 0};
         const uint64_t socketKey = NodeSocketKey(output.nodeId, output.socketId).value;
-        cfd::CFDSystem* system = cfdController->getSystem(socketKey);
-        if (!system) return {false, "CFD runtime is unavailable", 0};
         std::vector<mesh::Polyline> polylines;
         std::string error;
-        if (!system->readStreamlinePolylines(polylines, error)) return {false, error, 0};
+        if (!cfdController->readStreamlinePolylines(socketKey, polylines, error)) {
+            return {false, error, 0};
+        }
         return LineWriter::writeOBJ(path, polylines);
     }
 private:

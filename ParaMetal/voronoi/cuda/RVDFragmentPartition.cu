@@ -20,6 +20,10 @@ enum ErrorCode : uint32_t {
   ErrorContainment,
   ErrorTriangulation,
   ErrorRemap,
+  ErrorEdgeOccurrenceCount,
+  ErrorEdgeSectorWinding,
+  ErrorEdgeSectorCoincidence,
+  ErrorDuplicateEdgeSide,
 };
 
 constexpr double TwoPi = 6.283185307179586476925286766559;
@@ -583,7 +587,7 @@ __global__ void pairSectorsKernel(
   const uint32_t end = group + 1u < groupCount ? groupStarts[group + 1u] : totalOccurrences;
   const uint32_t count = end - begin;
   if (count < 2u || (count & 1u) != 0u) {
-    reportError(error, ErrorNonManifoldEdge, group);
+    reportError(error, ErrorEdgeOccurrenceCount, group);
     return;
   }
   for (uint32_t k = 0u; k < count; ++k) {
@@ -591,14 +595,18 @@ __global__ void pairSectorsKernel(
     const uint32_t next = sortedOccurrences[begin + ((k + 1u) % count)];
     const int32_t dir = atomicDirections[current];
     const int32_t nextDir = atomicDirections[next];
-    if (dir == nextDir || angleKeys[current] == angleKeys[next]) {
-      reportError(error, ErrorNonManifoldEdge, current);
+    if (dir == nextDir) {
+      reportError(error, ErrorEdgeSectorWinding, group);
+      return;
+    }
+    if (angleKeys[current] == angleKeys[next]) {
+      reportError(error, ErrorEdgeSectorCoincidence, group);
       return;
     }
     const uint32_t currentSide = atomicSideIds[current];
     for (uint32_t j = 0u; j < k; ++j) {
       if (atomicSideIds[sortedOccurrences[begin + j]] == currentSide) {
-        reportError(error, ErrorNonManifoldEdge, currentSide);
+        reportError(error, ErrorDuplicateEdgeSide, group);
         return;
       }
     }
@@ -606,7 +614,7 @@ __global__ void pairSectorsKernel(
       const uint32_t sideA = atomicSideIds[current];
       const uint32_t sideB = atomicSideIds[next];
       if (sideA == sideB) {
-        reportError(error, ErrorNonManifoldEdge, sideA);
+        reportError(error, ErrorDuplicateEdgeSide, group);
         return;
       }
       uniteRoots(sideLabels, sideA, sideB);
@@ -1243,8 +1251,7 @@ bool partitionDisconnectedFragments(
   const uint32_t faceCount = build.devFaceCount;
   const uint32_t fragmentCount = build.devFragmentCount;
   const uint32_t baseFaceCount = totalBaseFragmentFaces;
-  const uint32_t loopCount =
-      build.devLoopVertexOffsets.size() > 0u ? uint32_t(build.devLoopVertexOffsets.size()) - 1u : 0u;
+  const uint32_t loopCount = build.devLoopVertexOffsets.size() > 0u ? uint32_t(build.devLoopVertexOffsets.size()) - 1u : 0u;
   const uint32_t loopVertexCount = uint32_t(build.devLoopVertices.size());
   if (faceCount == 0u || fragmentCount == 0u) return true;
   if (faceCount > UINT32_MAX / 2u || loopCount == 0u || loopVertexCount == 0u || build.devFaces.get() == nullptr ||

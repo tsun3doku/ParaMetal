@@ -58,6 +58,9 @@ void VoronoiRuntime::invalidateMaterialization() {
     inGlobalRemeshTriangleIndices.clear();
     inGlobalRemeshSurfacePositions.clear();
     inGlobalRemeshSurfaceTriangleIndices.clear();
+    inGlobalRemeshSurfaceVertexLocationTypes.clear();
+    inGlobalRemeshSurfaceVertexElementIds.clear();
+    inGlobalRemeshSurfaceVertexBaryCoords.clear();
     inGlobalVolumePadding = 0.0f;
     clearMaterializedTopology();
 }
@@ -75,12 +78,18 @@ void VoronoiRuntime::setGlobalGeometry(
     const std::vector<std::vector<uint32_t>>& triangleIndices,
     const std::vector<std::vector<glm::vec3>>& surfacePositions,
     const std::vector<std::vector<uint32_t>>& surfaceTriangleIndices,
+    const std::vector<std::vector<uint32_t>>& surfaceVertexLocationTypes,
+    const std::vector<std::vector<uint32_t>>& surfaceVertexElementIds,
+    const std::vector<std::vector<glm::vec3>>& surfaceVertexBaryCoords,
     float volumePadding) {
     inGlobalRemeshRuntimeModelIds = runtimeModelIds;
     inGlobalRemeshPositions = positions;
     inGlobalRemeshTriangleIndices = triangleIndices;
     inGlobalRemeshSurfacePositions = surfacePositions;
     inGlobalRemeshSurfaceTriangleIndices = surfaceTriangleIndices;
+    inGlobalRemeshSurfaceVertexLocationTypes = surfaceVertexLocationTypes;
+    inGlobalRemeshSurfaceVertexElementIds = surfaceVertexElementIds;
+    inGlobalRemeshSurfaceVertexBaryCoords = surfaceVertexBaryCoords;
     inGlobalVolumePadding = volumePadding;
     voronoiReady = false;
 }

@@ -32,6 +32,9 @@ public:
     struct Config {
         float simulationDuration = 5.0f;
         bool hasFluid = false;
+        bool generateSurfaceTemperatures = false;
+        bool generateSurfaceGradients = false;
+        bool generateFluidVolume = false;
         float fluidDensity = 0.0f;
         float fluidSpecificHeat = 0.0f;
         float fluidConductivity = 0.0f;
@@ -111,6 +114,7 @@ public:
         VkBuffer fragmentIdGridBuffer = VK_NULL_HANDLE;
         VkDeviceSize fragmentIdGridBufferOffset = 0;
         std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
+        HeatDomainRuntime::DeviceTopology deviceTopology;
         std::unordered_map<uint32_t, bool> modelPrescribedTemperatureEnabledByRuntimeId;
         std::unordered_map<uint32_t, float> modelPrescribedTemperaturesCByRuntimeId;
         uint64_t computeHash = 0;
@@ -134,8 +138,14 @@ public:
     void waitIdle();
     void releaseWaits();
     bool buildProduct(uint64_t socketKey, HeatProduct& outProduct);
+    bool hasSystem(uint64_t socketKey) const;
     const HeatSystem* getSystem(uint64_t socketKey) const;
     HeatSystem* getSystem(uint64_t socketKey);
+    bool requestSurfaceTemperatureReconstruction(uint64_t socketKey);
+    bool readSurfaceTemperatures(
+        uint64_t socketKey,
+        std::vector<std::vector<float>>& temperatures,
+        std::string& outError);
     const Config* getConfig(uint64_t socketKey) const;
     uint64_t getCurrentComputeHash(uint64_t socketKey) const {
         const auto it = configuredConfigs.find(socketKey);

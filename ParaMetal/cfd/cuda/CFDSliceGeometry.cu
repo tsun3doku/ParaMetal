@@ -484,92 +484,24 @@ __global__ void sliceBuildIncidentCsrKernel(
     }
 }
 
-constexpr uint32_t SupportFrontierCapacity = 96u;
-
-__device__ inline bool sliceContainsNode(
-    const uint32_t* __restrict__ nodes,
-    uint32_t count,
-    uint32_t node) {
-    for (uint32_t i = 0u; i < count; ++i) {
-        if (nodes[i] == node) return true;
-    }
-    return false;
-}
-
-__device__ inline void sliceInsertFrontierNode(
-    uint32_t node,
-    const double3& target,
-    const float4* __restrict__ centroids,
-    uint32_t fluidNodeCount,
-    const uint32_t* __restrict__ selected,
-    uint32_t selectedCount,
-    uint32_t* __restrict__ frontier,
-    double* __restrict__ frontierDistSq,
-    uint32_t& frontierCount,
-    uint32_t* __restrict__ error) {
-    if (node >= fluidNodeCount) {
-        atomicOr(error, 1u);
-        return;
-    }
-    if (sliceContainsNode(selected, selectedCount, node) ||
-        sliceContainsNode(frontier, frontierCount, node)) {
-        return;
-    }
-    const float4 centroid = centroids[node];
-    if (!isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
-        atomicOr(error, 1u);
-        return;
-    }
-    const double dx = double(centroid.x) - target.x;
-    const double dy = double(centroid.y) - target.y;
-    const double dz = double(centroid.z) - target.z;
-    const double distanceSq = dx * dx + dy * dy + dz * dz;
-    if (!isfinite(distanceSq)) {
-        atomicOr(error, 1u);
-        return;
-    }
-    if (frontierCount < SupportFrontierCapacity) {
-        frontier[frontierCount] = node;
-        frontierDistSq[frontierCount] = distanceSq;
-        ++frontierCount;
-        return;
-    }
-    uint32_t worst = 0u;
-    for (uint32_t i = 1u; i < frontierCount; ++i) {
-        if (frontierDistSq[i] > frontierDistSq[worst] ||
-            (frontierDistSq[i] == frontierDistSq[worst] && frontier[i] > frontier[worst])) {
-            worst = i;
-        }
-    }
-    if (distanceSq < frontierDistSq[worst] ||
-        (distanceSq == frontierDistSq[worst] && node < frontier[worst])) {
-        frontier[worst] = node;
-        frontierDistSq[worst] = distanceSq;
-    }
-}
-
-__device__ inline bool sliceVisitCellNeighbors(
-    uint32_t node,
-    const double3& targetPosition,
-    const float4* __restrict__ nodeCentroids,
+__global__ void countNodeNeighborsKernel(
     uint32_t fluidNodeCount,
     uint32_t flowFaceCount,
-    const uint2* __restrict__ faceCells,
+    uint32_t totalCellIncidence,
     const uint32_t* __restrict__ cellIncidenceOffsets,
     const uint32_t* __restrict__ cellIncidenceFaces,
-    uint32_t totalCellIncidence,
-    const uint32_t* __restrict__ selected,
-    uint32_t selectedCount,
-    uint32_t* __restrict__ frontier,
-    double* __restrict__ frontierDistSq,
-    uint32_t& frontierCount,
+    const uint2* __restrict__ faceCells,
+    uint32_t* __restrict__ neighborCounts,
     uint32_t* __restrict__ error) {
+    const uint32_t node = blockIdx.x * blockDim.x + threadIdx.x;
+    if (node >= fluidNodeCount) return;
     const uint32_t begin = cellIncidenceOffsets[node];
     const uint32_t end = cellIncidenceOffsets[node + 1u];
     if (begin > end || end > totalCellIncidence) {
         atomicOr(error, 1u);
-        return false;
+        return;
     }
+    uint32_t count = 0u;
     for (uint32_t i = begin; i < end; ++i) {
         const uint32_t face = incidenceFaceIndex(cellIncidenceFaces[i]);
         if (face >= flowFaceCount) continue;
@@ -581,135 +513,54 @@ __device__ inline bool sliceVisitCellNeighbors(
             neighbor = cells.x;
         } else {
             atomicOr(error, 1u);
-            return false;
+            return;
         }
         if (neighbor >= fluidNodeCount) {
             atomicOr(error, 1u);
-            return false;
+            return;
         }
-        sliceInsertFrontierNode(
-            neighbor, targetPosition, nodeCentroids, fluidNodeCount,
-            selected, selectedCount, frontier, frontierDistSq, frontierCount, error);
+        ++count;
     }
-    return true;
+    neighborCounts[node] = count;
 }
 
-__global__ void sliceExpandVertexSupportKernel(
-    uint32_t incidentCapacity,
+__global__ void fillNodeNeighborsKernel(
     uint32_t fluidNodeCount,
     uint32_t flowFaceCount,
-    const uint32_t* __restrict__ incidentOffsets,
-    const uint32_t* __restrict__ incidentNodes,
+    uint32_t totalCellIncidence,
     const uint32_t* __restrict__ cellIncidenceOffsets,
     const uint32_t* __restrict__ cellIncidenceFaces,
     const uint2* __restrict__ faceCells,
-    const float4* __restrict__ nodeCentroids,
-    const double3* __restrict__ sharedVertexPositions,
-    uint32_t sharedVertexCount,
-    uint32_t* __restrict__ supportCounts,
-    uint32_t* __restrict__ supportTemp,
+    const uint32_t* __restrict__ adjacencyOffsets,
+    uint32_t* __restrict__ adjacencyIndices,
     uint32_t* __restrict__ error) {
-    const uint32_t target = blockIdx.x * blockDim.x + threadIdx.x;
-    if (target >= sharedVertexCount) return;
-
-    const uint32_t incidentBegin = incidentOffsets[target];
-    const uint32_t incidentEnd = incidentOffsets[target + 1u];
-    if (incidentBegin > incidentEnd || incidentEnd > incidentCapacity) {
+    const uint32_t node = blockIdx.x * blockDim.x + threadIdx.x;
+    if (node >= fluidNodeCount) return;
+    const uint32_t begin = cellIncidenceOffsets[node];
+    const uint32_t end = cellIncidenceOffsets[node + 1u];
+    if (begin > end || end > totalCellIncidence) {
         atomicOr(error, 1u);
         return;
     }
-
-    const double3 targetPosition = sharedVertexPositions[target];
-    if (!isfinite(targetPosition.x) || !isfinite(targetPosition.y) || !isfinite(targetPosition.z)) {
-        atomicOr(error, 1u);
-        return;
-    }
-
-    const uint32_t totalCellIncidence = cellIncidenceOffsets[fluidNodeCount];
-    uint32_t selected[SliceGMLSSupportTarget];
-    uint32_t selectedCount = 0u;
-    uint32_t frontier[SupportFrontierCapacity];
-    double frontierDistSq[SupportFrontierCapacity];
-    uint32_t frontierCount = 0u;
-
-    for (uint32_t i = incidentBegin; i < incidentEnd && selectedCount < SliceGMLSSupportTarget; ++i) {
-        const uint32_t node = incidentNodes[i];
-        if (node >= fluidNodeCount) {
+    uint32_t cursor = adjacencyOffsets[node];
+    for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t face = incidenceFaceIndex(cellIncidenceFaces[i]);
+        if (face >= flowFaceCount) continue;
+        const uint2 cells = faceCells[face];
+        uint32_t neighbor = InvalidIndex;
+        if (cells.x == node) {
+            neighbor = cells.y;
+        } else if (cells.y == node) {
+            neighbor = cells.x;
+        } else {
             atomicOr(error, 1u);
             return;
         }
-        if (sliceContainsNode(selected, selectedCount, node)) continue;
-        selected[selectedCount++] = node;
-    }
-    if (selectedCount == 0u) {
-        atomicOr(error, 1u);
-        return;
-    }
-
-    if (selectedCount < SliceGMLSSupportTarget) {
-        for (uint32_t i = 0u; i < selectedCount; ++i) {
-            if (!sliceVisitCellNeighbors(
-                    selected[i], targetPosition, nodeCentroids, fluidNodeCount, flowFaceCount,
-                    faceCells, cellIncidenceOffsets, cellIncidenceFaces, totalCellIncidence,
-                    selected, selectedCount, frontier, frontierDistSq, frontierCount, error)) {
-                return;
-            }
-        }
-    }
-
-    while (selectedCount < SliceGMLSSupportTarget && frontierCount > 0u) {
-        uint32_t best = 0u;
-        for (uint32_t i = 1u; i < frontierCount; ++i) {
-            if (frontierDistSq[i] < frontierDistSq[best] ||
-                (frontierDistSq[i] == frontierDistSq[best] && frontier[i] < frontier[best])) {
-                best = i;
-            }
-        }
-        const uint32_t node = frontier[best];
-        --frontierCount;
-        if (best != frontierCount) {
-            frontier[best] = frontier[frontierCount];
-            frontierDistSq[best] = frontierDistSq[frontierCount];
-        }
-        if (sliceContainsNode(selected, selectedCount, node)) continue;
-        selected[selectedCount++] = node;
-        if (selectedCount == SliceGMLSSupportTarget) break;
-
-        if (!sliceVisitCellNeighbors(
-                node, targetPosition, nodeCentroids, fluidNodeCount, flowFaceCount,
-                faceCells, cellIncidenceOffsets, cellIncidenceFaces, totalCellIncidence,
-                selected, selectedCount, frontier, frontierDistSq, frontierCount, error)) {
+        if (neighbor >= fluidNodeCount) {
+            atomicOr(error, 1u);
             return;
         }
-    }
-
-    supportCounts[target] = selectedCount;
-    const uint32_t base = target * SliceGMLSSupportTarget;
-    for (uint32_t i = 0u; i < selectedCount; ++i) {
-        supportTemp[base + i] = selected[i];
-    }
-}
-
-__global__ void sliceCompactSupportKernel(
-    uint32_t supportEntryCapacity,
-    uint32_t sharedVertexCount,
-    const uint32_t* __restrict__ supportCounts,
-    const uint32_t* __restrict__ supportOffsets,
-    const uint32_t* __restrict__ supportTemp,
-    uint32_t* __restrict__ supportNodes,
-    uint32_t* __restrict__ error) {
-    const uint32_t target = blockIdx.x * blockDim.x + threadIdx.x;
-    if (target >= sharedVertexCount) return;
-    const uint32_t count = supportCounts[target];
-    const uint32_t begin = supportOffsets[target];
-    if (count > SliceGMLSSupportTarget || begin > supportEntryCapacity ||
-        count > supportEntryCapacity - begin) {
-        atomicOr(error, 1u);
-        return;
-    }
-    const uint32_t base = target * SliceGMLSSupportTarget;
-    for (uint32_t i = 0u; i < count; ++i) {
-        supportNodes[begin + i] = supportTemp[base + i];
+        adjacencyIndices[cursor++] = neighbor;
     }
 }
 
@@ -1281,57 +1132,135 @@ bool CFDSliceMeshWorkspace::prepare(
     uniquePairCount.reset();
     uniqueScratch.reset();
 
-    cudaUtils::CudaBuffer<uint32_t> supportCounts;
-    cudaUtils::CudaBuffer<uint32_t> supportTemp;
-    if (!ws.vertexNodeOffsets.allocate(size_t(hostSharedVertexCount) + 1u) ||
-        !supportCounts.allocate(size_t(hostSharedVertexCount) + 1u) ||
-        !supportTemp.allocate(size_t(maxSupportEntries)) ||
-        !cudaUtils::cudaCheck(
-            cudaMemsetAsync(supportCounts.get(), 0,
-                            sizeof(uint32_t) * (size_t(hostSharedVertexCount) + 1u), stream),
-            "clear slice GMLS support counts")) {
+    uint32_t totalCellIncidence = 0u;
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&totalCellIncidence,
+                            input.cellIncidenceOffsets + input.fluidNodeCount,
+                            sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+            "read slice cell incidence total") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize slice cell incidence total")) {
         return false;
     }
-    const uint32_t sharedBlocks =
-        (hostSharedVertexCount + BlockSize - 1u) / BlockSize;
-    sliceExpandVertexSupportKernel<<<sharedBlocks, BlockSize, 0, stream>>>(
-        totalPoints,
+
+    const uint64_t sharedSupportEntries =
+        uint64_t(hostSharedVertexCount) * uint64_t(SliceGMLSSupportTarget);
+    if (sharedSupportEntries > UINT32_MAX) {
+        return false;
+    }
+
+    cudaUtils::CudaBuffer<uint32_t> neighborCounts;
+    cudaUtils::CudaBuffer<uint32_t> adjacencyOffsets;
+    cudaUtils::CudaBuffer<uint32_t> adjacencyIndices;
+    cudaUtils::CudaBuffer<uint32_t> supportStatus;
+    cudaUtils::CudaBuffer<uint32_t> supportError;
+    if (!neighborCounts.allocate(size_t(input.fluidNodeCount) + 1u) ||
+        !adjacencyOffsets.allocate(size_t(input.fluidNodeCount) + 1u) ||
+        !supportStatus.allocate(hostSharedVertexCount) ||
+        !supportError.allocate(1u) ||
+        !ws.vertexNodeOffsets.allocate(size_t(hostSharedVertexCount) + 1u) ||
+        !ws.supportNodes.allocate(std::max<uint32_t>(1u, uint32_t(sharedSupportEntries))) ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(neighborCounts.get(), 0,
+                            sizeof(uint32_t) * (size_t(input.fluidNodeCount) + 1u), stream),
+            "clear slice neighbor counts") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(error.get(), 0, sizeof(uint32_t), stream),
+            "clear slice neighbor error")) {
+        return false;
+    }
+
+    countNodeNeighborsKernel<<<nodeBlocks, BlockSize, 0, stream>>>(
         input.fluidNodeCount,
         input.flowFaceCount,
-        incidentOffsets.get(),
-        incidentNodes.get(),
+        totalCellIncidence,
         input.cellIncidenceOffsets,
         input.cellIncidenceFaces,
         input.faceCells,
-        reinterpret_cast<const float4*>(input.nodeCentroids),
-        ws.sharedVertexPositions.get(),
-        hostSharedVertexCount,
-        supportCounts.get(),
-        supportTemp.get(),
+        neighborCounts.get(),
         error.get());
-    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch slice GMLS support expansion")) {
+    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch slice neighbor count")) {
+        return false;
+    }
+
+    size_t adjacencyScanBytes = 0;
+    if (cub::DeviceScan::ExclusiveSum(
+            nullptr, adjacencyScanBytes, neighborCounts.get(), adjacencyOffsets.get(),
+            int(input.fluidNodeCount) + 1, stream) != cudaSuccess) {
+        return false;
+    }
+    cudaUtils::CudaBuffer<uint8_t> adjacencyScanScratch;
+    if (!adjacencyScanScratch.allocate(adjacencyScanBytes) ||
+        !cudaUtils::cudaCheck(
+            cub::DeviceScan::ExclusiveSum(
+                adjacencyScanScratch.get(), adjacencyScanBytes, neighborCounts.get(),
+                adjacencyOffsets.get(), int(input.fluidNodeCount) + 1, stream),
+            "scan slice neighbor offsets")) {
+        return false;
+    }
+
+    uint32_t hostAdjacencyCount = 0u;
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&hostAdjacencyCount,
+                            adjacencyOffsets.get() + input.fluidNodeCount,
+                            sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+            "read slice adjacency count") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize slice adjacency count")) {
+        return false;
+    }
+
+    if (!adjacencyIndices.allocate(std::max<uint32_t>(1u, hostAdjacencyCount))) {
+        return false;
+    }
+    fillNodeNeighborsKernel<<<nodeBlocks, BlockSize, 0, stream>>>(
+        input.fluidNodeCount,
+        input.flowFaceCount,
+        totalCellIncidence,
+        input.cellIncidenceOffsets,
+        input.cellIncidenceFaces,
+        input.faceCells,
+        adjacencyOffsets.get(),
+        adjacencyIndices.get(),
+        error.get());
+    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch slice neighbor fill") ||
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&hostError, error.get(), sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read slice neighbor error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize slice neighbor fill")) {
+        return false;
+    }
+    if (hostError != 0u) {
+        return false;
+    }
+
+    gmls::SupportInputs supportInputs{};
+    supportInputs.targetPositions =
+        reinterpret_cast<const glm::dvec3*>(ws.sharedVertexPositions.get());
+    supportInputs.samplePositions = input.nodeCentroids;
+    supportInputs.anchorOffsets = incidentOffsets.get();
+    supportInputs.anchorIndices = incidentNodes.get();
+    supportInputs.adjacencyOffsets = adjacencyOffsets.get();
+    supportInputs.adjacencyIndices = adjacencyIndices.get();
+    supportInputs.targetCount = hostSharedVertexCount;
+    supportInputs.sampleCount = input.fluidNodeCount;
+    supportInputs.anchorCount = totalPoints;
+    supportInputs.adjacencyCount = hostAdjacencyCount;
+    supportInputs.maxSupport = SliceGMLSSupportTarget;
+
+    gmls::SupportOutputs supportOutputs{};
+    supportOutputs.supportOffsets = ws.vertexNodeOffsets.get();
+    supportOutputs.supportIndices = ws.supportNodes.get();
+    supportOutputs.targetStatus = supportStatus.get();
+    supportOutputs.structuralError = supportError.get();
+    supportOutputs.supportCapacity = uint32_t(sharedSupportEntries);
+    if (!gmls::buildConnectedSupportCuda(supportInputs, supportOutputs, stream)) {
         return false;
     }
     incidentOffsets.reset();
     incidentNodes.reset();
-
-    size_t supportScanBytes = 0;
-    if (cub::DeviceScan::ExclusiveSum(
-            nullptr, supportScanBytes, supportCounts.get(), ws.vertexNodeOffsets.get(),
-            int(hostSharedVertexCount) + 1, stream) != cudaSuccess) {
-        return false;
-    }
-    cudaUtils::CudaBuffer<uint8_t> supportScanScratch;
-    if (!supportScanScratch.allocate(supportScanBytes)) {
-        return false;
-    }
-    if (!cudaUtils::cudaCheck(
-            cub::DeviceScan::ExclusiveSum(
-                supportScanScratch.get(), supportScanBytes, supportCounts.get(),
-                ws.vertexNodeOffsets.get(), int(hostSharedVertexCount) + 1, stream),
-            "scan slice GMLS support offsets")) {
-        return false;
-    }
+    adjacencyOffsets.reset();
+    adjacencyIndices.reset();
+    neighborCounts.reset();
 
     uint32_t hostSupportCount = 0u;
     if (!cudaUtils::cudaCheck(
@@ -1339,41 +1268,10 @@ bool CFDSliceMeshWorkspace::prepare(
                             ws.vertexNodeOffsets.get() + hostSharedVertexCount,
                             sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
             "read slice GMLS support count") ||
-        !cudaUtils::cudaCheck(
-            cudaMemcpyAsync(&hostError, error.get(), sizeof(uint32_t),
-                            cudaMemcpyDeviceToHost, stream),
-            "read slice support error") ||
         !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize slice support offsets")) {
         return false;
     }
-    supportScanScratch.reset();
-    if (hostError != 0u || uint64_t(hostSupportCount) > maxSupportEntries) {
-        return false;
-    }
-
-    if (!ws.supportNodes.allocate(std::max(1u, hostSupportCount)) ||
-        !cudaUtils::cudaCheck(
-            cudaMemsetAsync(error.get(), 0, sizeof(uint32_t), stream),
-            "clear slice support compaction error")) {
-        return false;
-    }
-    sliceCompactSupportKernel<<<sharedBlocks, BlockSize, 0, stream>>>(
-        hostSupportCount,
-        hostSharedVertexCount,
-        supportCounts.get(),
-        ws.vertexNodeOffsets.get(),
-        supportTemp.get(),
-        ws.supportNodes.get(),
-        error.get());
-    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch slice GMLS support compaction") ||
-        !cudaUtils::cudaCheck(
-            cudaMemcpyAsync(&hostError, error.get(), sizeof(uint32_t),
-                            cudaMemcpyDeviceToHost, stream),
-            "read slice support compaction error") ||
-        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize slice support compaction")) {
-        return false;
-    }
-    if (hostError != 0u) {
+    if (hostSupportCount == 0u || uint64_t(hostSupportCount) > sharedSupportEntries) {
         return false;
     }
 

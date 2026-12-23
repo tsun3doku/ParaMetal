@@ -43,7 +43,10 @@ enum class BaseFaceTopologyError : uint32_t {
   MissingReciprocal,
   NonFiniteReciprocalArea,
   NonReciprocalActivity,
-  AreaMismatch,
+  FaceVertexCountMismatch,
+  FaceVertexMembershipMismatch,
+  FaceEdgeMismatch,
+  InvalidFaceMeasure,
   NormalNotAntiparallel,
   OffsetMismatch,
 };
@@ -57,7 +60,10 @@ inline const char *baseFaceTopologyErrorName(uint32_t code) {
   case BaseFaceTopologyError::MissingReciprocal: return "MissingReciprocal";
   case BaseFaceTopologyError::NonFiniteReciprocalArea: return "NonFiniteReciprocalArea";
   case BaseFaceTopologyError::NonReciprocalActivity: return "NonReciprocalActivity";
-  case BaseFaceTopologyError::AreaMismatch: return "AreaMismatch";
+  case BaseFaceTopologyError::FaceVertexCountMismatch: return "FaceVertexCountMismatch";
+  case BaseFaceTopologyError::FaceVertexMembershipMismatch: return "FaceVertexMembershipMismatch";
+  case BaseFaceTopologyError::FaceEdgeMismatch: return "FaceEdgeMismatch";
+  case BaseFaceTopologyError::InvalidFaceMeasure: return "InvalidFaceMeasure";
   case BaseFaceTopologyError::NormalNotAntiparallel: return "NormalNotAntiparallel";
   case BaseFaceTopologyError::OffsetMismatch: return "OffsetMismatch";
   default: return "Unknown";

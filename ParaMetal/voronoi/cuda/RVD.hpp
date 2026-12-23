@@ -39,6 +39,10 @@ struct ModelGeometry {
   const std::vector<glm::vec3> *positions = nullptr;
   const std::vector<uint32_t> *indices = nullptr;
   uint32_t voxelResolution = 128;
+  const std::vector<glm::vec3> *intrinsicSurfacePositions = nullptr;
+  const std::vector<uint32_t> *intrinsicLocationTypes = nullptr;
+  const std::vector<uint32_t> *intrinsicElementIds = nullptr;
+  const std::vector<glm::vec3> *intrinsicBaryCoords = nullptr;
 };
 
 struct RVDInput {
@@ -105,6 +109,10 @@ public:
 
   const uint32_t *fragmentToSpaceIndexCuda() const;
   const uint32_t *spaceToFragmentIndexCuda() const;
+  const uint32_t *surfaceIncidenceVertexOffsetsCuda() const;
+  const uint32_t *surfaceIncidenceVertexFragmentsCuda() const;
+  const std::vector<uint32_t> &surfaceIncidenceRuntimeModelIds() const;
+  const std::vector<uint32_t> &surfaceIncidenceVertexCounts() const;
   uint32_t fragmentCountCuda() const;
   uint32_t faceCountCuda() const;
   uint32_t loopCountCuda() const;

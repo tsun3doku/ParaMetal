@@ -59,23 +59,23 @@ __global__ void buildFragmentIdGridKernel(
         return;
     }
 
-    uint32_t fluidFragment = InvalidFragmentId;
+    uint32_t spaceFragment = InvalidFragmentId;
     bool insideSolid = false;
     for (uint32_t entry = begin; entry < end; ++entry) {
         const uint32_t fragment = cellFragments[entry];
         if (!fragmentQuery::pointInFragment(geometry, fragment, point)) continue;
         if (fragmentOwnerModelIds[fragment] == 0xffffffffu) {
-            if (fluidFragment != InvalidFragmentId) {
+            if (spaceFragment != InvalidFragmentId) {
                 outFragmentIds[index] = InvalidFragmentId;
                 return;
             }
-            fluidFragment = fragment;
+            spaceFragment = fragment;
         } else {
             insideSolid = true;
         }
     }
-    outFragmentIds[index] = fluidFragment != InvalidFragmentId
-        ? fluidFragment
+    outFragmentIds[index] = spaceFragment != InvalidFragmentId
+        ? spaceFragment
         : (insideSolid ? SolidFragmentId : InvalidFragmentId);
 }
 

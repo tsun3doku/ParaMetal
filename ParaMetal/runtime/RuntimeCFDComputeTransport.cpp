@@ -118,6 +118,7 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
     outConfig.pressureIterations = package.pressureIterations;
     outConfig.pressureTolerance = package.pressureTolerance;
     outConfig.simulationDuration = package.simulationDuration;
+    outConfig.generateStreamlines = package.display.showStreamlines;
     outConfig.timeScheme = package.timeScheme;
     outConfig.momentumFlux = package.momentumFlux;
     outConfig.viscosityModel = package.viscosityModel;

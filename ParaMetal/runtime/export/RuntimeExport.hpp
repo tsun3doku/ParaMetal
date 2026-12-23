@@ -7,7 +7,6 @@
 
 class NodeGraphController;
 class HeatSystemComputeController;
-class ExporterRegistry;
 namespace cfd { class CFDSystemComputeController; }
 
 struct ExportProductsReply {
@@ -22,6 +21,10 @@ class RuntimeExport {
 public:
     void request(int nodeId);
     void requestExportProducts(int nodeId, uint64_t requestId, uint64_t graphRevision);
+    void preparePending(
+        NodeGraphController* graph,
+        HeatSystemComputeController* heatController,
+        cfd::CFDSystemComputeController* cfdController);
     void processPending(
         NodeGraphController* graph,
         HeatSystemComputeController* heatController,

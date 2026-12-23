@@ -69,6 +69,9 @@ Rectangle {
                         flickDeceleration: 4000
                         maximumFlickVelocity: 1200
                         model: root.nodeInspector
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                        }
 
                         WheelHandler {
                             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -76,9 +79,10 @@ Rectangle {
                                 const step = event.pixelDelta.y !== 0
                                     ? event.pixelDelta.y
                                     : event.angleDelta.y * 0.35
-                                const maxY = Math.max(0,
+                                const minY = inspectorPanels.originY
+                                const maxY = minY + Math.max(0,
                                     inspectorPanels.contentHeight - inspectorPanels.height)
-                                inspectorPanels.contentY = Math.max(0,
+                                inspectorPanels.contentY = Math.max(minY,
                                     Math.min(maxY, inspectorPanels.contentY - step))
                                 event.accepted = true
                             }

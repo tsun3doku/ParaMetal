@@ -21,7 +21,6 @@ public:
         Rebuild,
     };
 
-    // Evaluate/compile/apply/publish is one ordered node transaction.
     bool executeNode(
         const NodeGraphState& graph,
         const NodeGraphNode& node,

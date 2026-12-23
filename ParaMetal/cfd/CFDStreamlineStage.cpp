@@ -1,5 +1,6 @@
 #include "CFDStreamlineStage.hpp"
 
+#include "CFDRuntime.hpp"
 #include "../cuda/CudaCheck.cuh"
 #include "vulkan/VulkanDevice.hpp"
 
@@ -18,20 +19,66 @@ void CFDStreamlineStage::cleanup() {
     outputMapping.cleanup();
     outputExternal.cleanup();
     outputSize = 0;
-    seedCount = 0;
+    d_seeds.reset();
+    d_seedFragments.reset();
+    seedCountValue = 0;
+    seedStepLength = 0.0f;
 }
 
-bool CFDStreamlineStage::initialize(uint32_t seeds, int cudaDevice) {
+bool CFDStreamlineStage::buildSeeds(
+    cfd::CFDRuntime& runtime,
+    int cudaDevice,
+    const uint32_t* boundaryFaceIndices,
+    const uint32_t* faceFragmentA,
+    const uint32_t* faceDomainFaces,
+    const double* faceAreas,
+    const glm::dvec3* faceAreaVectors,
+    const glm::dvec3* faceMoments,
+    const uint32_t* boundaryTypesHost,
+    uint32_t boundaryFaceCount,
+    uint32_t boundaryTypeCount,
+    const fragmentQuery::DeviceFragmentGeometry& geometry,
+    cudaStream_t stream) {
     cleanup();
-    if (seeds == 0u) {
-        return false;
+    if (boundaryFaceCount > 0u) {
+        if (!d_seeds.allocate(boundaryFaceCount) ||
+            !d_seedFragments.allocate(boundaryFaceCount)) {
+            cleanup();
+            return false;
+        }
     }
-    if (!createOutputBuffer(seeds, cudaDevice)) {
+    uint32_t builtSeedCount = 0u;
+    float builtStepLength = 0.0f;
+    if (!runtime.buildStreamlineSeeds(
+            boundaryFaceIndices,
+            faceFragmentA,
+            faceDomainFaces,
+            faceAreas,
+            faceAreaVectors,
+            faceMoments,
+            boundaryTypesHost,
+            boundaryFaceCount,
+            boundaryTypeCount,
+            d_seeds.get(),
+            boundaryFaceCount,
+            builtSeedCount,
+            builtStepLength,
+            geometry,
+            d_seedFragments.get(),
+            stream) ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync streamline seeds")) {
         cleanup();
         return false;
     }
-    seedCount = seeds;
-    ready = true;
+    seedCountValue = builtSeedCount;
+    seedStepLength = builtStepLength;
+    if (seedCountValue > 0u && d_seeds.get() != nullptr && d_seedFragments.get() != nullptr) {
+        if (!createOutputBuffer(seedCountValue, cudaDevice)) {
+            std::cerr << "[CFDStreamlineStage] Streamline output unavailable; streamlines disabled"
+                      << std::endl;
+            cleanup();
+        }
+    }
     return true;
 }
 
@@ -54,6 +101,7 @@ bool CFDStreamlineStage::createOutputBuffer(uint32_t seeds, int cudaDevice) {
         return false;
     }
     outputSize = bytes;
+    ready = true;
     return true;
 }
 

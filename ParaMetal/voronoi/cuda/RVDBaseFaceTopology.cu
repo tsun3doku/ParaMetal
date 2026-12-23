@@ -27,9 +27,7 @@ __global__ void classifyAndVerifyBasePlanesKernel(
     DeviceBaseCells baseCells,
     const uint32_t *cellPlaneOffsets,
     uint32_t cellCount,
-    double invBaseScale,
     double invBaseAreaScale,
-    double facetFloor,
     uint32_t *faceFlags,
     uint32_t *reciprocalSlots,
     RvdPackedError *packedError) {
@@ -39,7 +37,6 @@ __global__ void classifyAndVerifyBasePlanesKernel(
   const BaseCellArrays cellStateA = resolveBaseCell(baseCells, cellA);
   const uint32_t countA = cellStateA.planeCount;
   const uint32_t offsetA = cellPlaneOffsets[cellA];
-  const double tol = facetFloor;
 
   for (uint32_t localPlaneA = 0; localPlaneA < countA; ++localPlaneA) {
     const uint32_t slotA = offsetA + localPlaneA;
@@ -50,7 +47,7 @@ __global__ void classifyAndVerifyBasePlanesKernel(
     const double canonicalAreaA = double(cellStateA.planeAreas[localPlaneA]);
     const double areaA = canonicalAreaA * invBaseAreaScale;
 
-    if (!isfinite(areaA)) {
+    if (!isfinite(areaA) || areaA < 0.0) {
       reportTopologyError(packedError, BaseFaceTopologyError::NonFiniteArea, cellA);
       return;
     }
@@ -62,7 +59,7 @@ __global__ void classifyAndVerifyBasePlanesKernel(
         return;
       }
 
-      if (areaA > tol) {
+      if (areaA > 0.0) {
         faceFlags[slotA] = 1;
         reciprocalSlots[slotA] = InvalidId;
       }
@@ -89,7 +86,7 @@ __global__ void classifyAndVerifyBasePlanesKernel(
     }
 
     if (localPlaneB == InvalidId) {
-      if (areaA <= tol) continue;
+      if (areaA == 0.0) continue;
       reportTopologyError(packedError, BaseFaceTopologyError::MissingReciprocal, cellA);
       return;
     }
@@ -98,26 +95,18 @@ __global__ void classifyAndVerifyBasePlanesKernel(
     const double areaB = canonicalAreaB * invBaseAreaScale;
     const double4 planeB = cellStateB.planes[localPlaneB];
 
-    if (!isfinite(areaB)) {
+    if (!isfinite(areaB) || areaB < 0.0) {
       reportTopologyError(packedError, BaseFaceTopologyError::NonFiniteReciprocalArea, cellA);
       return;
     }
 
-    const bool activeA = areaA > tol;
-    const bool activeB = areaB > tol;
+    const bool activeA = areaA > 0.0;
+    const bool activeB = areaB > 0.0;
 
     if (!activeA && !activeB) continue;
 
     if (activeA != activeB) {
       reportTopologyError(packedError, BaseFaceTopologyError::NonReciprocalActivity, cellA);
-      return;
-    }
-
-    const double maxA = fmax(areaA, areaB);
-    const double areaDiff = fabs(areaA - areaB);
-    const double areaTolerance = fmax(tol, 1e-8 * maxA);
-    if (areaDiff > areaTolerance) {
-      reportTopologyError(packedError, BaseFaceTopologyError::AreaMismatch, cellA);
       return;
     }
 
@@ -183,78 +172,74 @@ __global__ void buildBaseFaceMeasuresKernel(
     uint32_t faceCount,
     DeviceBaseCells baseCells,
     const uint32_t *cellPlaneOffsets,
-    double invBaseAreaScale,
-    double invBaseScale,
-    double3 domainMin,
-    BaseFaceMeasure *outMeasures) {
+    const uint32_t *faceVertexOffsets,
+    const double3 *faceVertices,
+    BaseFaceMeasure *outMeasures,
+    RvdPackedError *packedError) {
   const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
   if (faceId >= faceCount) return;
 
+  BaseFaceMeasure measure{};
   const BaseFace &face = baseFaces[faceId];
   const BaseCellArrays cellA = resolveBaseCell(baseCells, face.cellA);
   const uint32_t lpA = face.slotA - cellPlaneOffsets[face.cellA];
-  const double canAreaA = double(cellA.planeAreas[lpA]);
-  const double areaA = canAreaA * invBaseAreaScale;
-  const double3 canMomA = cellA.planeMoments[lpA];
-  const double momentScale = invBaseAreaScale * invBaseScale;
-  const double3 momentA = make_double3(
-      domainMin.x * areaA + canMomA.x * momentScale,
-      domainMin.y * areaA + canMomA.y * momentScale,
-      domainMin.z * areaA + canMomA.z * momentScale);
+  const uint32_t begin = faceVertexOffsets[faceId];
+  const uint32_t end = faceVertexOffsets[faceId + 1u];
+  const uint32_t count = end - begin;
+  if (count < 3u) {
+    outMeasures[faceId] = measure;
+    reportTopologyError(packedError, BaseFaceTopologyError::InvalidFaceMeasure, faceId);
+    return;
+  }
 
   const double4 facePlane = cellA.planes[lpA];
   const double normalLength = sqrt(
       double(facePlane.x) * double(facePlane.x) +
       double(facePlane.y) * double(facePlane.y) +
       double(facePlane.z) * double(facePlane.z));
-  const double3 normal = normalLength > 0.0
-      ? make_double3(
-            double(facePlane.x) / normalLength,
-            double(facePlane.y) / normalLength,
-            double(facePlane.z) / normalLength)
-      : make_double3(0.0, 0.0, 0.0);
+  if (!(normalLength > 0.0) || !isfinite(normalLength)) {
+    outMeasures[faceId] = measure;
+    reportTopologyError(packedError, BaseFaceTopologyError::InvalidFaceMeasure, faceId);
+    return;
+  }
+  const double3 outward = make_double3(
+      -double(facePlane.x) / normalLength,
+      -double(facePlane.y) / normalLength,
+      -double(facePlane.z) / normalLength);
 
-  const double absAreaA = cellA.planeAreaAbsSums != nullptr
-      ? double(cellA.planeAreaAbsSums[lpA]) * invBaseAreaScale
-      : fabs(areaA);
-  double areaError = 256.0 * DBL_EPSILON * absAreaA;
-  const bool validA = areaA > 0.0 && isfinite(areaA) &&
-      isfinite(momentA.x) && isfinite(momentA.y) && isfinite(momentA.z) &&
-      normalLength > 0.0 && isfinite(normalLength);
-
-  double area = areaA;
-  double3 moment = momentA;
-  bool valid = validA;
-
-  if (face.cellB != InvalidId) {
-    const BaseCellArrays cellB = resolveBaseCell(baseCells, face.cellB);
-    const uint32_t lpB = face.slotB - cellPlaneOffsets[face.cellB];
-    const double areaB = double(cellB.planeAreas[lpB]) * invBaseAreaScale;
-    const double3 canMomB = cellB.planeMoments[lpB];
-    const double3 momentB = make_double3(
-        domainMin.x * areaB + canMomB.x * momentScale,
-        domainMin.y * areaB + canMomB.y * momentScale,
-        domainMin.z * areaB + canMomB.z * momentScale);
-    const double absAreaB = cellB.planeAreaAbsSums != nullptr
-        ? double(cellB.planeAreaAbsSums[lpB]) * invBaseAreaScale
-        : fabs(areaB);
-    areaError += 256.0 * DBL_EPSILON * absAreaB;
-
-    const bool validB = areaB > 0.0 && isfinite(areaB) && isfinite(momentB.x) && isfinite(momentB.y) && isfinite(momentB.z);
-
-    valid = validA || validB;
-    if (!validA && validB) {
-      area = areaB;
-      moment = momentB;
-    }
+  const double3 reference = faceVertices[begin];
+  double3 areaVector = make_double3(0.0, 0.0, 0.0);
+  double3 relativeMoment = make_double3(0.0, 0.0, 0.0);
+  double absoluteArea = 0.0;
+  for (uint32_t i = 0u; i < count; ++i) {
+    const double3 a = cudaMath::sub3(faceVertices[begin + i], reference);
+    const double3 b = cudaMath::sub3(
+        faceVertices[begin + ((i + 1u) % count)], reference);
+    const double3 spanned = cudaMath::cross3(a, b);
+    const double projected = cudaMath::dot3(spanned, outward);
+    areaVector = cudaMath::add3(
+        areaVector, cudaMath::mul3(spanned, 0.5));
+    relativeMoment = cudaMath::add3(
+        relativeMoment,
+        cudaMath::mul3(cudaMath::add3(a, b), projected / 6.0));
+    absoluteArea += fabs(projected) * 0.5;
+  }
+  const double area = cudaMath::dot3(areaVector, outward);
+  const double3 moment = cudaMath::add3(
+      cudaMath::mul3(reference, area), relativeMoment);
+  if (!(area > 0.0) || !isfinite(area) ||
+      !isfinite(moment.x) || !isfinite(moment.y) ||
+      !isfinite(moment.z) || !isfinite(absoluteArea)) {
+    outMeasures[faceId] = measure;
+    reportTopologyError(packedError, BaseFaceTopologyError::InvalidFaceMeasure, faceId);
+    return;
   }
 
-  BaseFaceMeasure measure{};
   measure.area = area;
-  measure.areaError = areaError;
+  measure.areaError = 256.0 * DBL_EPSILON * absoluteArea;
   measure.moment = moment;
-  measure.normal = make_double3(-normal.x, -normal.y, -normal.z);
-  measure.valid = valid ? 1u : 0u;
+  measure.normal = outward;
+  measure.valid = 1u;
   outMeasures[faceId] = measure;
 }
 
@@ -285,6 +270,127 @@ __global__ void countBaseFacePolygonVerticesKernel(
   vertexCounts[faceId] = count;
 }
 
+__device__ inline bool vertexOnPlane(
+    uint3 triplet,
+    uint32_t localPlane) {
+  return triplet.x == localPlane ||
+         triplet.y == localPlane ||
+         triplet.z == localPlane;
+}
+
+constexpr uint32_t MaxFaceLoopVertices = RVDOverflowVertexCount;
+
+__device__ inline bool buildFaceLoop(
+    const BaseCellArrays &cell,
+    uint32_t localPlane,
+    uint32_t cellVertexOffset,
+    const uint32_t *cellVertexIds,
+    uint32_t *loop,
+    uint32_t capacity,
+    uint32_t &count) {
+  count = 0u;
+  if (cell.planeCount == 0u ||
+      cell.planeCount > RVDOverflowPlaneCount ||
+      localPlane >= cell.planeCount ||
+      capacity == 0u) {
+    return false;
+  }
+  uint32_t boundaryNext[RVDOverflowPlaneCount];
+  for (uint32_t p = 0u; p < cell.planeCount; ++p) {
+    boundaryNext[p] = 0u;
+  }
+
+  int startVertex = -1;
+  uint32_t lowestId = InvalidId;
+  uint32_t faceVertexCount = 0u;
+  for (int v = 0; v < cell.vertexCount; ++v) {
+    const uint3 triplet = cell.vertices[v];
+    if (!vertexOnPlane(triplet, localPlane)) continue;
+    if (triplet.x >= cell.planeCount || triplet.y >= cell.planeCount ||
+        triplet.z >= cell.planeCount ||
+        triplet.x == triplet.y || triplet.x == triplet.z ||
+        triplet.y == triplet.z) {
+      return false;
+    }
+    const uint32_t id = cellVertexIds[cellVertexOffset + uint32_t(v)];
+    if (id < lowestId) {
+      lowestId = id;
+      startVertex = v;
+    }
+    ++faceVertexCount;
+    const uint32_t planes[3] = {triplet.x, triplet.y, triplet.z};
+    for (uint32_t k = 0u; k < 3u; ++k) {
+      const uint32_t edge = planes[k];
+      if (edge == localPlane) continue;
+      if (!rvdDevice::registerFaceEdge(
+              boundaryNext[edge], uint32_t(v))) {
+        return false;
+      }
+    }
+  }
+  if (faceVertexCount < 3u || faceVertexCount > capacity || startVertex < 0) {
+    return false;
+  }
+
+  rvdDevice::ConvexCell view{};
+  view.planes = const_cast<double4 *>(cell.planes);
+  view.boundaryNext = boundaryNext;
+  view.planeCount = int(cell.planeCount);
+
+  const uint3 startTriplet = cell.vertices[startVertex];
+  const uint32_t startEdge = startTriplet.x != localPlane
+      ? startTriplet.x
+      : (startTriplet.y != localPlane ? startTriplet.y : startTriplet.z);
+  if (startEdge == InvalidId || startEdge == localPlane) return false;
+  int currentVertex = rvdDevice::findFaceEdgeNeighbor(
+      view, startEdge, startVertex);
+  if (currentVertex < 0) return false;
+
+  const double3 reference = view.vertexPosition(startTriplet);
+  double3 previousRelative = make_double3(0.0, 0.0, 0.0);
+  double3 areaVector = make_double3(0.0, 0.0, 0.0);
+  loop[0] = lowestId;
+  count = 1u;
+  uint32_t incomingEdge = startEdge;
+  while (currentVertex != startVertex) {
+    if (count >= capacity || count >= faceVertexCount) return false;
+    const uint32_t id = cellVertexIds[cellVertexOffset + uint32_t(currentVertex)];
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (loop[i] == id) return false;
+    }
+    const double3 position = view.vertexPosition(cell.vertices[currentVertex]);
+    const double3 relative = cudaMath::sub3(position, reference);
+    areaVector = cudaMath::add3(
+        areaVector, cudaMath::cross3(previousRelative, relative));
+    previousRelative = relative;
+    loop[count++] = id;
+
+    const uint3 currentTriplet = cell.vertices[currentVertex];
+    const uint32_t outgoingEdge = rvdDevice::otherFacePlane(
+        currentTriplet, localPlane, incomingEdge);
+    if (outgoingEdge == InvalidId || outgoingEdge == localPlane) return false;
+    const int nextVertex = rvdDevice::findFaceEdgeNeighbor(
+        view, outgoingEdge, currentVertex);
+    if (nextVertex < 0) return false;
+    incomingEdge = outgoingEdge;
+    currentVertex = nextVertex;
+  }
+  if (count != faceVertexCount) return false;
+
+  const double4 facePlane = cell.planes[localPlane];
+  const double3 outward =
+      make_double3(-facePlane.x, -facePlane.y, -facePlane.z);
+  const double signedArea = cudaMath::dot3(areaVector, outward);
+  if (!isfinite(signedArea) || !(fabs(signedArea) > 0.0)) return false;
+  if (signedArea < 0.0) {
+    for (uint32_t i = 1u, j = count - 1u; i < j; ++i, --j) {
+      const uint32_t temp = loop[i];
+      loop[i] = loop[j];
+      loop[j] = temp;
+    }
+  }
+  return true;
+}
 __global__ void emitBaseFacePolygonVerticesKernel(
     const BaseFace *baseFaces,
     uint32_t faceCount,
@@ -295,7 +401,8 @@ __global__ void emitBaseFacePolygonVerticesKernel(
     const double3 *uniqueVertexPositions,
     const uint32_t *faceVertexOffsets,
     double3 *outVertices,
-    uint32_t *outVertexIds) {
+    uint32_t *outVertexIds,
+    RvdPackedError *packedError) {
   const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
   if (faceId >= faceCount) return;
 
@@ -304,17 +411,64 @@ __global__ void emitBaseFacePolygonVerticesKernel(
   const uint32_t localPlane = face.slotA - cellPlaneOffsets[face.cellA];
   const uint32_t cellVOffset = cellVertexOffsets[face.cellA];
 
-  uint32_t dst = faceVertexOffsets[faceId];
-  for (uint32_t v = 0; v < cell.vertexCount; ++v) {
-    const uint3 triplet = cell.vertices[v];
-    if (triplet.x != localPlane && triplet.y != localPlane && triplet.z != localPlane) {
-      continue;
+  uint32_t loopA[MaxFaceLoopVertices];
+  uint32_t countA = 0u;
+  if (!buildFaceLoop(
+          cell, localPlane, cellVOffset, cellVertexIds,
+          loopA, MaxFaceLoopVertices, countA)) {
+    reportTopologyError(
+        packedError, BaseFaceTopologyError::FaceEdgeMismatch, faceId);
+    return;
+  }
+  if (countA < 3u) {
+    reportTopologyError(
+        packedError, BaseFaceTopologyError::FaceVertexCountMismatch, faceId);
+    return;
+  }
+
+  if (face.cellB != InvalidId) {
+    const BaseCellArrays cellB = resolveBaseCell(baseCells, face.cellB);
+    const uint32_t planeB = face.slotB - cellPlaneOffsets[face.cellB];
+    const uint32_t offsetB = cellVertexOffsets[face.cellB];
+    uint32_t loopB[MaxFaceLoopVertices];
+    uint32_t countB = 0u;
+    if (!buildFaceLoop(
+            cellB, planeB, offsetB, cellVertexIds,
+            loopB, MaxFaceLoopVertices, countB)) {
+      reportTopologyError(
+          packedError, BaseFaceTopologyError::FaceEdgeMismatch, faceId);
+      return;
     }
-    const uint32_t cvIdx = cellVOffset + v;
-    const uint32_t canonicalId = cellVertexIds[cvIdx];
-    outVertices[dst] = uniqueVertexPositions[canonicalId];
-    outVertexIds[dst] = canonicalId;
-    ++dst;
+    if (countA != countB) {
+      reportTopologyError(
+          packedError, BaseFaceTopologyError::FaceVertexCountMismatch, faceId);
+      return;
+    }
+    if (loopA[0] != loopB[0]) {
+      reportTopologyError(
+          packedError, BaseFaceTopologyError::FaceVertexMembershipMismatch, faceId);
+      return;
+    }
+    for (uint32_t i = 1u; i < countA; ++i) {
+      if (loopA[i] != loopB[countA - i]) {
+        reportTopologyError(
+            packedError, BaseFaceTopologyError::FaceEdgeMismatch, faceId);
+        return;
+      }
+    }
+  }
+
+  const uint32_t dstBegin = faceVertexOffsets[faceId];
+  const uint32_t expectedCount = faceVertexOffsets[faceId + 1u] - dstBegin;
+  if (countA != expectedCount) {
+    reportTopologyError(
+        packedError, BaseFaceTopologyError::FaceVertexCountMismatch, faceId);
+    return;
+  }
+  for (uint32_t i = 0u; i < countA; ++i) {
+    const uint32_t id = loopA[i];
+    outVertices[dstBegin + i] = uniqueVertexPositions[id];
+    outVertexIds[dstBegin + i] = id;
   }
 }
 
@@ -354,9 +508,7 @@ bool classifyBasePlanes(
       baseDomain.deviceView(),
       baseDomain.devCellPlaneOffsets.get(),
       cellCount,
-      baseDomain.invBaseScale,
       baseDomain.invBaseAreaScale,
-      baseDomain.facetFloor(),
       classified.flags.get(),
       classified.reciprocalSlots.get(),
       packedError.get());
@@ -422,20 +574,39 @@ bool measureBaseFaces(
     cudaStream_t stream) {
   if (faceTopology.totalBaseFaces == 0) return true;
 
+  cudaUtils::CudaBuffer<RvdPackedError> packedError;
+  if (!packedError.allocate(1u) ||
+      !rvdHost::zero(
+          packedError.get(), sizeof(RvdPackedError), stream,
+          "clear base face measure error")) {
+    return false;
+  }
+
   const uint32_t blocks = blockCount(faceTopology.totalBaseFaces);
   buildBaseFaceMeasuresKernel<<<blocks, rvdHost::BlockSize, 0, stream>>>(
       faceTopology.devBaseFaces.get(),
       faceTopology.totalBaseFaces,
       baseDomain.deviceView(),
       baseDomain.devCellPlaneOffsets.get(),
-      baseDomain.invBaseAreaScale,
-      baseDomain.invBaseScale,
-      make_double3(
-          baseDomain.domainMin.x,
-          baseDomain.domainMin.y,
-          baseDomain.domainMin.z),
-      faceTopology.devMeasures.get());
-  return rvdHost::checkLaunch("launch buildBaseFaceMeasuresKernel");
+      faceTopology.devFaceVertexOffsets.get(),
+      faceTopology.devFaceVertices.get(),
+      faceTopology.devMeasures.get(),
+      packedError.get());
+  if (!rvdHost::checkLaunch("launch buildBaseFaceMeasuresKernel")) {
+    return false;
+  }
+
+  RvdPackedError hostError = 0;
+  if (!rvdHost::readPackedError(packedError, stream, hostError)) return false;
+  if (hostError != 0) {
+    const uint32_t errorCode = rvdErrorCode(hostError);
+    const uint32_t errorFace = rvdErrorId(hostError);
+    std::cerr << "[RVD-Topology-GPU] Face measure defect: "
+              << baseFaceTopologyErrorName(errorCode) << " (code=" << errorCode
+              << ") on face " << errorFace << std::endl;
+    return false;
+  }
+  return true;
 }
 
 struct VertexKey {
@@ -735,10 +906,22 @@ bool collectFacePolygons(
           "read total face vertices")) {
     return false;
   }
-  if (totalVertices == 0) return true;
+  if (totalVertices == 0u) {
+    std::cerr << "[RVD-Topology-GPU] active base faces have no polygon vertices"
+              << std::endl;
+    return false;
+  }
 
   if (!faceTopology.devFaceVertices.allocate(totalVertices) ||
       !faceTopology.devFaceVertexIds.allocate(totalVertices)) return false;
+
+  cudaUtils::CudaBuffer<RvdPackedError> packedError;
+  if (!packedError.allocate(1u) ||
+      !rvdHost::zero(
+          packedError.get(), sizeof(RvdPackedError), stream,
+          "clear face polygon error")) {
+    return false;
+  }
 
   const uint32_t faceBlocks = blockCount(faceCount);
   emitBaseFacePolygonVerticesKernel<<<faceBlocks, rvdHost::BlockSize, 0, stream>>>(
@@ -751,8 +934,23 @@ bool collectFacePolygons(
       uniqueVertexPositions.get(),
       faceTopology.devFaceVertexOffsets.get(),
       faceTopology.devFaceVertices.get(),
-      faceTopology.devFaceVertexIds.get());
-  return rvdHost::checkLaunch("launch emitBaseFacePolygonVerticesKernel");
+      faceTopology.devFaceVertexIds.get(),
+      packedError.get());
+  if (!rvdHost::checkLaunch("launch emitBaseFacePolygonVerticesKernel")) {
+    return false;
+  }
+
+  RvdPackedError hostError = 0;
+  if (!rvdHost::readPackedError(packedError, stream, hostError)) return false;
+  if (hostError != 0) {
+    const uint32_t errorCode = rvdErrorCode(hostError);
+    const uint32_t errorFace = rvdErrorId(hostError);
+    std::cerr << "[RVD-Topology-GPU] Face connectivity defect: "
+              << baseFaceTopologyErrorName(errorCode) << " (code=" << errorCode
+              << ") on face " << errorFace << std::endl;
+    return false;
+  }
+  return true;
 }
 
 } // namespace
@@ -777,8 +975,7 @@ bool buildBaseFaces(
     return false;
   }
 
-  if (!emitBaseFaces(baseDomain, classified, faceTopology, stream) ||
-      !measureBaseFaces(baseDomain, faceTopology, stream)) {
+  if (!emitBaseFaces(baseDomain, classified, faceTopology, stream)) {
     return false;
   }
 
@@ -790,7 +987,8 @@ bool buildBaseFaces(
              uniqueVertexPositions, stream) &&
          collectFacePolygons(
              baseDomain, faceTopology, cellVertexOffsets, cellVertexIds,
-             uniqueVertexPositions, stream);
+             uniqueVertexPositions, stream) &&
+         measureBaseFaces(baseDomain, faceTopology, stream);
 }
 
 } // namespace voronoi

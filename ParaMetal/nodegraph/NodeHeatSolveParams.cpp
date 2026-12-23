@@ -10,7 +10,7 @@ HeatSolveNodeParams readHeatSolveNodeParams(const NodeGraphNode& node) {
     params.enabled = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::Enabled, false);
     params.paused = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::Paused, false);
     params.resetCounter = static_cast<uint32_t>(NodeParamUtils::readIntParam(node, nodegraphparams::heatsolve::ResetRequested, 0));
-    params.rewindFrame = static_cast<uint32_t>(NodeParamUtils::readIntParam(node, nodegraphparams::heatsolve::RewindFrame, heat::NoRewindFrame));
+    params.rewindFrame = static_cast<uint32_t>(NodeParamUtils::readIntParam(node, nodegraphparams::heatsolve::RewindFrame, std::numeric_limits<uint32_t>::max()));
     params.simulationDuration = NodeParamUtils::readFloatParam(node, nodegraphparams::heatsolve::SimulationDuration, 10.0);
     params.solverMaxIterations = static_cast<uint32_t>(NodeParamUtils::readIntParam(node, nodegraphparams::heatsolve::SolverMaxIterations, 100));
     params.solverConvergenceTolerance = static_cast<float>(NodeParamUtils::readFloatParam(node, nodegraphparams::heatsolve::SolverConvergenceTolerance, 3e-3));

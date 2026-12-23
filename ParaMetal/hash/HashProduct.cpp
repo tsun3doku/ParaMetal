@@ -70,6 +70,9 @@ void HashProduct::seal(RemeshProduct& p) {
     HashBuilder::combinePodVector(hash, p.surfacePositions);
     HashBuilder::combinePodVector(hash, p.surfaceNormals);
     HashBuilder::combinePodVector(hash, p.surfaceTriangleIndices);
+    HashBuilder::combinePodVector(hash, p.surfaceVertexLocationTypes);
+    HashBuilder::combinePodVector(hash, p.surfaceVertexElementIds);
+    HashBuilder::combinePodVector(hash, p.surfaceVertexBaryCoords);
     HashBuilder::combinePodVector(hash, p.surfaceFaceIds);
     HashBuilder::combinePodVector(hash, p.surfaceVertexIds);
     HashBuilder::combinePodVector(hash, p.surfaceEdgeIds);
@@ -137,6 +140,14 @@ void HashProduct::seal(VoronoiProduct& p) {
     combineVec3(geometryHash, p.volumeGridMin);
     combineIVec3(geometryHash, p.volumeGridDim);
     HashBuilder::combineFloat(geometryHash, p.volumeGridCellSize);
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidence.runtimeModelIds.size()));
+    for (uint32_t runtimeModelId : p.surfaceIncidence.runtimeModelIds) {
+        HashBuilder::combine(geometryHash, static_cast<uint64_t>(runtimeModelId));
+    }
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidence.vertexCounts.size()));
+    for (uint32_t vertexCount : p.surfaceIncidence.vertexCounts) {
+        HashBuilder::combine(geometryHash, static_cast<uint64_t>(vertexCount));
+    }
 
     uint64_t displayHash = HashBuilder::start();
     HashBuilder::combine(displayHash, p.candidateNodeCount);

@@ -21,7 +21,7 @@ __device__ inline bool sampleVelocity(
     double &outSpeed) {
     outDirection = cudaMath::zero3();
     outSpeed = 0.0;
-    if (fragment == fragmentQuery::InvalidFragment || in.fragmentToFluid == nullptr) {
+    if (fragment == fragmentQuery::InvalidFragment) {
         return false;
     }
     const uint32_t node = in.fragmentToFluid[fragment];
@@ -57,28 +57,37 @@ __global__ void integrateKernel(CFDStreamlineLaunch in) {
     uint32_t written = 0u;
 
     if (fragment != fragmentQuery::InvalidFragment &&
-        fragmentQuery::pointInFragment(in.geometry, fragment, p) &&
         in.stepLength > 0.0f) {
         double3 direction = cudaMath::zero3();
         double speed = 0.0;
         if (sampleVelocity(in, fragment, p, direction, speed)) {
+            uint32_t entryFaceSide = fragmentQuery::InvalidFragment;
             for (uint32_t segment = 0u; segment < maxSegments; ++segment) {
                 const double stepLength = double(in.stepLength);
                 const double3 midpoint = cudaMath::add3(
                     p, cudaMath::mul3(direction, 0.5 * stepLength));
                 uint32_t midpointFragment = fragment;
+                uint32_t midpointEntryFaceSide = entryFaceSide;
                 bool midpointSampleAllowed = true;
                 {
-                    double3 traceStart = p;
                     uint32_t traceFragment = fragment;
+                    double currentT = 0.0;
                     bool resolved = false;
                     for (uint32_t hop = 0u; hop < 32u; ++hop) {
                         double midpointHitT = 1.0;
                         uint32_t midpointNeighbor = fragmentQuery::InvalidFragment;
                         uint32_t midpointFaceSide = fragmentQuery::InvalidFragment;
-                        if (!fragmentQuery::traceSegment(
-                                in.geometry, traceFragment, traceStart, midpoint,
-                                midpointHitT, midpointNeighbor, midpointFaceSide)) {
+                        const fragmentQuery::TraceResult traceResult =
+                            fragmentQuery::traceSegment(
+                                in.geometry, traceFragment, midpointEntryFaceSide,
+                                p, midpoint, currentT, midpointHitT,
+                                midpointNeighbor, midpointFaceSide);
+                        if (traceResult == fragmentQuery::TraceResult::Unresolved) {
+                            midpointSampleAllowed = false;
+                            resolved = true;
+                            break;
+                        }
+                        if (traceResult == fragmentQuery::TraceResult::Interior) {
                             midpointFragment = traceFragment;
                             resolved = true;
                             break;
@@ -92,12 +101,10 @@ __global__ void integrateKernel(CFDStreamlineLaunch in) {
                             resolved = true;
                             break;
                         }
-                        const double3 hit = cudaMath::add3(
-                            traceStart,
-                            cudaMath::mul3(cudaMath::sub3(midpoint, traceStart), midpointHitT));
                         traceFragment = midpointNeighbor;
-                        traceStart = hit;
-                        if (midpointHitT >= 1.0) {
+                        midpointEntryFaceSide = midpointFaceSide ^ 1u;
+                        currentT = midpointHitT;
+                        if (currentT >= 1.0) {
                             midpointFragment = traceFragment;
                             resolved = true;
                             break;
@@ -120,13 +127,21 @@ __global__ void integrateKernel(CFDStreamlineLaunch in) {
                 double hitT = 1.0;
                 uint32_t neighbor = fragmentQuery::InvalidFragment;
                 uint32_t faceSide = fragmentQuery::InvalidFragment;
-                const bool crossed = fragmentQuery::traceSegment(
-                    in.geometry, fragment, p, candidate, hitT, neighbor, faceSide);
+                const fragmentQuery::TraceResult traceResult =
+                    fragmentQuery::traceSegment(
+                        in.geometry, fragment, entryFaceSide, p, candidate, 0.0,
+                        hitT, neighbor, faceSide);
+                if (traceResult == fragmentQuery::TraceResult::Unresolved) {
+                    break;
+                }
+                const bool crossed =
+                    traceResult == fragmentQuery::TraceResult::Crossing;
                 double3 next = crossed
                     ? cudaMath::add3(p, cudaMath::mul3(cudaMath::sub3(candidate, p), hitT))
                     : candidate;
 
                 uint32_t nextFragment = fragment;
+                uint32_t nextEntryFaceSide = fragmentQuery::InvalidFragment;
                 bool blocked = false;
                 if (crossed) {
                     const bool canEnter =
@@ -135,6 +150,7 @@ __global__ void integrateKernel(CFDStreamlineLaunch in) {
                         in.fragmentToFluid[neighbor] != fragmentQuery::InvalidFragment;
                     if (canEnter) {
                         nextFragment = neighbor;
+                        nextEntryFaceSide = faceSide ^ 1u;
                     } else {
                         blocked = true;
                     }
@@ -153,6 +169,7 @@ __global__ void integrateKernel(CFDStreamlineLaunch in) {
                 p = next;
                 if (blocked) break;
                 fragment = nextFragment;
+                entryFaceSide = nextEntryFaceSide;
                 direction = nextDirection;
                 speed = nextSpeed;
             }

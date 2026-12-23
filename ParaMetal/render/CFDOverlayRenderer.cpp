@@ -69,7 +69,7 @@ void CFDOverlayRenderer::rebuildBindings() {
     for (const auto& [socketKey, config] : configsBySocket) {
         if (!config.active) continue;
 
-        if (config.showVelocityPalette || config.showSlice) {
+        if (config.showVelocityPalette) {
             velocityPaletteVisible = true;
         }
 

@@ -48,6 +48,9 @@ struct RemeshProduct {
     std::vector<glm::vec3> surfacePositions;
     std::vector<glm::vec3> surfaceNormals;
     std::vector<uint32_t> surfaceTriangleIndices;
+    std::vector<uint32_t> surfaceVertexLocationTypes;
+    std::vector<uint32_t> surfaceVertexElementIds;
+    std::vector<glm::vec3> surfaceVertexBaryCoords;
     std::vector<uint32_t> surfaceFaceIds;
     std::vector<uint32_t> surfaceVertexIds;
     std::vector<uint32_t> surfaceEdgeIds;
@@ -110,6 +113,9 @@ struct RemeshProduct {
             !geometryTriangleIndices.empty() &&
             !surfacePositions.empty() &&
             surfaceNormals.size() == surfacePositions.size() &&
+            surfaceVertexLocationTypes.size() == surfacePositions.size() &&
+            surfaceVertexElementIds.size() == surfacePositions.size() &&
+            surfaceVertexBaryCoords.size() == surfacePositions.size() &&
             !surfaceTriangleIndices.empty() &&
             surfaceTriangleIndices.size() % 3u == 0u &&
             surfaceFaceIds.size() == surfaceTriangleIndices.size() / 3u &&
@@ -147,6 +153,13 @@ struct RemeshProduct {
             inputLengthView != VK_NULL_HANDLE;
     }
 
+};
+
+struct SurfaceIncidence {
+    std::vector<uint32_t> runtimeModelIds;
+    std::vector<uint32_t> vertexCounts;
+    const uint32_t* vertexOffsets = nullptr;
+    const uint32_t* vertexFragments = nullptr;
 };
 
 struct VoronoiProduct {
@@ -209,6 +222,7 @@ struct VoronoiProduct {
     std::vector<VkDeviceSize> globalDisplayFaceIndexBufferOffsets;
     std::vector<VkBuffer> globalDisplayCandidateBuffers;
     std::vector<VkDeviceSize> globalDisplayCandidateBufferOffsets;
+    SurfaceIncidence surfaceIncidence;
 
     HashValues hashes{};
 
@@ -254,6 +268,12 @@ struct VoronoiProduct {
         }
         if (!(volumeGridDim.x >= 2 && volumeGridDim.y >= 2 && volumeGridDim.z >= 2) ||
             !(volumeGridCellSize > 0.0f)) {
+            return false;
+        }
+        if (surfaceIncidence.runtimeModelIds.empty() ||
+            surfaceIncidence.runtimeModelIds.size() != surfaceIncidence.vertexCounts.size() ||
+            surfaceIncidence.vertexOffsets == nullptr ||
+            surfaceIncidence.vertexFragments == nullptr) {
             return false;
         }
         return true;

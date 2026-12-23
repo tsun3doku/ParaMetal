@@ -36,6 +36,9 @@ public:
         std::vector<std::vector<uint32_t>> globalRemeshTriangleIndices;
         std::vector<std::vector<glm::vec3>> globalRemeshSurfacePositions;
         std::vector<std::vector<uint32_t>> globalRemeshSurfaceTriangleIndices;
+        std::vector<std::vector<uint32_t>> globalRemeshSurfaceVertexLocationTypes;
+        std::vector<std::vector<uint32_t>> globalRemeshSurfaceVertexElementIds;
+        std::vector<std::vector<glm::vec3>> globalRemeshSurfaceVertexBaryCoords;
 
         uint64_t computeHash = 0;
     };

@@ -39,6 +39,57 @@ inline constexpr uint32_t StructuralErrorUnsupportedSupportSize = 1u << 2;
 inline constexpr uint32_t StructuralErrorNonFiniteInput = 1u << 3;
 inline constexpr uint32_t StructuralErrorReproductionFailed = 1u << 4;
 
+enum class SupportStatus : uint32_t {
+    Ok = 0u,
+    InvalidAnchorRange = 1u,
+    InvalidAnchorIndex = 2u,
+    EmptyAnchorSet = 3u,
+    AnchorOverflow = 4u,
+    InvalidAdjacencyRange = 5u,
+    InvalidAdjacencyIndex = 6u,
+    NonFiniteInput = 7u,
+    SupportCapacityExceeded = 8u
+};
+
+inline constexpr uint32_t SupportErrorInvalidAnchorRange = 1u << 0;
+inline constexpr uint32_t SupportErrorInvalidAnchorIndex = 1u << 1;
+inline constexpr uint32_t SupportErrorEmptyAnchorSet = 1u << 2;
+inline constexpr uint32_t SupportErrorAnchorOverflow = 1u << 3;
+inline constexpr uint32_t SupportErrorInvalidAdjacencyRange = 1u << 4;
+inline constexpr uint32_t SupportErrorInvalidAdjacencyIndex = 1u << 5;
+inline constexpr uint32_t SupportErrorNonFiniteInput = 1u << 6;
+inline constexpr uint32_t SupportErrorSupportCapacity = 1u << 7;
+
+struct SupportInputs {
+    const glm::dvec3* targetPositions = nullptr;
+    const glm::vec4* samplePositions = nullptr;
+
+    const uint32_t* anchorOffsets = nullptr;
+    const uint32_t* anchorIndices = nullptr;
+
+    const uint32_t* adjacencyOffsets = nullptr;
+    const uint32_t* adjacencyIndices = nullptr;
+
+    uint32_t targetCount = 0u;
+    uint32_t sampleCount = 0u;
+    uint32_t anchorCount = 0u;
+    uint32_t adjacencyCount = 0u;
+    uint32_t maxSupport = 0u;
+};
+
+struct SupportOutputs {
+    uint32_t* supportOffsets = nullptr;
+    uint32_t* supportIndices = nullptr;
+    uint32_t* targetStatus = nullptr;
+    uint32_t* structuralError = nullptr;
+    uint32_t supportCapacity = 0u;
+};
+
+bool buildConnectedSupportCuda(
+    const SupportInputs& inputs,
+    const SupportOutputs& outputs,
+    cudaStream_t stream = nullptr);
+
 struct WeightOptions {
     double kernelRadiusScale = 2.0;
     double minKernelRadius = 1.0e-6;

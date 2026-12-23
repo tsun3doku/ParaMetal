@@ -4,6 +4,8 @@
 #include "heat/HeatGpuStructs.hpp"
 #include "heat/HeatSystemPresets.hpp"
 
+#include <limits>
+
 class NodeGraphEditor;
 struct NodeGraphNode;
 
@@ -22,7 +24,7 @@ struct HeatSolveNodeParams {
     bool enabled = false;
     bool paused = false;
     uint32_t resetCounter = 0;
-    uint32_t rewindFrame = heat::NoRewindFrame;
+    uint32_t rewindFrame = std::numeric_limits<uint32_t>::max();
     double simulationDuration = 10.0;
     uint32_t solverMaxIterations = 100;        // 0 = keep heat solver default
     float solverConvergenceTolerance = 3e-3f;  // 0 = keep heat solver default

@@ -41,13 +41,21 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
     const auto& runtimeModelIds = runtime.getGlobalRemeshRuntimeModelIds();
     const auto& positions = runtime.getGlobalRemeshPositions();
     const auto& triangleIndices = runtime.getGlobalRemeshTriangleIndices();
+    const auto& intrinsicSurfacePositions = runtime.getGlobalRemeshSurfacePositions();
+    const auto& intrinsicLocationTypes = runtime.getGlobalRemeshSurfaceVertexLocationTypes();
+    const auto& intrinsicElementIds = runtime.getGlobalRemeshSurfaceVertexElementIds();
+    const auto& intrinsicBaryCoords = runtime.getGlobalRemeshSurfaceVertexBaryCoords();
     const std::vector<glm::vec4>& seeds = runtime.getSeedPositions();
     const std::array<glm::vec3, 8>& corners = runtime.getPointDomainCorners();
     if (!rvd ||
         runtimeModelIds.empty() ||
         seeds.size() < 4u ||
         positions.size() != runtimeModelIds.size() ||
-        triangleIndices.size() != runtimeModelIds.size()) {
+        triangleIndices.size() != runtimeModelIds.size() ||
+        intrinsicSurfacePositions.size() != runtimeModelIds.size() ||
+        intrinsicLocationTypes.size() != runtimeModelIds.size() ||
+        intrinsicElementIds.size() != runtimeModelIds.size() ||
+        intrinsicBaryCoords.size() != runtimeModelIds.size()) {
         if (runtimeModelIds.empty()) {
             std::cerr << "[VoronoiBuild] Global domain requires at least one remesh instance"
                       << std::endl;
@@ -88,11 +96,22 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
     geometries.reserve(runtimeModelIds.size());
 
     for (size_t i = 0; i < runtimeModelIds.size(); ++i) {
+        if (intrinsicLocationTypes[i].size() != intrinsicSurfacePositions[i].size() ||
+            intrinsicElementIds[i].size() != intrinsicSurfacePositions[i].size() ||
+            intrinsicBaryCoords[i].size() != intrinsicSurfacePositions[i].size()) {
+            std::cerr << "[VoronoiBuild] intrinsic surface metadata size mismatch model="
+                      << runtimeModelIds[i] << std::endl;
+            return false;
+        }
         geometries.push_back({
             runtimeModelIds[i],
             &positions[i],
             &triangleIndices[i],
-            static_cast<uint32_t>(runtime.getVoxelResolution())});
+            static_cast<uint32_t>(runtime.getVoxelResolution()),
+            &intrinsicSurfacePositions[i],
+            &intrinsicLocationTypes[i],
+            &intrinsicElementIds[i],
+            &intrinsicBaryCoords[i]});
     }
 
     const int cudaDevice = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
@@ -171,7 +190,7 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
                 outGlobalFragmentIdGridBuffer = outGlobalFragmentIdGridExternal.getBuffer();
                 outGlobalFragmentIdGridBufferOffset = 0;
             } else {
-                std::cerr << "[VoronoiBuild] warning: buildFragmentIdGrid failed; fluid volume visualization unavailable" << std::endl;
+                std::cerr << "[VoronoiBuild] warning: buildFragmentIdGrid failed; space volume visualization unavailable" << std::endl;
             }
         } else {
             std::cerr << "[VoronoiBuild] warning: GPU fragment ID grid allocation failed" << std::endl;
@@ -346,6 +365,10 @@ void VoronoiSystemBuildStage::copyGpu(VoronoiProduct& product) const {
         product.contactCouplingAreasCuda = rvd->contactCouplingAreasCuda();
         product.fragmentToSpaceIndexCuda = rvd->fragmentToSpaceIndexCuda();
         product.spaceToFragmentIndexCuda = rvd->spaceToFragmentIndexCuda();
+        product.surfaceIncidence.runtimeModelIds = rvd->surfaceIncidenceRuntimeModelIds();
+        product.surfaceIncidence.vertexCounts = rvd->surfaceIncidenceVertexCounts();
+        product.surfaceIncidence.vertexOffsets = rvd->surfaceIncidenceVertexOffsetsCuda();
+        product.surfaceIncidence.vertexFragments = rvd->surfaceIncidenceVertexFragmentsCuda();
         product.deviceFragmentCount = rvd->fragmentCountCuda();
         product.deviceFaceCount = rvd->faceCountCuda();
         product.deviceLoopCount = rvd->loopCountCuda();

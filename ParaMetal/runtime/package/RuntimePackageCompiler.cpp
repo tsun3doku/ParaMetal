@@ -33,13 +33,11 @@ static bool compilePoints(const runtimepackage::PackageCompileContext& context) 
 }
 
 static const PackageOperation* operationFor(uint8_t payloadType) {
-    // The only per-type dispatch is here; graph execution itself is type-agnostic.
     static const PackageOperation operations[] = {
         {payloadtypes::Geometry, &runtimepackage::compileModelPackage},
         {payloadtypes::Group, &runtimepackage::compileGroupPackage},
         {payloadtypes::Points, &compilePoints},
-        {payloadtypes::Remesh, &runtimepackage::compileRemeshPackage,
-            &runtimepackage::publishRemeshPackage},
+        {payloadtypes::Remesh, &runtimepackage::compileRemeshPackage, &runtimepackage::publishRemeshPackage},
         {payloadtypes::Voronoi, &runtimepackage::compileVoronoiPackage},
         {payloadtypes::Heat, &runtimepackage::compileHeatPackage},
         {payloadtypes::CFD, &runtimepackage::compileCFDPackage},
@@ -63,7 +61,6 @@ bool RuntimePackageCompiler::executeNode(
     RuntimePackageManager& packages = backend.packages();
     const RuntimeProductManager* products = backend.products();
 
-    // The incoming edges have already been evaluated in topological order.
     for (const NodeGraphSocket& socket : node.outputs) {
         const uint64_t key = NodeSocketKey(node.id, socket.id).value;
         const EvaluatedSocketValue* evaluated = evaluation.outputFor(key);
@@ -84,16 +81,14 @@ bool RuntimePackageCompiler::executeNode(
         const PackageOperation* operation = operationFor(payloadType);
         const bool publishesAfterApply = operation && operation->publish;
         if (!publishesAfterApply && evaluated->data.payloadHandle.key == 0) {
-            errors.push_back("Runtime output '" + socket.name +
-                "' on node '" + node.title + "' is unavailable.");
+            errors.push_back("Runtime output '" + socket.name + "' on node '" + node.title + "' is unavailable.");
             return false;
         }
         if (evaluated->data.isFrozen && frozenPackages == FrozenPackages::Preserve)
             continue;
 
         if (!operation || operation->payloadType != payloadType) {
-            errors.push_back("Unregistered runtime payload type " +
-                std::to_string(payloadType) + ".");
+            errors.push_back("Unregistered runtime payload type " + std::to_string(payloadType) + ".");
             return false;
         }
         const runtimepackage::PackageCompileContext context{

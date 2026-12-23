@@ -154,22 +154,9 @@ bool compileVoronoiPackage(const PackageCompileContext& context) {
         return false;
     }
     const glm::vec3 physicalExtent = worldDomainMax - worldDomainMin;
-    const float longestExtent = std::max(std::max(physicalExtent.x, physicalExtent.y), physicalExtent.z);
-    const float spacing = longestExtent /
-        static_cast<float>(package.voxelResolution - 1);
     const float domainVolume = physicalExtent.x * physicalExtent.y * physicalExtent.z;
     if (package.pointPositions.empty() || !(domainVolume > 0.0f)) {
         context.errors.push_back("Voronoi domain has no point set to size the voxel resolution against.");
-        return false;
-    }
-    const float pointSpacing = std::cbrt(
-        domainVolume / static_cast<float>(package.pointPositions.size()));
-    if (spacing > 0.5f * pointSpacing) {
-        context.errors.push_back(
-            "Voronoi domain violates the resolution rule: spacing (" +
-            std::to_string(spacing) +
-            ") must be <= 0.5 * point spacing (" +
-            std::to_string(0.5f * pointSpacing) + ").");
         return false;
     }
 

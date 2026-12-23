@@ -3,6 +3,7 @@
 #include "cfd/CFDSystem.hpp"
 #include <unordered_map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 #include <cstdint>
@@ -51,6 +52,7 @@ public:
         int pressureIterations = 0;
         float pressureTolerance = 0.0f;
         float simulationDuration = 10.0f;
+        bool generateStreamlines = false;
         uint8_t timeScheme = 3u;
         uint8_t momentumFlux = 0u;
         uint8_t viscosityModel = 0u;
@@ -72,8 +74,14 @@ public:
     void releaseWaits();
 
     bool buildProduct(uint64_t socketKey, CFDProduct& outProduct);
+    bool hasSystem(uint64_t socketKey) const;
     const CFDSystem* getSystem(uint64_t socketKey) const;
     CFDSystem* getSystem(uint64_t socketKey);
+    bool requestStreamlineReconstruction(uint64_t socketKey);
+    bool readStreamlinePolylines(
+        uint64_t socketKey,
+        std::vector<mesh::Polyline>& polylines,
+        std::string& outError);
     uint64_t getCurrentComputeHash(uint64_t socketKey) const {
         const auto it = configuredHashes.find(socketKey);
         return it != configuredHashes.end() ? it->second.second : 0;

@@ -24,10 +24,10 @@ void FrameStats::capitalizeLines(std::vector<std::string>& lines) const {
 }
 
 uint32_t FrameStats::countWithinWindow(
-    const std::chrono::high_resolution_clock::time_point* times,
+    const std::chrono::steady_clock::time_point* times,
     uint32_t writeIndex,
     uint32_t count,
-    std::chrono::high_resolution_clock::time_point now,
+    std::chrono::steady_clock::time_point now,
     std::chrono::seconds window) {
     const auto boundary = now - window;
     uint32_t inWindow = 0;
@@ -42,7 +42,7 @@ uint32_t FrameStats::countWithinWindow(
 }
 
 void FrameStats::notePresentedFrame() {
-    const auto now = std::chrono::high_resolution_clock::now();
+    const auto now = std::chrono::steady_clock::now();
     swapTimes[swapWriteIndex] = now;
     swapWriteIndex = (swapWriteIndex + 1) % HistorySize;
     if (swapCount < HistorySize) {
@@ -70,11 +70,13 @@ void FrameStats::notePresentedFrame() {
         std::sort(intervals, intervals + intervalCount);
         const uint32_t p95Index = std::min(intervalCount - 1, static_cast<uint32_t>(intervalCount * 0.95f));
         swapP95Ms.store(intervals[p95Index], std::memory_order_relaxed);
+    } else {
+        swapP95Ms.store(0.0f, std::memory_order_relaxed);
     }
 }
 
 void FrameStats::setSimStepTotal(uint64_t total) {
-    const auto now = std::chrono::high_resolution_clock::now();
+    const auto now = std::chrono::steady_clock::now();
 
     if (simCount > 0) {
         const uint32_t previousIndex = (simWriteIndex + HistorySize - 1) % HistorySize;

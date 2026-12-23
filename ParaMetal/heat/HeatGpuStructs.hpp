@@ -2,22 +2,12 @@
 
 #include <cstdint>
 #include <cstddef>
-#include <limits>
 
 #include <glm/glm.hpp>
 
 #include "../cuda/GMLS.cuh"
 
 namespace heat {
-
-inline constexpr uint32_t NoRewindFrame = std::numeric_limits<uint32_t>::max();
-
-struct SimPlaybackUniform {
-    uint32_t resetCounter;
-    uint32_t recordedTimelineFrames;
-    uint32_t timelineFrameCount;
-    float deltaTime;
-};
 
 struct SurfacePoint {
     glm::vec3 position;
@@ -41,12 +31,6 @@ struct GMLSSurfaceStencil {
     uint32_t gradientWeightCount;
 };
 static_assert(sizeof(GMLSSurfaceStencil) == 16, "GMLSSurfaceStencil must match GPU stride");
-
-using GMLSSurfaceWeight = gmls::GMLSValueWeight;
-static_assert(sizeof(GMLSSurfaceWeight) == 8, "GMLSSurfaceWeight must match GPU stride");
-
-using GMLSSurfaceGradientWeight = gmls::GMLSGradientWeight;
-static_assert(sizeof(GMLSSurfaceGradientWeight) == 16, "GMLSSurfaceGradientWeight must match GPU stride");
 
 struct AdvectionFace {
     uint32_t nodeA = 0;

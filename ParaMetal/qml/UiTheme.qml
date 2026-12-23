@@ -80,15 +80,16 @@ QtObject {
     readonly property color timelineFrameText: "#ffffff"
     readonly property color timelineFieldBackground: "#404040"
     readonly property color welcomeBackdrop: Qt.rgba(0.04, 0.04, 0.04, 0.80)
-    readonly property color welcomeCardBackground: "#2e2e2e"
+    readonly property color welcomeCardBackground: "#151516"
     readonly property color welcomeTitleBar: "#d0d0d0"
     readonly property color welcomeTitleBarText: "#202020"
     readonly property color welcomeTitleBarBorder: "#a0a0a0"
-    readonly property color welcomeOptionBackground: "#1e1e1e"
-    readonly property color welcomeOptionHover: "#383838"
-    readonly property color welcomeCardBorder: "#3a3a3a"
-    readonly property color welcomeText: "#ffffff"
-    readonly property color welcomeSubtext: "#b0b0b0"
+    readonly property color welcomeOptionBackground: "#202023"
+    readonly property color welcomeOptionHover: "#28282c"
+    readonly property color welcomeCardBorder: "#343438"
+    readonly property color welcomePreviewBackground: "#1c1c1f"
+    readonly property color welcomeText: "#f0f0f1"
+    readonly property color welcomeSubtext: "#949499"
 
     readonly property string fontFamily: UiTypography.fontFamily
     readonly property string monoFamily: UiTypography.monoFamily

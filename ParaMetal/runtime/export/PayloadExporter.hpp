@@ -33,4 +33,11 @@ public:
         ExportFormat format,
         const std::string& path,
         const NodeGraphController& graph) const = 0;
+
+    virtual bool prepareProduct(
+        const ExportOutput&,
+        const ExportProductKey&,
+        std::string&) const {
+        return true;
+    }
 };

@@ -84,6 +84,23 @@ struct DeviceModelGeometry {
   float3 boundsMax{0.0f};
   TriangleBvh bvh;
 
+  cudaUtils::CudaBuffer<uint32_t> faceTriangleIds;
+  cudaUtils::CudaBuffer<uint32_t> vertexTriangleOffsets;
+  cudaUtils::CudaBuffer<uint32_t> vertexTriangleIds;
+  cudaUtils::CudaBuffer<uint32_t> edgeVertexA;
+  cudaUtils::CudaBuffer<uint32_t> edgeVertexB;
+  cudaUtils::CudaBuffer<uint32_t> edgeTriangleOffsets;
+  cudaUtils::CudaBuffer<uint32_t> edgeTriangleIds;
+  uint32_t faceCount = 0;
+  uint32_t vertexCount = 0;
+  uint32_t edgeCount = 0;
+
+  cudaUtils::CudaBuffer<glm::vec3> intrinsicSurfacePositions;
+  cudaUtils::CudaBuffer<uint32_t> intrinsicLocationTypes;
+  cudaUtils::CudaBuffer<uint32_t> intrinsicElementIds;
+  cudaUtils::CudaBuffer<glm::vec3> intrinsicBaryCoords;
+  uint32_t intrinsicVertexCount = 0;
+
   void reset();
   size_t voxelCellCount() const;
   bool valid() const;
@@ -368,6 +385,11 @@ bool uploadModelGeometry(
 bool uploadGeometries(
     const RVDInput& input,
     std::vector<DeviceModelGeometry>& geometries,
+    cudaStream_t stream = nullptr);
+
+bool uploadIntrinsicSurfaceGeometry(
+    const ModelGeometry& source,
+    DeviceModelGeometry& geometry,
     cudaStream_t stream = nullptr);
 
 } // namespace voronoi::cudaGeometry

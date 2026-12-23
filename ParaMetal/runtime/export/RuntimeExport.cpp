@@ -2,7 +2,6 @@
 
 #include "ExportService.hpp"
 #include "ExporterRegistry.hpp"
-#include "heat/HeatSystemComputeController.hpp"
 #include "nodegraph/NodeGraphController.hpp"
 
 #include <utility>
@@ -14,6 +13,21 @@ void RuntimeExport::request(int nodeId) {
 void RuntimeExport::requestExportProducts(int nodeId, uint64_t requestId, uint64_t graphRevision) {
     if (nodeId > 0 && requestId != 0)
         pendingProductRequests.push_back({nodeId, requestId, graphRevision});
+}
+
+void RuntimeExport::preparePending(
+    NodeGraphController* graph,
+    HeatSystemComputeController* heatController,
+    cfd::CFDSystemComputeController* cfdController) {
+    if (!graph || pendingNodeIds.empty()) return;
+    ExporterRegistry exporters(heatController, cfdController);
+    for (int nodeId : pendingNodeIds) {
+        if (nodeId <= 0) continue;
+        std::string error;
+        ExportService::prepareProduct(
+            exporters, *graph,
+            NodeGraphNodeId{static_cast<uint32_t>(nodeId)}, error);
+    }
 }
 
 void RuntimeExport::processPending(

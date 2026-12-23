@@ -2,7 +2,6 @@
 
 #include "ExporterRegistry.hpp"
 #include "domain/HeatData.hpp"
-#include "heat/HeatSystem.hpp"
 #include "heat/HeatIsocontourLevels.hpp"
 #include "heat/HeatSystemComputeController.hpp"
 #include "mesh/IsocontourBuilder.hpp"
@@ -50,6 +49,73 @@ std::string extensionFor(ExportFormat format) {
     case ExportFormat::CSV: return ".csv";
     default: return {};
     }
+}
+
+struct ResolvedExportProduct {
+    WriteNodeParams writeParams;
+    ExportProduct product;
+    ExportOutput output;
+    const PayloadExporter* exporter = nullptr;
+    ExportFormat format = ExportFormat::Unknown;
+};
+
+bool resolveSelectedProduct(
+    const ExporterRegistry& exporters,
+    const NodeGraphController& graph,
+    NodeGraphNodeId writeNodeId,
+    ResolvedExportProduct& out,
+    std::string& outError) {
+    out = {};
+    outError.clear();
+    const NodeGraphNode* writeNode = graph.graphState().node(writeNodeId);
+    if (!writeNode || writeNode->typeId != nodegraphtypes::Write) {
+        outError = "Node is not a Write node";
+        return false;
+    }
+    out.writeParams = readWriteNodeParams(*writeNode);
+    const WriteProductSelection& selection = out.writeParams.product;
+    if (selection.empty()) {
+        outError = "Select a product to export";
+        return false;
+    }
+
+    std::vector<ExportProduct> catalog;
+    if (!ExportService::discoverProducts(exporters, graph, writeNodeId, catalog, outError)) {
+        return false;
+    }
+    const auto product = std::find_if(catalog.begin(), catalog.end(), [&](const ExportProduct& candidate) {
+        return candidate.key.producerNodeId.value == selection.producerNodeId &&
+            candidate.key.outputSocketId.value == selection.outputSocketId &&
+            candidate.key.productId == selection.productId;
+    });
+    if (product == catalog.end()) {
+        outError = "Selected product is no longer upstream of Write";
+        return false;
+    }
+    if (!product->available) {
+        outError = product->unavailableReason;
+        return false;
+    }
+
+    const ExportFormat format = exportutils::stringToExportFormat(selection.format);
+    if (format == ExportFormat::Unknown || format == ExportFormat::Auto ||
+        std::find(product->supportedFormats.begin(), product->supportedFormats.end(), format) == product->supportedFormats.end()) {
+        outError = "Selected format is not supported by this product";
+        return false;
+    }
+
+    const ExportOutput output = makeOutput(graph, product->key.producerNodeId, product->key.outputSocketId);
+    const PayloadExporter* exporter = output.evaluated ? exporters.find(output.evaluated->data.dataType) : nullptr;
+    if (!exporter) {
+        outError = "Payload exporter is unavailable";
+        return false;
+    }
+
+    out.product = *product;
+    out.output = output;
+    out.exporter = exporter;
+    out.format = format;
+    return true;
 }
 
 } // namespace
@@ -130,32 +196,16 @@ bool ExportService::discoverProducts(
 
 ExportResult ExportService::exportProduct(
     const ExporterRegistry& exporters, const NodeGraphController& graph, NodeGraphNodeId writeNodeId) {
-    const NodeGraphNode* writeNode = graph.graphState().node(writeNodeId);
-    if (!writeNode || writeNode->typeId != nodegraphtypes::Write) return {false, "Node is not a Write node", 0};
-    const WriteNodeParams params = readWriteNodeParams(*writeNode);
-    const WriteProductSelection& selection = params.product;
-    if (selection.empty()) return {false, "Select a product to export", 0};
-
-    std::vector<ExportProduct> catalog;
+    ResolvedExportProduct resolved;
     std::string error;
-    if (!discoverProducts(exporters, graph, writeNodeId, catalog, error)) return {false, error, 0};
-    const auto product = std::find_if(catalog.begin(), catalog.end(), [&](const ExportProduct& candidate) {
-        return candidate.key.producerNodeId.value == selection.producerNodeId &&
-            candidate.key.outputSocketId.value == selection.outputSocketId &&
-            candidate.key.productId == selection.productId;
-    });
-    if (product == catalog.end()) return {false, "Selected product is no longer upstream of Write", 0};
-    if (!product->available) return {false, product->unavailableReason, 0};
-
-    const ExportFormat format = exportutils::stringToExportFormat(selection.format);
-    if (format == ExportFormat::Unknown || format == ExportFormat::Auto ||
-        std::find(product->supportedFormats.begin(), product->supportedFormats.end(), format) == product->supportedFormats.end()) {
-        return {false, "Selected format is not supported by this product", 0};
+    if (!resolveSelectedProduct(exporters, graph, writeNodeId, resolved, error)) {
+        return {false, std::move(error), 0};
     }
-
-    const ExportOutput output = makeOutput(graph, product->key.producerNodeId, product->key.outputSocketId);
-    const PayloadExporter* exporter = output.evaluated ? exporters.find(output.evaluated->data.dataType) : nullptr;
-    if (!exporter) return {false, "Payload exporter is unavailable", 0};
+    const WriteNodeParams& params = resolved.writeParams;
+    const ExportProduct& product = resolved.product;
+    const ExportOutput& output = resolved.output;
+    const PayloadExporter* exporter = resolved.exporter;
+    const ExportFormat format = resolved.format;
 
     std::filesystem::path destination(params.filePath);
     std::error_code ec;
@@ -167,9 +217,22 @@ ExportResult ExportService::exportProduct(
         std::filesystem::create_directories(destination.parent_path(), ec);
         if (ec) return {false, "Failed to create destination directory: " + ec.message(), 0};
     }
-    const ExportResult result = exporter->writeProduct(output, product->key, format, destination.string(), graph);
+    const ExportResult result = exporter->writeProduct(output, product.key, format, destination.string(), graph);
     if (!result.success) return result;
     return {true, "Exported " + destination.string(), result.writtenCount};
+}
+
+bool ExportService::prepareProduct(
+    const ExporterRegistry& exporters,
+    const NodeGraphController& graph,
+    NodeGraphNodeId writeNodeId,
+    std::string& outError) {
+    ResolvedExportProduct resolved;
+    if (!resolveSelectedProduct(exporters, graph, writeNodeId, resolved, outError)) {
+        return false;
+    }
+    return resolved.exporter->prepareProduct(
+        resolved.output, resolved.product.key, outError);
 }
 
 bool ExportService::buildHeatContours(
@@ -184,9 +247,8 @@ bool ExportService::buildHeatContours(
         outError = "Isocontour spacing must be finite and greater than zero";
         return false;
     }
-    HeatSystem* system = heatController.getSystem(heatSocketKey);
     const auto* config = heatController.getConfig(heatSocketKey);
-    if (!system || !config) {
+    if (!heatController.hasSystem(heatSocketKey) || !config) {
         outError = "Committed Ember heat system is unavailable";
         return false;
     }
@@ -199,7 +261,10 @@ bool ExportService::buildHeatContours(
     }
     std::vector<std::vector<float>> readbackTemperatures;
     if (!temperaturesByModel) {
-        if (!system->readCurrentSurfaceTemperatures(readbackTemperatures, outError)) return false;
+        if (!heatController.readSurfaceTemperatures(
+                heatSocketKey, readbackTemperatures, outError)) {
+            return false;
+        }
         temperaturesByModel = &readbackTemperatures;
     }
     if (temperaturesByModel->size() != count) {

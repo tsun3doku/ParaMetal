@@ -4,9 +4,13 @@
 #include "heat/HeatModelRuntime.hpp"
 #include "heat/HeatFluidRuntime.hpp"
 #include "cuda/CudaVulkanDevice.hpp"
+#include "vulkan/CommandBufferManager.hpp"
+#include "vulkan/MemoryAllocator.hpp"
+#include "vulkan/VulkanBuffer.hpp"
 #include "vulkan/VulkanDevice.hpp"
 
 #include <cuda_runtime.h>
+#include <cstring>
 #include "../vem/VEMMeshBuilder.hpp"
 #include "../vem/VEMDiffusion.hpp"
 
@@ -141,13 +145,6 @@ bool HeatDomainRuntime::configureGlobalDomain(
             : InvalidSolverNode;
     }
     advectionBoundaryFaces.resize(boundaryFaceIndices.size());
-    faceFragmentPairs.clear();
-    faceFragmentPairs.reserve(faceFragmentA.size());
-    for (size_t i = 0; i < faceFragmentA.size(); ++i) {
-        if (faceFragmentA[i] < fragmentCount && faceFragmentB[i] < fragmentCount) {
-            faceFragmentPairs.emplace_back(faceFragmentA[i], faceFragmentB[i]);
-        }
-    }
     for (size_t i = 0; i < boundaryFaceIndices.size(); ++i) {
         const uint32_t faceIndex = boundaryFaceIndices[i];
         advectionBoundaryFaces[i].node = faceIndex < faceFragmentA.size() &&
@@ -172,12 +169,12 @@ bool HeatDomainRuntime::configureGlobalDomain(
 void HeatDomainRuntime::clearGlobalDomain() {
     waitGlobalSolveIdle();
     hasGlobalDomainFlag = false;
+    deviceTopology = {};
     fragmentIdGridBuffer = VK_NULL_HANDLE;
     fragmentIdGridBufferOffset = 0;
     volumeGridDim = glm::ivec3(0);
     advectionFaces.clear();
     advectionBoundaryFaces.clear();
-    faceFragmentPairs.clear();
     vemMeshCache = vem::VEMMesh{};
     globalSolver.reset();
     globalTopologyDirtyFlag = false;
@@ -745,6 +742,116 @@ void HeatDomainRuntime::noteTemperatureReader(bool currentIsA) {
     }
     // Release value already assigned by prepareGlobalRenderSynchronization
     lastReaderReleaseValue[currentIsA ? 0u : 1u] = vulkanReleaseCounter;
+}
+
+void HeatDomainRuntime::recordAdvectionCopy(VkCommandBuffer commandBuffer) {
+    if (!advectionStagingCopyScheduled()) return;
+    const auto& adv = advectionInput;
+    std::vector<VkBufferMemoryBarrier> barriers;
+    if (adv.faceFluxBuffer != VK_NULL_HANDLE && getAdvectionFaceFluxBuffer() != VK_NULL_HANDLE && adv.faceFluxBufferSize > 0) {
+        VkBufferCopy copyRegion{};
+        copyRegion.size = adv.faceFluxBufferSize;
+        vkCmdCopyBuffer(commandBuffer, adv.faceFluxBuffer, getAdvectionFaceFluxBuffer(), 1, &copyRegion);
+
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        barrier.buffer = getAdvectionFaceFluxBuffer();
+        barrier.offset = 0;
+        barrier.size = adv.faceFluxBufferSize;
+        barriers.push_back(barrier);
+    }
+    if (adv.boundaryFluxBuffer != VK_NULL_HANDLE && getAdvectionBoundaryFluxBuffer() != VK_NULL_HANDLE && adv.boundaryFluxBufferSize > 0) {
+        VkBufferCopy copyRegion{};
+        copyRegion.size = adv.boundaryFluxBufferSize;
+        vkCmdCopyBuffer(commandBuffer, adv.boundaryFluxBuffer, getAdvectionBoundaryFluxBuffer(), 1, &copyRegion);
+
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        barrier.buffer = getAdvectionBoundaryFluxBuffer();
+        barrier.offset = 0;
+        barrier.size = adv.boundaryFluxBufferSize;
+        barriers.push_back(barrier);
+    }
+    if (!barriers.empty()) {
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            0, 0, nullptr,
+            static_cast<uint32_t>(barriers.size()), barriers.data(),
+            0, nullptr);
+    }
+}
+
+void HeatDomainRuntime::resetTemperatures(
+    HeatFluidRuntime* fluidRuntime,
+    MemoryAllocator& memoryAllocator,
+    CommandPool& transferCommandPool) {
+    for (const auto& [runtimeModelId, heatModel] : activeModels) {
+        (void)runtimeModelId;
+        if (!heatModel) continue;
+        const float resetTemperatureC = heatModel->hasPrescribedTemperature()
+            ? heatModel->getPrescribedTemperatureC()
+            : heatModel->getInitialTemperatureC();
+        const uint32_t nodeCount = heatModel->getSimNodeCount();
+        if (nodeCount == 0) continue;
+        const VkDeviceSize bufferSize = nodeCount * sizeof(float);
+        std::vector<float> temps(nodeCount, resetTemperatureC);
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VkDeviceSize stagingOffset = 0;
+        void* stagingMapped = nullptr;
+        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) != VK_SUCCESS || !stagingMapped) {
+            continue;
+        }
+        std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
+        VkCommandBuffer cmd = transferCommandPool.beginCommands();
+        if (cmd != VK_NULL_HANDLE) {
+            VkBufferCopy regionA{};
+            regionA.srcOffset = stagingOffset;
+            regionA.dstOffset = 0;
+            regionA.size = bufferSize;
+            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferA(), 1, &regionA);
+            VkBufferCopy regionB{};
+            regionB.srcOffset = stagingOffset;
+            regionB.dstOffset = 0;
+            regionB.size = bufferSize;
+            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferB(), 1, &regionB);
+            transferCommandPool.endCommands(cmd);
+        }
+        memoryAllocator.free(stagingBuffer, stagingOffset);
+    }
+
+    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
+        const float resetTemperatureC = fluidRuntime->getInitialTemperatureC();
+        const uint32_t nodeCount = fluidRuntime->getNodeCount();
+        const VkDeviceSize bufferSize = nodeCount * sizeof(float);
+        std::vector<float> temps(nodeCount, resetTemperatureC);
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VkDeviceSize stagingOffset = 0;
+        void* stagingMapped = nullptr;
+        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) == VK_SUCCESS && stagingMapped) {
+            std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
+            VkCommandBuffer cmd = transferCommandPool.beginCommands();
+            if (cmd != VK_NULL_HANDLE) {
+                VkBufferCopy regionA{};
+                regionA.srcOffset = stagingOffset;
+                regionA.dstOffset = 0;
+                regionA.size = bufferSize;
+                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferA(), 1, &regionA);
+                VkBufferCopy regionB{};
+                regionB.srcOffset = stagingOffset;
+                regionB.dstOffset = 0;
+                regionB.size = bufferSize;
+                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferB(), 1, &regionB);
+                transferCommandPool.endCommands(cmd);
+            }
+            memoryAllocator.free(stagingBuffer, stagingOffset);
+        }
+    }
 }
 
 void HeatDomainRuntime::waitGlobalSolveIdle() {

@@ -390,7 +390,6 @@ __device__ bool prepareCell(
 
   ConvexCell &cell = work.cell;
   cell.attachStorage(storage.cell, storage.workspace, RVDOverflowPlaneCount, RVDOverflowVertexCount);
-  cell.planeMoments = nullptr;
   if (!cell.loadStorage(resolveBaseCell(input.baseCells, seedId))) {
     failCell(seedId, cell.status == RVDStatus::Success ? RVDStatus::InvalidIndex : cell.status, output);
     return false;
@@ -804,6 +803,10 @@ __device__ bool writeRestrictedPlaneArea(
     reportPlaneAreaOutOfRange(output.packedError, seedId, plane, "nonFiniteArea");
     return false;
   }
+  if (baseArea < 0.0) {
+    reportPlaneAreaOutOfRange(output.packedError, seedId, plane, "negativeBaseArea");
+    return false;
+  }
   const double baseAbsSum = cellState.planeAreaAbsSums != nullptr
       ? cellState.planeAreaAbsSums[plane] * areaScale
       : fabs(baseArea);
@@ -811,13 +814,16 @@ __device__ bool writeRestrictedPlaneArea(
     reportPlaneAreaOutOfRange(output.packedError, seedId, plane, "invalidAbsoluteSum");
     return false;
   }
-  const double extent = double(cudaGeometry::CanonicalDomainSize) * input.invBaseScale;
-  const double facetFloor = 64.0 * DBL_EPSILON * extent * extent;
-  const double areaTolerance = fmax(facetFloor, fabs(baseArea) * 1e-6);
+  if (!isfinite(restrictedAbsSum) || restrictedAbsSum < 0.0) {
+    reportPlaneAreaOutOfRange(output.packedError, seedId, plane, "invalidRestrictedAbsoluteSum");
+    return false;
+  }
+  const double areaRoundoff =
+      256.0 * DBL_EPSILON * (baseAbsSum + restrictedAbsSum);
+  const double areaTolerance = fmax(areaRoundoff, fabs(baseArea) * 1e-6);
 
-  // reject non-positive plane area residuals
-  if (!(baseArea > areaTolerance)) {
-    if (rawArea > areaTolerance) {
+  if (baseArea == 0.0) {
+    if (fabs(rawArea) > areaRoundoff) {
       reportPlaneAreaOutOfRange(
           output.packedError, seedId, plane, "coverageOnDegenerateBaseFace");
       return false;

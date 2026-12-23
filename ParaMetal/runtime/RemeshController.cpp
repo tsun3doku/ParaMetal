@@ -96,9 +96,15 @@ bool RemeshController::buildProduct(uint64_t socketKey, RemeshProduct& product) 
     const SupportingHalfedge::IntrinsicMesh& mesh = system.intrinsicMesh();
     product.surfacePositions.reserve(mesh.vertices.size());
     product.surfaceNormals.reserve(mesh.vertices.size());
+    product.surfaceVertexLocationTypes.reserve(mesh.vertices.size());
+    product.surfaceVertexElementIds.reserve(mesh.vertices.size());
+    product.surfaceVertexBaryCoords.reserve(mesh.vertices.size());
     for (const SupportingHalfedge::IntrinsicVertex& vertex : mesh.vertices) {
         product.surfacePositions.push_back(vertex.position);
         product.surfaceNormals.push_back(vertex.normal);
+        product.surfaceVertexLocationTypes.push_back(vertex.inputLocationType);
+        product.surfaceVertexElementIds.push_back(vertex.inputElementId);
+        product.surfaceVertexBaryCoords.push_back(vertex.inputBaryCoords);
     }
     product.surfaceTriangleIndices = mesh.indices;
     product.surfaceFaceIds = mesh.faceIds;

@@ -83,6 +83,8 @@ public:
     uint32_t getRecordedTimelineFrames() const override { return playback.getRecordedFrameCount(); }
     uint32_t getSimulationAvailableFrame() const override;
     bool setTargetCourant(float value);
+    void setVisualizationGeneration(bool streamlines);
+    void requestStreamlineReconstruction();
 
     const CFDRuntime& getRuntime() const { return runtime; }
 
@@ -124,7 +126,7 @@ private:
     void updateDisplayFrameState(const SimTickContext& context);
     bool initializePlayback();
     bool waitForPublicationRelease(cudaStream_t stream);
-    bool publishDisplayState(cudaStream_t stream);
+    bool publishDisplayState(cudaStream_t stream, bool displayChanged);
 
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
@@ -141,11 +143,7 @@ private:
     VkDeviceSize outVelocityBufferOffset = 0;
     VkBuffer outGradientBuffer = VK_NULL_HANDLE;
     VkDeviceSize outGradientBufferOffset = 0;
-    cudaUtils::CudaBuffer<glm::vec4> d_streamlineSeeds;
-    cudaUtils::CudaBuffer<uint32_t> d_streamlineSeedFragments;
-    uint32_t streamlineSeedCount = 0;
     fragmentQuery::DeviceFragmentGeometry fragmentGeometry;
-    float streamlineStepLength = 0.0f;
 
     float kinematicViscosity = 1.516e-5f;
     glm::vec3 initialVelocity{0.0f};
@@ -153,6 +151,9 @@ private:
     float fixedTimeStep = 1.0f / 60.0f;
     float targetCourant = 0.5f;
     float simulationDuration = 10.0f;
+    bool generateStreamlines = false;
+    bool streamlinesDirty = true;
+    bool streamlineReadbackRequested = false;
 
     float simulatedTime = 0.0f;
     float physicsAccumulator = 0.0f;

@@ -5,12 +5,8 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
-#include <functional>
 #include <iostream>
 #include <limits>
-#include <numeric>
-#include <queue>
 #include <unordered_set>
 #include <cuda_runtime.h>
 
@@ -21,12 +17,7 @@
 #include "heat/HeatGpuStructs.hpp"
 #include "vulkan/CommandBufferManager.hpp"
 #include "vulkan/MemoryAllocator.hpp"
-#include "vulkan/VulkanBuffer.hpp"
 #include "vulkan/VulkanDevice.hpp"
-#include "spatial/SpatialNodeIndex.hpp"
-#include "heat/HeatGmls.hpp"
-#include "util/GeometryUtils.hpp"
-#include "spatial/TriangleHashGrid.hpp"
 
 HeatSystem::HeatSystem(
     VulkanDevice& vulkanDevice,
@@ -40,7 +31,9 @@ HeatSystem::HeatSystem(
       transferCommandPool(transferCommandPool),
       maxFramesInFlight(maxFramesInFlight) {
 
-    surfaceStage = std::make_unique<HeatSystemSurfaceStage>(vulkanDevice, maxFramesInFlight);
+    surfaceStage = std::make_unique<HeatSystemSurfaceStage>(
+        vulkanDevice, memoryAllocator, renderCommandPool, transferCommandPool,
+        maxFramesInFlight);
     fluidVolumeStage = std::make_unique<HeatFluidVolumeStage>(vulkanDevice, memoryAllocator, renderCommandPool, maxFramesInFlight);
 
     if (!surfaceStage->createDescriptorPool(0) ||  
@@ -203,6 +196,28 @@ void HeatSystem::setParams(float updatedSimulationDuration) {
     }
 }
 
+void HeatSystem::setVisualizationGeneration(
+    bool surfaceTemperatures,
+    bool surfaceGradients,
+    bool fluidVolume) {
+    if (generateSurfaceTemperatures != surfaceTemperatures) {
+        generateSurfaceTemperatures = surfaceTemperatures;
+        if (surfaceTemperatures) surfaceDataDirty = true;
+    }
+    if (generateSurfaceGradients != surfaceGradients) {
+        generateSurfaceGradients = surfaceGradients;
+        if (surfaceGradients) surfaceGradientDirty = true;
+    }
+    if (generateFluidVolume != fluidVolume) {
+        generateFluidVolume = fluidVolume;
+        if (fluidVolume) fluidVolumeDirty = true;
+    }
+}
+
+void HeatSystem::requestSurfaceTemperatureReconstruction() {
+    surfaceTemperatureReadbackRequested = true;
+}
+
 void HeatSystem::setDomainBoundaryConditions(const heat::DomainBoundaryConditions& boundaries) {
     bool formulationChanged = false;
     bool valuesChanged = false;
@@ -247,23 +262,8 @@ uint32_t HeatSystem::computeTimelineFrameCount() const {
     return std::max(1u, static_cast<uint32_t>(std::ceil(simulationDuration * TimelineFPS)));
 }
 
-void HeatSystem::releaseGmlsBuffers() {
-    for (auto& [runtimeModelId, buffers] : modelGMLSSurfaceBuffersByModelId) {
-        if (buffers.stencilBuffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffers.stencilBuffer, buffers.stencilBufferOffset);
-        }
-        if (buffers.valueWeightBuffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffers.valueWeightBuffer, buffers.valueWeightBufferOffset);
-        }
-        if (buffers.gradientWeightBuffer != VK_NULL_HANDLE) {
-            freeBuffer(memoryAllocator, buffers.gradientWeightBuffer, buffers.gradientWeightBufferOffset);
-        }
-    }
-    modelGMLSSurfaceBuffersByModelId.clear();
-}
-
 void HeatSystem::clearGlobalVoronoiInput() {
-    releaseGmlsBuffers();
+    surfaceStage->clearGMLSSurfaceBuffers(domainRuntime);
     simNodeCounts.clear();
     modelLocalToWorldByModelId.clear();
     domainRuntime.clearGlobalDomain();
@@ -394,6 +394,10 @@ void HeatSystem::update(const SimTickContext& context) {
                 temperatureBufferAIsCurrent = completedDestinationIsA;
                 physicsStepCompletedThisFrame = true;
                 ++completedSteps;
+                ++simulationStep;
+                simulatedTime = std::min(
+                    simulationDuration,
+                    static_cast<float>(simulationStep) * FixedTimeStep);
                 updateHeatProbes();
             }
         }
@@ -420,7 +424,7 @@ void HeatSystem::update(const SimTickContext& context) {
         !physicsFailed;
     const bool completedBefore = inputsValid &&
         simulationDuration > 0.0f &&
-        simulatedTime >= simulationDuration;
+        simulationStep >= computeTimelineFrameCount();
     updateLifecycleState(inputsValid, completedBefore, context.playing);
 
     if (getSimNodeState() != SimNodeState::Inactive) {
@@ -447,10 +451,15 @@ void HeatSystem::update(const SimTickContext& context) {
 
     const bool completedAfter = inputsValid &&
         simulationDuration > 0.0f &&
-        simulatedTime >= simulationDuration;
+        simulationStep >= computeTimelineFrameCount();
     updateLifecycleState(inputsValid, completedAfter, context.playing);
 
     updateDisplayFrameState(context);
+    if (inputsValid &&
+        surfaceTemperatureReadbackRequested && !surfaceDataDirty &&
+        (!currentReplayFromHistory || historicalSurfaceTemperaturesAvailable())) {
+        surfaceTemperatureReadbackRequested = false;
+    }
 
     computeWorkPendingThisFrame = getSimNodeState() != SimNodeState::Inactive &&
         isSubmissionReady() &&
@@ -458,8 +467,10 @@ void HeatSystem::update(const SimTickContext& context) {
          solveLaunched ||
          domainRuntime.advectionStagingCopyScheduled() ||
          needsInitialCapture ||
-         surfaceDataDirty ||
-         (fluidVolumeDirty && fluidVolumeReady()));
+         (surfaceDataDirty &&
+          (generateSurfaceTemperatures || surfaceTemperatureReadbackRequested)) ||
+         (generateSurfaceGradients && surfaceGradientDirty) ||
+         (generateFluidVolume && fluidVolumeDirty && fluidVolumeReady()));
 
     if (computeWorkPendingThisFrame) {
         domainRuntime.prepareGlobalRenderSynchronization(physicsStepCompletedThisFrame);
@@ -514,19 +525,9 @@ bool HeatSystem::setRuntimeFluidInitialTemperature(float temperatureC) {
 }
 
 void HeatSystem::forwardSim(const SimTickContext& context) {
-    auto* playbackData = playbackRuntime.getMappedPlaybackData();
-    if (!playbackData) {
-        shouldStepPhysics = false;
-        return;
-    }
-
-    playbackData->resetCounter = context.resetEpoch;
-    playbackData->recordedTimelineFrames = getRecordedTimelineFrames();
-    playbackData->timelineFrameCount = computeTimelineFrameCount();
-
     const bool canAdvance = getSimNodeState() == SimNodeState::Running &&
         context.playing &&
-        simulatedTime < simulationDuration;
+        simulationStep < computeTimelineFrameCount();
     if (canAdvance) {
         physicsAccumulator = std::min(physicsAccumulator + context.deltaSeconds, FixedTimeStep);
     } else {
@@ -535,41 +536,36 @@ void HeatSystem::forwardSim(const SimTickContext& context) {
     shouldStepPhysics = canAdvance && physicsAccumulator >= FixedTimeStep;
 
     if (shouldStepPhysics) {
-        const float remaining = std::max(0.0f, simulationDuration - simulatedTime);
-        const float simDelta = std::min(FixedTimeStep, remaining);
-
-        playbackData->deltaTime = simDelta;
         if (!domainRuntime.hasGlobalDomain()) {
-            simulatedTime = std::min(simulationDuration, simulatedTime + simDelta);
+            ++simulationStep;
+            simulatedTime = std::min(
+                simulationDuration,
+                static_cast<float>(simulationStep) * FixedTimeStep);
             physicsAccumulator = std::max(0.0f, physicsAccumulator - FixedTimeStep);
         }
-    } else {
-        playbackData->deltaTime = 0.0f;
-    }
-
-    if (domainRuntime.hasGlobalDomain() && physicsStepCompletedThisFrame) {
-        const float remaining = std::max(0.0f, simulationDuration - simulatedTime);
-        const float simDelta = std::min(FixedTimeStep, remaining);
-        simulatedTime = std::min(simulationDuration, simulatedTime + simDelta);
     }
 }
 
 void HeatSystem::updateDisplayFrameState(const SimTickContext& context) {
     const uint32_t recordedFrames = getRecordedTimelineFrames();
+
     currentDisplayFrame = context.currentFrame;
     currentReplayFromHistory = currentDisplayFrame < recordedFrames;
+    const bool sourceChanged = currentReplayFromHistory != lastReplayFromHistory;
 
-    const bool displayDataChanged = physicsStepCompletedThisFrame ||
-        currentReplayFromHistory != lastFluidReplayFromHistory ||
-        (currentReplayFromHistory && currentDisplayFrame != lastFluidDisplayFrame);
+    const bool temperatureChanged =
+        currentReplayFromHistory
+            ? currentDisplayFrame != lastDisplayFrame
+            : physicsStepCompletedThisFrame;
 
-    if (displayDataChanged) {
+    if (sourceChanged || temperatureChanged) {
         surfaceDataDirty = true;
+        surfaceGradientDirty = true;
         fluidVolumeDirty = true;
     }
 
-    lastFluidReplayFromHistory = currentReplayFromHistory;
-    lastFluidDisplayFrame = currentDisplayFrame;
+    lastReplayFromHistory = currentReplayFromHistory;
+    lastDisplayFrame = currentDisplayFrame;
 }
 
 bool HeatSystem::hasTimelineMetadata() const {
@@ -577,11 +573,9 @@ bool HeatSystem::hasTimelineMetadata() const {
 }
 
 uint32_t HeatSystem::getSimulationAvailableFrame() const {
-    if (simulatedTime <= 0.0f) {
-        return 0;
-    }
-    const uint32_t frame = static_cast<uint32_t>(std::floor(simulatedTime * TimelineFPS));
-    return std::min(frame, computeTimelineFrameCount());
+    return std::min(
+        simulationStep,
+        computeTimelineFrameCount());
 }
 
 bool HeatSystem::ensureConfigured() {
@@ -612,13 +606,11 @@ bool HeatSystem::ensureConfigured() {
 
     const bool heatVoronoiReady = domainRuntime.hasGlobalDomain() && rebuildGlobalThermalDomain();
 
-    configureGMLSSurfaceWeights(heatVoronoiReady);
-
     if (!heatVoronoiReady) {
+        surfaceStage->clearGMLSSurfaceBuffers(domainRuntime);
         std::cerr << "[HeatSystem] ensureConfigured FAILED: rebuildVoronoiRuntime"
                   << " modelRuntimeModelIds=" << modelRuntimeModelIds.size()
                   << " activeModels=" << domainRuntime.getActiveModels().size() << std::endl;
-        playbackRuntime.cleanup(memoryAllocator);
         return false;
     }
 
@@ -627,15 +619,13 @@ bool HeatSystem::ensureConfigured() {
     for (const auto& [runtimeModelId, heatModel] : domainRuntime.getActiveModels()) {
         (void)runtimeModelId;
         if (!heatModel) continue;
-        if (!heatModel->initializePlayback(
-                vulkanDevice, memoryAllocator, frameCapacity)) {
+        if (!heatModel->initializePlayback(frameCapacity)) {
             playbackReady = false;
             break;
         }
     }
     if (playbackReady && fluidRuntime &&
-        !fluidRuntime->initializePlayback(
-            vulkanDevice, memoryAllocator, frameCapacity)) {
+        !fluidRuntime->initializePlayback(vulkanDevice, memoryAllocator, frameCapacity)) {
         playbackReady = false;
     }
     if (!playbackReady) {
@@ -644,7 +634,8 @@ bool HeatSystem::ensureConfigured() {
         return false;
     }
 
-    if (!prepareSurfaceData()) {
+    if (!surfaceStage->prepareSurfaceData(
+            domainRuntime, modelRuntimeModelIds, simNodeCounts)) {
         std::cerr << "[HeatSystem] ensureConfigured FAILED: prepareSurfaceData" << std::endl;
         return false;
     }
@@ -655,14 +646,12 @@ bool HeatSystem::ensureConfigured() {
             if (!domainRuntime.rebuildGlobalSolver(models, fluidRuntime.get(), vulkanDevice, FixedTimeStep)) {
                 std::cerr << "[HeatSystem] ensureConfigured FAILED: rebuildGlobalSolver"
                           << " activeModels=" << models.size() << std::endl;
-                playbackRuntime.cleanup(memoryAllocator);
                 return false;
             }
         } else if (domainRuntime.globalValuesDirty()) {
             if (!domainRuntime.updateGlobalValues(models, fluidRuntime.get(), FixedTimeStep)) {
                 std::cerr << "[HeatSystem] ensureConfigured FAILED: updateGlobalValues"
                           << " activeModels=" << models.size() << std::endl;
-                playbackRuntime.cleanup(memoryAllocator);
                 return false;
             }
         }
@@ -682,186 +671,6 @@ bool HeatSystem::ensureConfigured() {
 
     voronoiConfigDirty = false;
     heatParamsDirty = false;
-    return true;
-}
-
-bool HeatSystem::setupDescriptors(
-    const std::vector<VkBuffer>& surfaceBuffers,
-    const std::vector<VkDeviceSize>& surfaceOffsets,
-    const std::vector<VkBuffer>& gradientBuffers,
-    const std::vector<VkDeviceSize>& gradientOffsets) {
-    if (!recreateDescriptorPools()) {
-        return false;
-    }
-
-    surfaceDataDirty = true;
-
-    if (!playbackRuntime.initialize(vulkanDevice, memoryAllocator)) return false;
-
-    for (size_t i = 0; i < modelRuntimeModelIds.size() && i < surfaceBuffers.size(); ++i) {
-        const uint32_t runtimeModelId = modelRuntimeModelIds[i];
-        HeatModelRuntime* heatModel = domainRuntime.getModelByRuntimeId(runtimeModelId);
-        if (!heatModel) continue;
-
-        auto itCount = simNodeCounts.find(runtimeModelId);
-        uint32_t nodeCount = (itCount != simNodeCounts.end()) ? itCount->second : 0;
-        if (nodeCount == 0) continue;
-
-        if (!heatModel->updateAllDescriptors(
-            surfaceBuffers[i],
-            surfaceOffsets[i],
-            gradientBuffers[i],
-            gradientOffsets[i],
-            surfaceStage->getDescriptorSetLayout(),
-            surfaceStage->getGradientDescriptorSetLayout(),
-            surfaceStage->getDescriptorPool(),
-            playbackRuntime.getPlaybackBuffer(),
-            playbackRuntime.getPlaybackBufferOffset(),
-            true)) {
-            return false;
-        }
-    }
-
-    for (size_t i = 0; i < modelRuntimeModelIds.size() && i < surfaceBuffers.size(); ++i) {
-        HeatModelRuntime* heatModel = domainRuntime.getModelByRuntimeId(modelRuntimeModelIds[i]);
-        if (!heatModel) continue;
-        heatModel->retainSurfaceBuffers(
-            surfaceBuffers[i],
-            surfaceOffsets[i],
-            gradientBuffers[i],
-            gradientOffsets[i]);
-    }
-
-    return true;
-}
-
-bool HeatSystem::prepareSurfaceData() {
-    if (!recreateDescriptorPools()) {
-        return false;
-    }
-
-    surfaceDataDirty = true;
-
-    if (!playbackRuntime.initialize(vulkanDevice, memoryAllocator)) {
-        return false;
-    }
-
-    const VkDeviceSize storageAlignment =
-        vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
-
-    std::vector<VkBuffer> surfaceBuffers(modelRuntimeModelIds.size(), VK_NULL_HANDLE);
-    std::vector<VkDeviceSize> surfaceOffsets(modelRuntimeModelIds.size(), 0);
-    std::vector<VkBuffer> gradientBuffers(modelRuntimeModelIds.size(), VK_NULL_HANDLE);
-    std::vector<VkDeviceSize> gradientOffsets(modelRuntimeModelIds.size(), 0);
-
-    const auto freePrepared = [&]() {
-        for (size_t i = 0; i < surfaceBuffers.size(); ++i) {
-            freeBuffer(memoryAllocator, surfaceBuffers[i], surfaceOffsets[i]);
-            freeBuffer(memoryAllocator, gradientBuffers[i], gradientOffsets[i]);
-        }
-    };
-
-    for (size_t i = 0; i < modelRuntimeModelIds.size(); ++i) {
-        HeatModelRuntime* model = domainRuntime.getModelByRuntimeId(modelRuntimeModelIds[i]);
-        if (!model) {
-            continue;
-        }
-
-        const auto countIt = simNodeCounts.find(modelRuntimeModelIds[i]);
-        const uint32_t nodeCount = (countIt != simNodeCounts.end()) ? countIt->second : 0;
-        if (nodeCount == 0) {
-            continue;
-        }
-
-        const std::vector<glm::vec3>& positions = model->getSurfacePositions();
-        const std::vector<glm::vec3>& normals = model->getSurfaceNormals();
-        const std::vector<uint32_t>& triangleIndices = model->getSurfaceTriangleIndices();
-        const size_t vertexCount = model->getSurfaceVertexCount();
-        if (vertexCount == 0 || normals.size() != vertexCount || triangleIndices.size() < 3) {
-            freePrepared();
-            return false;
-        }
-
-        const std::vector<float> vertexAreas = computeVertexAreas(positions, triangleIndices);
-        std::vector<heat::SurfacePoint> surfacePoints(vertexCount);
-        for (size_t vertexId = 0; vertexId < vertexCount; ++vertexId) {
-            heat::SurfacePoint& surfacePoint = surfacePoints[vertexId];
-            surfacePoint.position = positions[vertexId];
-            surfacePoint.temperatureC = model->getInitialTemperatureC();
-            surfacePoint.normal = normals[vertexId];
-            surfacePoint.vertexArea = vertexId < vertexAreas.size() ? vertexAreas[vertexId] : 0.0f;
-            surfacePoint.color = glm::vec4(1.0f);
-        }
-
-        if (uploadDeviceBuffer(
-                memoryAllocator,
-                renderCommandPool,
-                surfacePoints.data(),
-                sizeof(heat::SurfacePoint) * vertexCount,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                storageAlignment,
-                surfaceBuffers[i],
-                surfaceOffsets[i]) != VK_SUCCESS) {
-            freePrepared();
-            return false;
-        }
-
-        std::vector<glm::vec4> zeroGradients(vertexCount, glm::vec4(0.0f));
-        if (uploadDeviceBuffer(
-                memoryAllocator,
-                renderCommandPool,
-                zeroGradients.data(),
-                sizeof(glm::vec4) * vertexCount,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                storageAlignment,
-                gradientBuffers[i],
-                gradientOffsets[i]) != VK_SUCCESS) {
-            freePrepared();
-            return false;
-        }
-    }
-
-    if (!setupDescriptors(surfaceBuffers, surfaceOffsets, gradientBuffers, gradientOffsets)) {
-        freePrepared();
-        return false;
-    }
-    return true;
-}
-
-void HeatSystem::configureGMLSSurfaceWeights(bool heatVoronoiReady) {
-    for (const auto& [runtimeModelId, heatModel] : domainRuntime.getActiveModels()) {
-        if (!heatModel) continue;
-
-        if (!heatVoronoiReady) {
-            heatModel->setGMLSSurfaceWeights(VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0, 0, VK_NULL_HANDLE, 0, 0);
-            continue;
-        }
-
-        const auto buffersIt = modelGMLSSurfaceBuffersByModelId.find(runtimeModelId);
-        if (buffersIt == modelGMLSSurfaceBuffersByModelId.end()) {
-            heatModel->setGMLSSurfaceWeights(VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0, 0, VK_NULL_HANDLE, 0, 0);
-            continue;
-        }
-        const ModelGMLSSurfaceBuffers& buffers = buffersIt->second;
-        heatModel->setGMLSSurfaceWeights(
-            buffers.stencilBuffer,
-            buffers.stencilBufferOffset,
-            buffers.valueWeightBuffer,
-            buffers.valueWeightBufferOffset,
-            buffers.valueWeightCount,
-            buffers.gradientWeightBuffer,
-            buffers.gradientWeightBufferOffset,
-            buffers.gradientWeightCount);
-    }
-}
-
-bool HeatSystem::recreateDescriptorPools() {
-    uint32_t numModels = static_cast<uint32_t>(modelRuntimeModelIds.size());
-
-    if (!surfaceStage->createDescriptorPool(numModels)) {
-        return false;
-    }
     return true;
 }
 
@@ -950,13 +759,15 @@ uint32_t HeatSystem::getTimelineFrameCount() const {
 
 void HeatSystem::resetSimulationState() {
     simulatedTime = 0.0f;
+    simulationStep = 0;
+    surfaceTemperatureReadbackRequested = false;
     shouldStepPhysics = false;
     physicsFailed = false;
     needsInitialCapture = true;
     physicsAccumulator = 0.0f;
     temperatureBufferAIsCurrent = true;
-    playbackRuntime.reset();
-    resetVoronoiTemperatures();
+    domainRuntime.resetTemperatures(
+        fluidRuntime.get(), memoryAllocator, transferCommandPool);
 
     for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
         if (!heatModel) {
@@ -974,82 +785,7 @@ void HeatSystem::resetSimulationState() {
     }
     fluidVolumeDirty = true;
     surfaceDataDirty = true;
-}
-
-void HeatSystem::resetVoronoiTemperatures() {
-    for (const auto& [runtimeModelId, heatModel] : domainRuntime.getActiveModels()) {
-        if (!heatModel) continue;
-
-        const float resetTemperatureC = heatModel->hasPrescribedTemperature()
-            ? heatModel->getPrescribedTemperatureC()
-            : heatModel->getInitialTemperatureC();
-        uint32_t nodeCount = heatModel->getSimNodeCount();
-        if (nodeCount == 0) continue;
-
-            VkDeviceSize bufferSize = nodeCount * sizeof(float);
-        std::vector<float> temps(nodeCount, resetTemperatureC);
-
-        VkBuffer stagingBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stagingOffset = 0;
-        void* stagingMapped = nullptr;
-        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) != VK_SUCCESS || !stagingMapped) {
-            continue;
-        }
-
-        std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
-
-        VkCommandBuffer cmd = transferCommandPool.beginCommands();
-        if (cmd != VK_NULL_HANDLE) {
-                    VkBufferCopy regionA{};
-            regionA.srcOffset = stagingOffset;
-            regionA.dstOffset = 0;
-            regionA.size = bufferSize;
-            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferA(), 1, &regionA);
-
-                    VkBufferCopy regionB{};
-            regionB.srcOffset = stagingOffset;
-            regionB.dstOffset = 0;
-            regionB.size = bufferSize;
-            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferB(), 1, &regionB);
-
-            transferCommandPool.endCommands(cmd);
-        }
-
-        memoryAllocator.free(stagingBuffer, stagingOffset);
-    }
-
-    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
-        const float resetTemperatureC = fluidRuntime->getInitialTemperatureC();
-        const uint32_t nodeCount = fluidRuntime->getNodeCount();
-        VkDeviceSize bufferSize = nodeCount * sizeof(float);
-        std::vector<float> temps(nodeCount, resetTemperatureC);
-
-        VkBuffer stagingBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stagingOffset = 0;
-        void* stagingMapped = nullptr;
-        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) == VK_SUCCESS && stagingMapped) {
-            std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
-
-            VkCommandBuffer cmd = transferCommandPool.beginCommands();
-            if (cmd != VK_NULL_HANDLE) {
-                VkBufferCopy regionA{};
-                regionA.srcOffset = stagingOffset;
-                regionA.dstOffset = 0;
-                regionA.size = bufferSize;
-                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferA(), 1, &regionA);
-
-                VkBufferCopy regionB{};
-                regionB.srcOffset = stagingOffset;
-                regionB.dstOffset = 0;
-                regionB.size = bufferSize;
-                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferB(), 1, &regionB);
-
-                transferCommandPool.endCommands(cmd);
-            }
-
-            memoryAllocator.free(stagingBuffer, stagingOffset);
-        }
-    }
+    surfaceGradientDirty = true;
 }
 
 bool HeatSystem::createComputeCommandBuffers(uint32_t maxFramesInFlight) {
@@ -1073,7 +809,7 @@ bool HeatSystem::isSubmissionReady() const {
 }
 
 bool HeatSystem::voronoiReady() const {
-    if (!playbackRuntime.isInitialized() || modelRuntimeModelIds.empty()) {
+    if (modelRuntimeModelIds.empty() || playbackCapacity() == 0u) {
         return false;
     }
     if (domainRuntime.hasGlobalDomain()) {
@@ -1090,93 +826,15 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
         return;
     }
 
-    ++renderedFrameCounter;
-
-    if (domainRuntime.advectionStagingCopyScheduled()) {
-        const auto& adv = domainRuntime.getAdvectionInput();
-        std::vector<VkBufferMemoryBarrier> barriers;
-        if (adv.faceFluxBuffer != VK_NULL_HANDLE && domainRuntime.getAdvectionFaceFluxBuffer() != VK_NULL_HANDLE && adv.faceFluxBufferSize > 0) {
-            VkBufferCopy copyRegion{};
-            copyRegion.size = adv.faceFluxBufferSize;
-            vkCmdCopyBuffer(commandBuffer, adv.faceFluxBuffer, domainRuntime.getAdvectionFaceFluxBuffer(), 1, &copyRegion);
-
-            VkBufferMemoryBarrier barrier{};
-            barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-            barrier.buffer = domainRuntime.getAdvectionFaceFluxBuffer();
-            barrier.offset = 0;
-            barrier.size = adv.faceFluxBufferSize;
-            barriers.push_back(barrier);
-        }
-        if (adv.boundaryFluxBuffer != VK_NULL_HANDLE && domainRuntime.getAdvectionBoundaryFluxBuffer() != VK_NULL_HANDLE && adv.boundaryFluxBufferSize > 0) {
-            VkBufferCopy copyRegion{};
-            copyRegion.size = adv.boundaryFluxBufferSize;
-            vkCmdCopyBuffer(commandBuffer, adv.boundaryFluxBuffer, domainRuntime.getAdvectionBoundaryFluxBuffer(), 1, &copyRegion);
-
-            VkBufferMemoryBarrier barrier{};
-            barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-            barrier.buffer = domainRuntime.getAdvectionBoundaryFluxBuffer();
-            barrier.offset = 0;
-            barrier.size = adv.boundaryFluxBufferSize;
-            barriers.push_back(barrier);
-        }
-        if (!barriers.empty()) {
-            vkCmdPipelineBarrier(
-                commandBuffer,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                0, 0, nullptr,
-                static_cast<uint32_t>(barriers.size()), barriers.data(),
-                0, nullptr);
-        }
-    }
+    domainRuntime.recordAdvectionCopy(commandBuffer);
 
     bool hasWork = hasDispatchableComputeWork();
     if (hasWork) {
-        const auto* pbData = playbackRuntime.getMappedPlaybackData();
         const uint32_t recordedFrames = getRecordedTimelineFrames();
         const uint32_t capacity = playbackCapacity();
 
         if (needsInitialCapture && capacity > 0u) {
-            for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
-                if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
-
-                VkBufferMemoryBarrier barrier{};
-                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-                barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                barrier.buffer = heatModel->getTempBufferA();
-                barrier.offset = 0;
-                barrier.size = heatModel->getSimNodeCount() * sizeof(float);
-                vkCmdPipelineBarrier(commandBuffer,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, 0, nullptr, 1, &barrier, 0, nullptr);
-
-                auto* pb = heatModel->getPlayback();
-                if (pb) {
-                    pb->recordFrame(commandBuffer,
-                        heatModel->getTempBufferA(),
-                        0);
-                }
-            }
-
-            if (fluidRuntime && fluidRuntime->getNodeCount() > 0 && fluidRuntime->getPlayback()) {
-                VkBufferMemoryBarrier barrier{};
-                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-                barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                barrier.buffer = fluidRuntime->getTempBufferA();
-                barrier.offset = 0;
-                barrier.size = fluidRuntime->getNodeCount() * sizeof(float);
-                vkCmdPipelineBarrier(commandBuffer,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, 0, nullptr, 1, &barrier, 0, nullptr);
-
-                fluidRuntime->getPlayback()->recordFrame(commandBuffer, fluidRuntime->getTempBufferA(), 0);
-            }
+            playbackRuntime.recordInitialFrames(commandBuffer, domainRuntime.getActiveModels(), fluidRuntime.get());
             needsInitialCapture = false;
         }
 
@@ -1184,66 +842,13 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
             physicsStepCompletedThisFrame && capacity > 0u && recordedFrames < capacity;
 
         if (captureFrame) {
-            std::vector<VkBufferMemoryBarrier> captureBarriers;
-            for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
-                if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
-
-                VkBuffer finalBuf = temperatureBufferAIsCurrent
-                    ? heatModel->getTempBufferA()
-                    : heatModel->getTempBufferB();
-
-                VkBufferMemoryBarrier barrier{};
-                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-                barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                barrier.buffer = finalBuf;
-                barrier.offset = 0;
-                barrier.size = heatModel->getSimNodeCount() * sizeof(float);
-                captureBarriers.push_back(barrier);
-            }
-
-            if (fluidRuntime && fluidRuntime->getNodeCount() > 0 && fluidRuntime->getPlayback()) {
-                VkBuffer finalBuf = temperatureBufferAIsCurrent
-                    ? fluidRuntime->getTempBufferA()
-                    : fluidRuntime->getTempBufferB();
-
-                VkBufferMemoryBarrier barrier{};
-                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-                barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                barrier.buffer = finalBuf;
-                barrier.offset = 0;
-                barrier.size = fluidRuntime->getNodeCount() * sizeof(float);
-                captureBarriers.push_back(barrier);
-            }
-
-            if (!captureBarriers.empty()) {
-                vkCmdPipelineBarrier(commandBuffer,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, 0, nullptr,
-                    static_cast<uint32_t>(captureBarriers.size()), captureBarriers.data(),
-                    0, nullptr);
-            }
-            for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
-                if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
-                auto* pb = heatModel->getPlayback();
-                if (!pb) continue;
-                VkBuffer finalBuf = temperatureBufferAIsCurrent
-                    ? heatModel->getTempBufferA()
-                    : heatModel->getTempBufferB();
-                pb->recordFrame(commandBuffer, finalBuf, 0);
-            }
-            if (fluidRuntime && fluidRuntime->getNodeCount() > 0 && fluidRuntime->getPlayback()) {
-                VkBuffer finalBuf = temperatureBufferAIsCurrent
-                    ? fluidRuntime->getTempBufferA()
-                    : fluidRuntime->getTempBufferB();
-                fluidRuntime->getPlayback()->recordFrame(commandBuffer, finalBuf, 0);
-            }
+            playbackRuntime.recordCompletedFrame(
+                commandBuffer, domainRuntime.getActiveModels(),
+                fluidRuntime.get(), temperatureBufferAIsCurrent);
             domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
         }
 
-            const uint32_t displayFrame = currentDisplayFrame;
+        const uint32_t displayFrame = currentDisplayFrame;
         const bool replayFromHistory = currentReplayFromHistory;
 
         if (replayFromHistory) {
@@ -1295,23 +900,29 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
             }
         }
 
-        if (surfaceDataDirty) {
+        if (surfaceDataDirty &&
+            (generateSurfaceTemperatures || surfaceTemperatureReadbackRequested)) {
             if (!replayFromHistory) {
                 domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
             }
             surfaceStage->dispatchSurfaceTemperatureUpdates(
                 commandBuffer, domainRuntime.getActiveModels(),
                 replayFromHistory, currentIsB, renderFrameSlot);
-
-            if (renderedFrameCounter % 4 == 0) {
-                surfaceStage->dispatchSurfaceGradientUpdates(
-                    commandBuffer, domainRuntime.getActiveModels(),
-                    replayFromHistory, currentIsB, renderFrameSlot);
-            }
             surfaceDataDirty = false;
+            surfaceTemperatureReadbackRequested = false;
         }
 
-        if (fluidVolumeDirty && fluidVolumeReady()) {
+        if (generateSurfaceGradients && surfaceGradientDirty) {
+            if (!replayFromHistory) {
+                domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+            }
+            surfaceStage->dispatchSurfaceGradientUpdates(
+                commandBuffer, domainRuntime.getActiveModels(),
+                replayFromHistory, currentIsB, renderFrameSlot);
+            surfaceGradientDirty = false;
+        }
+
+        if (generateFluidVolume && fluidVolumeDirty && fluidVolumeReady()) {
             VkBuffer sourceBuf = VK_NULL_HANDLE;
             VkDeviceSize sourceOff = 0;
             if (replayFromHistory && fluidRuntime->getPlayback() && fluidRuntime->getPlayback()->getHistoryBuffer() != VK_NULL_HANDLE) {
@@ -1350,9 +961,6 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         return false;
     }
 
-    releaseGmlsBuffers();
-
-    const VkDeviceSize alignment = vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
     const auto& models = domainRuntime.getActiveModels();
     std::vector<uint32_t> modelIds;
     modelIds.reserve(models.size());
@@ -1398,286 +1006,8 @@ bool HeatSystem::rebuildGlobalThermalDomain() {
         }
     }
 
-    for (uint32_t runtimeModelId : modelIds) {
-        HeatModelRuntime* heatModelPtr = domainRuntime.getModelByRuntimeId(runtimeModelId);
-        const auto fragmentIdsIt = fragmentIdsByModelId.find(runtimeModelId);
-        const auto placementIt = modelLocalToWorldByModelId.find(runtimeModelId);
-        if (!heatModelPtr || fragmentIdsIt == fragmentIdsByModelId.end() ||
-            placementIt == modelLocalToWorldByModelId.end()) {
-            return false;
-        }
-        const std::array<float, 16>& placement = placementIt->second;
-        const glm::mat4 localToWorld(
-            placement[0], placement[1], placement[2], placement[3],
-            placement[4], placement[5], placement[6], placement[7],
-            placement[8], placement[9], placement[10], placement[11],
-            placement[12], placement[13], placement[14], placement[15]);
-
-        const auto& fragmentIds = fragmentIdsIt->second;
-        std::vector<glm::vec3> fragmentPositions;
-        fragmentPositions.reserve(fragmentIds.size());
-        for (uint32_t fragmentId : fragmentIds) {
-            fragmentPositions.push_back(glm::vec3(vemMesh.cells[fragmentId].centroid));
-        }
-
-        const auto& surfacePositions = heatModelPtr->getSurfacePositions();
-        const size_t surfaceVertexCount = surfacePositions.size();
-
-        SpatialNodeIndex nodeIndex;
-        nodeIndex.rebuild(fragmentPositions);
-
-        constexpr uint32_t InvalidLocal = UINT32_MAX;
-        constexpr uint32_t SupportCount = 32;
-
-        const uint32_t fragmentCount = static_cast<uint32_t>(fragmentIds.size());
-        const uint32_t targetSupportCount = std::min(SupportCount, fragmentCount);
-
-        std::vector<uint32_t> globalToLocal(vemMesh.cells.size(), InvalidLocal);
-        for (uint32_t local = 0; local < fragmentCount; ++local) {
-            globalToLocal[fragmentIds[local]] = local;
-        }
-
-        std::vector<std::vector<uint32_t>> adjacency(fragmentCount);
-        for (const auto& pair : domainRuntime.getFaceFragmentPairs()) {
-            if (pair.first >= globalToLocal.size() || pair.second >= globalToLocal.size()) {
-                continue;
-            }
-            const uint32_t a = globalToLocal[pair.first];
-            const uint32_t b = globalToLocal[pair.second];
-            if (a == InvalidLocal || b == InvalidLocal) {
-                continue;
-            }
-            adjacency[a].push_back(b);
-            adjacency[b].push_back(a);
-        }
-
-        std::vector<uint32_t> visitStamp(fragmentCount, 0);
-        uint32_t currentStamp = 0;
-
-        std::vector<heat::GMLSSurfaceStencil> stencils(surfaceVertexCount);
-        std::vector<glm::dvec3> gmlsTargetPositions(surfaceVertexCount);
-        std::vector<glm::vec4> gmlsSamplePositions;
-        gmlsSamplePositions.reserve(fragmentPositions.size());
-        for (const glm::vec3& position : fragmentPositions) {
-            gmlsSamplePositions.push_back(glm::vec4(position, 1.0f));
-        }
-        std::vector<uint32_t> gmlsSupportOffsets;
-        gmlsSupportOffsets.reserve(surfaceVertexCount + 1u);
-        gmlsSupportOffsets.push_back(0u);
-        std::vector<uint32_t> gmlsSupportIndices;
-        gmlsSupportIndices.reserve(surfaceVertexCount * targetSupportCount);
-
-        uint32_t modelIndex = UINT32_MAX;
-        for (size_t c = 0; c < modelRuntimeModelIds.size(); ++c) {
-            if (modelRuntimeModelIds[c] == runtimeModelId) {
-                modelIndex = static_cast<uint32_t>(c);
-                break;
-            }
-        }
-
-        const std::vector<uint32_t>* modelTriangleIndices =
-            (modelIndex < modelSurfaceTriangleIndices.size())
-                ? &modelSurfaceTriangleIndices[modelIndex]
-                : nullptr;
-
-        std::vector<glm::vec3> worldSurfacePositions;
-        TriangleHashGrid surfaceGrid;
-        if (modelTriangleIndices != nullptr &&
-            !modelTriangleIndices->empty() &&
-            !surfacePositions.empty()) {
-            worldSurfacePositions.resize(surfacePositions.size());
-            glm::vec3 boundsMin(std::numeric_limits<float>::max());
-            glm::vec3 boundsMax(-std::numeric_limits<float>::max());
-            for (size_t i = 0; i < surfacePositions.size(); ++i) {
-                const glm::vec3 world = glm::vec3(
-                    localToWorld * glm::vec4(surfacePositions[i], 1.0f));
-                worldSurfacePositions[i] = world;
-                boundsMin = glm::min(boundsMin, world);
-                boundsMax = glm::max(boundsMax, world);
-            }
-            const glm::vec3 extent = boundsMax - boundsMin;
-            const float maxExtent = std::max(std::max(extent.x, extent.y), extent.z);
-            const float cellSize = std::max(1e-6f, maxExtent / 64.0f);
-            const glm::vec3 padding(cellSize);
-            surfaceGrid.build(
-                worldSurfacePositions,
-                *modelTriangleIndices,
-                boundsMin - padding,
-                boundsMax + padding,
-                cellSize);
-        }
-
-        for (size_t vertexId = 0; vertexId < surfaceVertexCount; ++vertexId) {
-            const glm::vec3 worldPos = glm::vec3(localToWorld * glm::vec4(surfacePositions[vertexId], 1.0f));
-            gmlsTargetPositions[vertexId] = glm::dvec3(worldPos);
-
-            std::vector<uint32_t> nearestNodeIds;
-            std::vector<float> distanceSquared;
-
-                    uint32_t anchor = InvalidLocal;
-            uint32_t candidateCount = std::min(64u, fragmentCount);
-            uint32_t testedCount = 0;
-
-            while (anchor == InvalidLocal) {
-                nodeIndex.findKNearest(
-                    worldPos,
-                    candidateCount,
-                    nearestNodeIds,
-                    distanceSquared);
-
-                for (uint32_t k = testedCount; k < nearestNodeIds.size(); ++k) {
-                    const uint32_t localFrag = nearestNodeIds[k];
-                    const glm::vec3 nodePos = fragmentPositions[localFrag];
-
-                    if (modelTriangleIndices != nullptr &&
-                        !worldSurfacePositions.empty() &&
-                        surfaceGrid.segmentIntersects(
-                            worldPos,
-                            nodePos,
-                            worldSurfacePositions,
-                            *modelTriangleIndices)) {
-                        continue;
-                    }
-
-                    anchor = localFrag;
-                    break;
-                }
-
-                if (anchor != InvalidLocal || candidateCount == fragmentCount) {
-                    break;
-                }
-
-                testedCount = static_cast<uint32_t>(nearestNodeIds.size());
-                candidateCount = std::min(candidateCount * 2u, fragmentCount);
-            }
-
-            std::vector<uint32_t> supportLocalIds;
-
-            if (anchor != InvalidLocal) {
-                using QueueEntry = std::pair<float, uint32_t>;
-                std::priority_queue<
-                    QueueEntry,
-                    std::vector<QueueEntry>,
-                    std::greater<QueueEntry>> frontier;
-
-                ++currentStamp;
-                if (currentStamp == 0) {
-                    std::fill(visitStamp.begin(), visitStamp.end(), 0u);
-                    currentStamp = 1;
-                }
-
-                const auto pushFragment = [&](uint32_t localFrag) {
-                    if (visitStamp[localFrag] == currentStamp) {
-                        return;
-                    }
-
-                    visitStamp[localFrag] = currentStamp;
-                    const glm::vec3 delta = fragmentPositions[localFrag] - worldPos;
-                    const float distSq = glm::dot(delta, delta);
-                    frontier.emplace(distSq, localFrag);
-                };
-
-                pushFragment(anchor);
-
-                while (!frontier.empty() && supportLocalIds.size() < targetSupportCount) {
-                    const auto [distSq, localFrag] = frontier.top();
-                    frontier.pop();
-
-                    supportLocalIds.push_back(localFrag);
-
-                    for (uint32_t neighbor : adjacency[localFrag]) {
-                        pushFragment(neighbor);
-                    }
-                }
-            }
-
-            gmlsSupportIndices.insert(
-                gmlsSupportIndices.end(), supportLocalIds.begin(), supportLocalIds.end());
-            gmlsSupportOffsets.push_back(
-                static_cast<uint32_t>(gmlsSupportIndices.size()));
-        }
-
-        heat::GmlsWeightResult gmlsResult;
-        if (!heat::computeGmlsWeightsCuda(
-                gmlsTargetPositions,
-                gmlsSamplePositions,
-                gmlsSupportOffsets,
-                gmlsSupportIndices,
-                1.0e-6,
-                true,
-                gmlsResult)) {
-            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: CUDA GMLS weights id="
-                      << runtimeModelId << std::endl;
-            return false;
-        }
-        if (gmlsResult.targetStatus.size() != surfaceVertexCount ||
-            gmlsResult.valueWeights.size() != gmlsSupportIndices.size() ||
-            gmlsResult.gradientWeights.size() != gmlsSupportIndices.size()) {
-            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: CUDA GMLS result size id="
-                      << runtimeModelId << std::endl;
-            return false;
-        }
-
-        uint32_t failedStencilCount = 0;
-        uint32_t reportedStencilFailures = 0;
-        for (size_t vertexId = 0; vertexId < surfaceVertexCount; ++vertexId) {
-            const uint32_t offset = gmlsSupportOffsets[vertexId];
-            const uint32_t count = gmlsSupportOffsets[vertexId + 1u] - offset;
-            const uint32_t status = gmlsResult.targetStatus[vertexId];
-            if (status == static_cast<uint32_t>(gmls::TargetStatus::Ok)) {
-                stencils[vertexId].valueWeightOffset = offset;
-                stencils[vertexId].valueWeightCount = count;
-                stencils[vertexId].gradientWeightOffset = offset;
-                stencils[vertexId].gradientWeightCount = count;
-                continue;
-            }
-            ++failedStencilCount;
-            if (reportedStencilFailures < 10u) {
-                ++reportedStencilFailures;
-                std::cerr << "[HeatSystem] GMLS stencil failed: model=" << runtimeModelId
-                          << " vertex=" << vertexId
-                          << " status=" << status
-                          << " support=" << count << std::endl;
-            }
-        }
-
-        if (failedStencilCount > 0) {
-            std::cerr << "[HeatSystem] GMLS stencil failures: model=" << runtimeModelId
-                      << " failed=" << failedStencilCount
-                      << " total=" << surfaceVertexCount << std::endl;
-        }
-        VkBuffer stencilBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stencilBufferOffset = 0;
-        VkBuffer valueWeightBuffer = VK_NULL_HANDLE;
-        VkDeviceSize valueWeightBufferOffset = 0;
-        VkBuffer gradientWeightBuffer = VK_NULL_HANDLE;
-        VkDeviceSize gradientWeightBufferOffset = 0;
-        if (uploadDeviceBuffer(memoryAllocator, transferCommandPool, stencils.data(),
-                stencils.size() * sizeof(heat::GMLSSurfaceStencil), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                alignment, stencilBuffer, stencilBufferOffset) != VK_SUCCESS ||
-            uploadDeviceBuffer(memoryAllocator, transferCommandPool, gmlsResult.valueWeights.data(),
-                gmlsResult.valueWeights.size() * sizeof(heat::GMLSSurfaceWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                alignment, valueWeightBuffer, valueWeightBufferOffset) != VK_SUCCESS ||
-            uploadDeviceBuffer(memoryAllocator, transferCommandPool, gmlsResult.gradientWeights.data(),
-                gmlsResult.gradientWeights.size() * sizeof(heat::GMLSSurfaceGradientWeight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                alignment, gradientWeightBuffer, gradientWeightBufferOffset) != VK_SUCCESS) {
-            std::cerr << "[HeatSystem] rebuildGlobalThermalDomain FAILED: gmls upload id=" << runtimeModelId << std::endl;
-            freeBuffer(memoryAllocator, stencilBuffer, stencilBufferOffset);
-            freeBuffer(memoryAllocator, valueWeightBuffer, valueWeightBufferOffset);
-            freeBuffer(memoryAllocator, gradientWeightBuffer, gradientWeightBufferOffset);
-            return false;
-        }
-
-        ModelGMLSSurfaceBuffers& buffers =
-            modelGMLSSurfaceBuffersByModelId[runtimeModelId];
-        buffers.stencilBuffer = stencilBuffer;
-        buffers.stencilBufferOffset = stencilBufferOffset;
-        buffers.valueWeightBuffer = valueWeightBuffer;
-        buffers.valueWeightBufferOffset = valueWeightBufferOffset;
-        buffers.valueWeightCount = gmlsResult.valueWeights.size();
-        buffers.gradientWeightBuffer = gradientWeightBuffer;
-        buffers.gradientWeightBufferOffset = gradientWeightBufferOffset;
-        buffers.gradientWeightCount = gmlsResult.gradientWeights.size();
+    if (!surfaceStage->buildGmlsSurfaceWeights(domainRuntime, modelLocalToWorldByModelId)) {
+        return false;
     }
 
     std::vector<HeatProbeRuntime::FragmentCentroid> probeCentroids;
@@ -1759,7 +1089,6 @@ void HeatSystem::publishProbeTelemetry(TemperatureTelemetryReceiver& receiver) c
             continue;
         }
         TelemetryTemperatures telemetry;
-        // Heat probe runtimes are keyed by the probe node id.
         telemetry.nodeId = static_cast<uint32_t>(sourceKey);
         telemetry.values = runtime->temperatureData();
         telemetry.count = runtime->temperatureCount();
@@ -1767,66 +1096,58 @@ void HeatSystem::publishProbeTelemetry(TemperatureTelemetryReceiver& receiver) c
     }
 }
 
+bool HeatSystem::historicalSurfaceTemperaturesAvailable() const {
+    if (!currentReplayFromHistory) return true;
+    if (currentDisplayFrame >= getRecordedTimelineFrames()) return false;
+    bool hasModel = false;
+    for (const auto& [id, heatModel] : domainRuntime.getActiveModels()) {
+        (void)id;
+        if (!heatModel || heatModel->getSimNodeCount() == 0) continue;
+        hasModel = true;
+        auto* playback = heatModel->getPlayback();
+        if (!playback || !playback->isValid() ||
+            playback->getHistoryBuffer() == VK_NULL_HANDLE ||
+            currentDisplayFrame >= playback->getRecordedFrameCount()) {
+            return false;
+        }
+    }
+    return hasModel;
+}
+
 bool HeatSystem::readCurrentSurfaceTemperatures(
     std::vector<std::vector<float>>& temperaturesByModel,
     std::string& outError) {
     temperaturesByModel.clear();
     outError.clear();
-    const size_t modelCount = modelRuntimeModelIds.size();
-    if (modelCount == 0 || modelSurfacePositions.size() != modelCount ||
-        modelSurfaceNormals.size() != modelCount ||
-        modelSurfaceTriangleIndices.size() != modelCount) {
-        outError = "Heat model surface arrays are inconsistent";
+    if (currentReplayFromHistory && !historicalSurfaceTemperaturesAvailable()) {
+        surfaceTemperatureReadbackRequested = false;
+        outError = "Selected historical heat temperature frame is unavailable";
         return false;
     }
-
-    std::unordered_set<uint32_t> seenModelIds;
-    temperaturesByModel.reserve(modelCount);
-    for (size_t i = 0; i < modelCount; ++i) {
-        const uint32_t modelId = modelRuntimeModelIds[i];
-        if (modelId == 0 || !seenModelIds.insert(modelId).second) {
-            temperaturesByModel.clear();
-            outError = "Heat model runtime IDs are invalid or duplicated";
-            return false;
-        }
-
-        HeatModelRuntime* model = domainRuntime.getModelByRuntimeId(modelId);
-        if (!model || model->getSurfaceBuffer() == VK_NULL_HANDLE ||
-            model->getSurfaceVertexCount() == 0 ||
-            model->getSurfaceVertexCount() != modelSurfacePositions[i].size() ||
-            modelSurfaceNormals[i].size() != modelSurfacePositions[i].size()) {
-            temperaturesByModel.clear();
-            outError = "Heat model surface buffer is unavailable or mismatched";
-            return false;
-        }
-
-        const size_t vertexCount = model->getSurfaceVertexCount();
-        std::vector<heat::SurfacePoint> surfacePoints(vertexCount);
-        const VkResult result = downloadDeviceBuffer(
-            memoryAllocator,
-            transferCommandPool,
-            model->getSurfaceBuffer(),
-            model->getSurfaceBufferOffset(),
-            sizeof(heat::SurfacePoint) * vertexCount,
-            surfacePoints.data());
-        if (result != VK_SUCCESS) {
-            temperaturesByModel.clear();
-            outError = "Failed to read back GMLS surface temperatures";
-            return false;
-        }
-
-        std::vector<float> temperatures(vertexCount);
-        for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
-            temperatures[vertex] = surfacePoints[vertex].temperatureC;
-        }
-        temperaturesByModel.push_back(std::move(temperatures));
+    if (surfaceDataDirty) {
+        surfaceTemperatureReadbackRequested = false;
+        outError = "Heat surface temperatures are not current";
+        return false;
     }
-
-    return true;
+    surfaceTemperatureReadbackRequested = false;
+    return surfaceStage->readSurfaceTemperatures(
+        domainRuntime,
+        modelRuntimeModelIds,
+        modelSurfacePositions,
+        modelSurfaceNormals,
+        modelSurfaceTriangleIndices,
+        temperaturesByModel,
+        outError);
 }
 
 void HeatSystem::updateHeatProbes() {
-    if (probeRuntimes.empty()) return;
+    const bool hasEnabledProbes = std::any_of(
+        probeRuntimes.begin(),
+        probeRuntimes.end(),
+        [](const auto& entry) {
+            return entry.second && entry.second->isEnabled();
+        });
+    if (!hasEnabledProbes) return;
 
     std::unordered_map<uint32_t, std::vector<float>> tempsByModel;
     for (const auto& [runtimeModelId, heatModel] : domainRuntime.getActiveModels()) {
@@ -1857,7 +1178,6 @@ void HeatSystem::updateHeatProbes() {
 }
 
 void HeatSystem::cleanup() {
-    releaseGmlsBuffers();
     probeRuntimes.clear();
     if (!computeCommandBuffers.empty()) {
         vkFreeCommandBuffers(
@@ -1875,12 +1195,5 @@ void HeatSystem::cleanup() {
         fluidRuntime->cleanup();
         fluidRuntime.reset();
     }
-    playbackRuntime.cleanup(memoryAllocator);
     domainRuntime.cleanup();
 }
-
-
-
-
-
-

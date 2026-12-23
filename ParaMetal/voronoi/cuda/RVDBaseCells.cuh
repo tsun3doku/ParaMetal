@@ -7,7 +7,6 @@
 #include "../../cuda/CudaBuffer.cuh"
 
 #include <cstdint>
-#include <limits>
 
 #include <glm/glm.hpp>
 
@@ -26,7 +25,6 @@ struct BaseCellArrays {
   const uint3 *vertices = nullptr;
   const double *planeAreas = nullptr;
   const double *planeAreaAbsSums = nullptr;
-  const double3 *planeMoments = nullptr;
   uint32_t planeCount = 0;
   uint32_t vertexCount = 0;
 };
@@ -39,7 +37,6 @@ __device__ inline BaseCellArrays toBaseCellArrays(const StorageT &storage) {
   arrays.vertices = storage.vertices;
   arrays.planeAreas = storage.planeAreas;
   arrays.planeAreaAbsSums = storage.planeAreaAbsSums;
-  arrays.planeMoments = storage.planeMoments;
   arrays.planeCount = storage.planeCount;
   arrays.vertexCount = storage.vertexCount;
   return arrays;
@@ -88,11 +85,6 @@ struct BaseCellDomain {
     view.overflowSlots = devOverflowSlots.get();
     view.overflowCount = overflowCount;
     return view;
-  }
-
-  double facetFloor() const {
-    const double extent = double(cudaGeometry::CanonicalDomainSize) / double(baseScale);
-    return 64.0 * std::numeric_limits<double>::epsilon() * extent * extent;
   }
 };
 

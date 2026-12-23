@@ -469,7 +469,6 @@ public:
             }
         }
 
-    
             for (const auto& node : temperatureNodes) {
             const uint32_t blocks = (node.gatherGroupCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
             heat::globalsolver::gatherTemperaturesKernel<<<blocks, heat::globalsolver::BlockSize, 0, solveStream>>>(

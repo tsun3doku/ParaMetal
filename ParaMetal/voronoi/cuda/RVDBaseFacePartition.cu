@@ -53,7 +53,6 @@ struct FacePolygon {
   uint32_t count;
   FacePoint2 vertices[MaxFaceVertices];
   uint32_t sourceVertexId[MaxFaceVertices];
-  uint32_t localIndex[MaxFaceVertices];
 };
 
 __device__ inline FacePoint2 faceAdd(FacePoint2 a, FacePoint2 b) { return {a.x + b.x, a.y + b.y}; }
@@ -77,63 +76,6 @@ __device__ inline double facePolygonArea(const FacePolygon &p) {
   return 0.5 * twice;
 }
 
-__device__ inline bool facePolygonIntegral(const FacePolygon &p, double3 o, double3 u, double3 v,
-                                           double &area, double3 &moment, double &roundoff) {
-  area = roundoff = 0.0; moment = make_double3(0, 0, 0);
-  if (p.count < 3) return true;
-  double mu = 0.0, mv = 0.0, absArea = 0.0;
-  for (uint32_t i = 1; i + 1 < p.count; ++i) {
-    const FacePoint2 p1 = p.vertices[i], p2 = p.vertices[i + 1];
-    const double ta = 0.5 * faceCross(faceSub(p1, p.vertices[0]), faceSub(p2, p.vertices[0]));
-    area += ta; mu += ta * ((p.vertices[0].x + p1.x + p2.x) / 3.0);
-    mv += ta * ((p.vertices[0].y + p1.y + p2.y) / 3.0); absArea += fabs(ta);
-  }
-  roundoff = 256.0 * DBL_EPSILON * absArea;
-  moment = add3(mul3(o, area), add3(mul3(u, mu), mul3(v, mv)));
-  return isfinite(area) && isfinite(moment.x) && isfinite(moment.y) && isfinite(moment.z);
-}
-
-__device__ inline bool faceMeasureBaseLoop(
-    uint32_t faceId, const uint32_t *offsets, const double3 *vertices,
-    const FacePolygon &boundary, double3 normal, BaseFaceMeasure &out) {
-  if (boundary.count < 3) return false;
-  const uint32_t begin = offsets[faceId];
-  const double3 reference = vertices[begin + boundary.localIndex[0]];
-  double3 areaVector = make_double3(0.0, 0.0, 0.0);
-  double3 relativeMoment = make_double3(0.0, 0.0, 0.0);
-  double absoluteArea = 0.0;
-  for (uint32_t i = 0; i < boundary.count; ++i) {
-    const uint32_t current = begin + boundary.localIndex[i];
-    const uint32_t next = begin + boundary.localIndex[(i + 1) % boundary.count];
-    const double3 a = sub3(vertices[current], reference);
-    const double3 b = sub3(vertices[next], reference);
-    const double3 spanned = cross3(a, b);
-    const double projected = dot3(spanned, normal);
-    areaVector = add3(areaVector, mul3(spanned, 0.5));
-    relativeMoment = add3(relativeMoment, mul3(add3(a, b), projected / 6.0));
-    absoluteArea += fabs(projected) * 0.5;
-  }
-  const double area = dot3(areaVector, normal);
-  if (!(area > 0.0) || !isfinite(area)) return false;
-  const double3 moment = add3(mul3(reference, area), relativeMoment);
-  if (!isfinite(moment.x) || !isfinite(moment.y) || !isfinite(moment.z)) return false;
-  out = BaseFaceMeasure{};
-  out.area = area;
-  out.areaError = 256.0 * DBL_EPSILON * absoluteArea;
-  out.moment = moment;
-  out.normal = normal;
-  out.valid = 1u;
-  return true;
-}
-
-__device__ inline void faceReverse(FacePolygon &p) {
-  for (uint32_t i = 0, j = p.count - 1; i < j; ++i, --j) {
-    const FacePoint2 t = p.vertices[i]; p.vertices[i] = p.vertices[j]; p.vertices[j] = t;
-    const uint32_t id = p.sourceVertexId[i]; p.sourceVertexId[i] = p.sourceVertexId[j]; p.sourceVertexId[j] = id;
-    const uint32_t local = p.localIndex[i]; p.localIndex[i] = p.localIndex[j]; p.localIndex[j] = local;
-  }
-}
-
 __device__ inline bool faceSetupPolygon(
     uint32_t faceId, const uint32_t *offsets, const double3 *vertices,
     const uint32_t *vertexIds, const BaseFaceMeasure &measure,
@@ -148,65 +90,17 @@ __device__ inline bool faceSetupPolygon(
   axisV = cross3(normal, axisU);
   double3 bboxMin = vertices[begin], bboxMax = vertices[begin];
   origin = vertices[begin];
-  FacePoint2 center{0.0, 0.0};
   for (uint32_t i = 0; i < count; ++i) {
     const double3 w = vertices[begin + i];
     bboxMin = make_double3(fmin(bboxMin.x, w.x), fmin(bboxMin.y, w.y), fmin(bboxMin.z, w.z));
     bboxMax = make_double3(fmax(bboxMax.x, w.x), fmax(bboxMax.y, w.y), fmax(bboxMax.z, w.z));
     polygon.vertices[i] = faceProject(w, origin, axisU, axisV);
     polygon.sourceVertexId[i] = vertexIds != nullptr ? vertexIds[begin + i] : (begin + i);
-    center = faceAdd(center, polygon.vertices[i]);
   }
-  center.x /= count; center.y /= count;
-  double vertexAngle[MaxFaceVertices];
-  for (uint32_t i = 0; i < count; ++i) {
-    polygon.localIndex[i] = i;
-    vertexAngle[i] = atan2(polygon.vertices[i].y - center.y, polygon.vertices[i].x - center.x);
-  }
-  for (uint32_t i = 1; i < count; ++i) {
-    const FacePoint2 p = polygon.vertices[i];
-    const uint32_t sId = polygon.sourceVertexId[i];
-    const uint32_t lId = polygon.localIndex[i];
-    const double key = vertexAngle[i];
-    uint32_t j = i;
-    while (j > 0 && vertexAngle[j - 1] > key) {
-      polygon.vertices[j] = polygon.vertices[j - 1];
-      polygon.sourceVertexId[j] = polygon.sourceVertexId[j - 1];
-      polygon.localIndex[j] = polygon.localIndex[j - 1];
-      vertexAngle[j] = vertexAngle[j - 1];
-      --j;
-    }
-    polygon.vertices[j] = p; polygon.sourceVertexId[j] = sId;
-    polygon.localIndex[j] = lId; vertexAngle[j] = key;
-  }
+  polygon.count = count;
   extent = hypot(bboxMax.x - bboxMin.x, hypot(bboxMax.y - bboxMin.y, bboxMax.z - bboxMin.z));
   if (!isfinite(extent) || !(extent > 0.0)) return false;
-
-  const double vertexTolerance =
-      1024.0 * DBL_EPSILON * fmax(extent, 1.0);
-  uint32_t uniqueCount = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    const FacePoint2 p = polygon.vertices[i];
-    const FacePoint2 prev = uniqueCount > 0 ? polygon.vertices[uniqueCount - 1] : p;
-    if (uniqueCount == 0 || hypot(p.x - prev.x, p.y - prev.y) > vertexTolerance) {
-      polygon.vertices[uniqueCount] = p;
-      polygon.sourceVertexId[uniqueCount] = polygon.sourceVertexId[i];
-      polygon.localIndex[uniqueCount] = polygon.localIndex[i];
-      ++uniqueCount;
-    }
-  }
-  if (uniqueCount > 1 &&
-      hypot(polygon.vertices[0].x - polygon.vertices[uniqueCount - 1].x,
-            polygon.vertices[0].y - polygon.vertices[uniqueCount - 1].y) <= vertexTolerance) {
-    --uniqueCount;
-  }
-  if (uniqueCount < 3) return false;
-  polygon.count = uniqueCount;
-  double area = facePolygonArea(polygon);
-  if (area < 0.0) {
-    faceReverse(polygon);
-    area = -area;
-  }
+  const double area = facePolygonArea(polygon);
   return isfinite(area) && area > 0.0;
 }
 
@@ -227,21 +121,29 @@ __device__ inline uint32_t faceEmitRegion(
 }
 
 __device__ inline uint32_t faceValidateConservation(
-    const FaceRegion *groups, uint32_t groupCount, const FacePolygon &boundary,
-    double3 origin, double3 u, double3 v, double scale) {
-  double totalArea = 0.0, error = 0.0, polygonArea, baseRoundoff;
-  double3 totalMoment = make_double3(0, 0, 0), polygonMoment;
-  for (uint32_t i = 0; i < groupCount; ++i) {
-    totalArea += groups[i].measure.area; totalMoment = add3(totalMoment, groups[i].measure.moment); error += groups[i].measure.areaError;
+    const FaceRegion *groups, uint32_t groupCount,
+    const BaseFaceMeasure &base, double scale) {
+  if (!base.valid || !(base.area > 0.0) || !isfinite(base.area)) {
+    return InvalidFacePolygon;
   }
-  if (!facePolygonIntegral(boundary, origin, u, v, polygonArea, polygonMoment, baseRoundoff)) return InvalidFacePolygon;
-  const double tol = fmax(1024.0 * DBL_EPSILON * polygonArea, error + baseRoundoff) + 256.0 * DBL_EPSILON * scale * scale;
-  if (fabs(totalArea - polygonArea) > tol) {
+  double totalArea = 0.0, error = 0.0;
+  double3 totalMoment = make_double3(0, 0, 0);
+  for (uint32_t i = 0; i < groupCount; ++i) {
+    totalArea += groups[i].measure.area;
+    totalMoment = add3(totalMoment, groups[i].measure.moment);
+    error += groups[i].measure.areaError;
+  }
+  const double tol = fmax(
+      1024.0 * DBL_EPSILON * base.area,
+      error + base.areaError) + 256.0 * DBL_EPSILON * scale * scale;
+  if (fabs(totalArea - base.area) > tol) {
     return AreaConservation;
   }
-  const double momentScale = fmax(fabs(origin.x), fmax(fabs(origin.y), fabs(origin.z))) + scale;
-  const double mTol = (2048.0 * DBL_EPSILON * polygonArea + tol) * momentScale;
-  const double3 delta = sub3(totalMoment, polygonMoment);
+  const double momentScale =
+      fmax(fabs(base.moment.x),
+           fmax(fabs(base.moment.y), fabs(base.moment.z))) / base.area + scale;
+  const double mTol = (2048.0 * DBL_EPSILON * base.area + tol) * momentScale;
+  const double3 delta = sub3(totalMoment, base.moment);
   if (fabs(delta.x) > mTol || fabs(delta.y) > mTol || fabs(delta.z) > mTol) {
     return MomentConservation;
   }
@@ -1047,15 +949,46 @@ struct FacePartitionInput {
   const FaceBoundarySegment *const *modelSegments = nullptr;
   const uint32_t *const *modelSegmentOffsets = nullptr;
   const double *const *modelRestrictedPlaneAreas = nullptr;
-  double facetFloor = 0.0;
+  DeviceBaseCells baseCells{};
+  const uint32_t *cellPlaneOffsets = nullptr;
+  double invBaseAreaScale = 1.0;
   uint32_t modelCount = 0;
 };
+
+__device__ inline bool cellSidePlaneArea(
+    uint32_t cell,
+    uint32_t slot,
+    const FacePartitionInput &input,
+    double &area,
+    double &tolerance) {
+  if (cell == InvalidId || slot == InvalidId) return false;
+  const BaseCellArrays cellState = resolveBaseCell(input.baseCells, cell);
+  if (input.cellPlaneOffsets == nullptr ||
+      slot < input.cellPlaneOffsets[cell]) {
+    return false;
+  }
+  const uint32_t localPlane = slot - input.cellPlaneOffsets[cell];
+  if (localPlane >= cellState.planeCount) return false;
+  area = double(cellState.planeAreas[localPlane]) * input.invBaseAreaScale;
+  const double absArea = cellState.planeAreaAbsSums != nullptr
+      ? double(cellState.planeAreaAbsSums[localPlane]) * input.invBaseAreaScale
+      : fabs(area);
+  if (!isfinite(area) || area < 0.0 ||
+      !isfinite(absArea) || absArea < 0.0) {
+    return false;
+  }
+  tolerance = fmax(
+      256.0 * DBL_EPSILON * absArea,
+      fabs(area) * 1.0e-6);
+  return true;
+}
 
 __device__ inline uint32_t classifyUncutFaceSlot(
     uint32_t slot, double baseArea, double tolerance,
     const FacePartitionInput &input, uint32_t &outMaterial) {
   outMaterial = InvalidId;
   if (slot == InvalidId) return FacePartitionSuccess;
+  if (!(baseArea > 2.0 * tolerance)) return UnresolvedRegion;
 
   for (uint32_t m = 0; m < input.modelCount; ++m) {
     const double *restrictedAreas =
@@ -1077,27 +1010,40 @@ __device__ inline uint32_t classifyUncutFaceSlot(
 }
 
 __device__ inline uint32_t classifyAndEmitUncutFace(
-    uint32_t faceId, const FacePartitionInput &input,
-    const BaseFaceMeasure &canonicalMeasure, FaceRegion &outRegion) {
+    uint32_t faceId, const FacePartitionInput &input, FaceRegion &outRegion) {
   const BaseFaceMeasure base = input.baseMeasures[faceId];
-  if (!base.valid || !(base.area > 0.0) || !isfinite(base.area)) return InvalidFacePolygon;
-  if (!canonicalMeasure.valid || !(canonicalMeasure.area > 0.0) ||
-      !isfinite(canonicalMeasure.area)) return InvalidFacePolygon;
+  if (!base.valid || !(base.area > 0.0) || !isfinite(base.area)) {
+    return InvalidFacePolygon;
+  }
 
   const BaseFace &baseFace = input.baseFaces[faceId];
-  const double tolerance = fmax(input.facetFloor, fabs(base.area) * 1e-6);
+  double areaA = 0.0;
+  double toleranceA = 0.0;
+  if (!cellSidePlaneArea(
+          baseFace.cellA, baseFace.slotA, input, areaA, toleranceA)) {
+    return UnresolvedRegion;
+  }
+  double areaB = 0.0;
+  double toleranceB = 0.0;
+  if (baseFace.slotB != InvalidId &&
+      !cellSidePlaneArea(
+          baseFace.cellB, baseFace.slotB, input, areaB, toleranceB)) {
+    return UnresolvedRegion;
+  }
 
   uint32_t materialA = InvalidId, materialB = InvalidId;
-  uint32_t err = classifyUncutFaceSlot(baseFace.slotA, base.area, tolerance, input, materialA);
+  uint32_t err = classifyUncutFaceSlot(
+      baseFace.slotA, areaA, toleranceA, input, materialA);
   if (err) return err;
 
   if (baseFace.slotB != InvalidId) {
-    err = classifyUncutFaceSlot(baseFace.slotB, base.area, tolerance, input, materialB);
+    err = classifyUncutFaceSlot(
+        baseFace.slotB, areaB, toleranceB, input, materialB);
     if (err) return err;
   }
 
   outRegion = FaceRegion{};
-  outRegion.measure = canonicalMeasure;
+  outRegion.measure = base;
   outRegion.measure.normal = normalize3(base.normal);
   outRegion.measure.valid = 1u;
   outRegion.materialA = materialA;
@@ -1135,14 +1081,8 @@ __device__ inline uint32_t partitionFaceArrangement(
 
   if (work.segmentCount == boundaryCount) {
     if (work.groupCapacity == 0) return TooManyRegions;
-    BaseFaceMeasure canonicalMeasure{};
-    if (!faceMeasureBaseLoop(faceId, input.faceVertexOffsets,
-                             input.faceVertices, boundary, normal,
-                             canonicalMeasure)) {
-      return InvalidFacePolygon;
-    }
     const uint32_t err =
-        classifyAndEmitUncutFace(faceId, input, canonicalMeasure, work.groups[0]);
+        classifyAndEmitUncutFace(faceId, input, work.groups[0]);
     if (err) return err;
     work.groupCount = 1;
     work.wholeFace = 1;
@@ -1154,7 +1094,7 @@ __device__ inline uint32_t partitionFaceArrangement(
       input.models, input.modelCount, boundaryCount, work);
   if (overlayError) return overlayError;
 
-  return faceValidateConservation(work.groups, work.groupCount, boundary, origin, u, v, scale);
+  return faceValidateConservation(work.groups, work.groupCount, base, scale);
 }
 
 __global__ void countFaceInputSegmentsKernel(
@@ -1181,14 +1121,10 @@ __global__ void countFaceInputSegmentsKernel(
 
 __global__ void classifyCutFacesKernel(
     uint32_t faceCount, const uint32_t *cadSegmentCounts,
-    const uint32_t *faceVertexOffsets, uint32_t *outCutFlags,
-    uint32_t *outUncutLoopCounts) {
+    uint32_t *outCutFlags) {
   const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
   if (faceId >= faceCount) return;
-  const bool cut = cadSegmentCounts[faceId] > 0;
-  outCutFlags[faceId] = cut ? 1u : 0u;
-  outUncutLoopCounts[faceId] =
-      cut ? 0u : faceVertexOffsets[faceId + 1] - faceVertexOffsets[faceId];
+  outCutFlags[faceId] = cadSegmentCounts[faceId] > 0 ? 1u : 0u;
 }
 
 __global__ void compactCutFaceIndicesKernel(
@@ -1252,10 +1188,6 @@ struct FaceLoopExport {
   const double3 *faceVertices = nullptr;
   const uint32_t *faceVertexIds = nullptr;
   const BaseFaceMeasure *baseMeasures = nullptr;
-  const uint32_t *uncutVertexBase = nullptr;
-  uint32_t *uncutLoopCounts = nullptr;
-  double3 *uncutVertices = nullptr;
-  uint32_t *uncutVertexIds = nullptr;
   const uint32_t *cutVertexBase = nullptr;
   const uint32_t *cutLoopBase = nullptr;
   uint32_t *cutLoopVertexCounts = nullptr;
@@ -1277,9 +1209,9 @@ __device__ inline uint32_t faceEmitBaseLoop(
     double3 *dst, uint32_t *dstIds) {
   const uint32_t begin = out.faceVertexOffsets[faceId];
   for (uint32_t i = 0; i < boundary.count; ++i) {
-    dst[i] = out.faceVertices[begin + boundary.localIndex[i]];
+    dst[i] = out.faceVertices[begin + i];
     if (dstIds != nullptr)
-      dstIds[i] = out.faceVertexIds[begin + boundary.localIndex[i]];
+      dstIds[i] = out.faceVertexIds[begin + i];
   }
   return boundary.count;
 }
@@ -1296,35 +1228,18 @@ __device__ inline uint32_t faceEmitCycleLoop(
   return loop.pointCount;
 }
 
-__global__ void emitUncutFacesAndLoopsKernel(
+__global__ void emitUncutRegionsKernel(
     uint32_t faceCount, const uint32_t *cadSegmentCounts,
-    FacePartitionInput input, FaceLoopExport out,
+    FacePartitionInput input,
     const uint32_t *regionOffsets, FaceRegion *regions,
     RvdPackedError *packedError) {
   const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
   if (faceId >= faceCount || cadSegmentCounts[faceId] > 0) return;
 
-  FacePolygon boundary{};
-  double3 origin, u, v, normal;
-  if (!faceLoopBoundary(faceId, out, boundary, origin, u, v, normal)) {
-    rvdReportError(packedError, InvalidFacePolygon, faceId);
-    return;
-  }
-  BaseFaceMeasure canonicalMeasure{};
-  if (!faceMeasureBaseLoop(faceId, out.faceVertexOffsets, out.faceVertices,
-                           boundary, normal, canonicalMeasure)) {
-    rvdReportError(packedError, InvalidFacePolygon, faceId);
-    return;
-  }
   FaceRegion region{};
-  const uint32_t err =
-      classifyAndEmitUncutFace(faceId, input, canonicalMeasure, region);
+  const uint32_t err = classifyAndEmitUncutFace(faceId, input, region);
   if (err) { rvdReportError(packedError, err, faceId); return; }
   regions[regionOffsets[faceId]] = region;
-  out.uncutLoopCounts[faceId] = faceEmitBaseLoop(
-      faceId, out, boundary, out.uncutVertices + out.uncutVertexBase[faceId],
-      out.uncutVertexIds != nullptr
-          ? out.uncutVertexIds + out.uncutVertexBase[faceId] : nullptr);
 }
 
 __global__ void reduceCutFaceLoopCountsKernel(
@@ -1495,10 +1410,6 @@ struct FacePartitionBuffers {
   cudaUtils::CudaBuffer<FaceArrangementScratch> workspaces;
   cudaUtils::CudaBuffer<uint8_t> arena;
   std::vector<FaceArrangementScratch> hostWorkspaces;
-
-  cudaUtils::CudaBuffer<double3> uncutVertices;
-  cudaUtils::CudaBuffer<uint32_t> uncutVertexIds;
-  cudaUtils::CudaBuffer<uint32_t> uncutVertexBase;
 
   cudaUtils::CudaBuffer<uint32_t> cutVertexCounts;
   cudaUtils::CudaBuffer<uint32_t> cutRegionLoopCounts;
@@ -1771,14 +1682,16 @@ bool uploadModelFacePointers(
 
 FacePartitionInput makePartitionInput(
     BaseFaceTopology &faceTopology, const ModelFacePointers &pointers,
-    uint32_t modelCount, double facetFloor) {
+    const BaseCellDomain &baseDomain, uint32_t modelCount) {
   FacePartitionInput in{};
   in.baseFaces = faceTopology.devBaseFaces.get(); in.faceVertexOffsets = faceTopology.devFaceVertexOffsets.get();
   in.faceVertices = faceTopology.devFaceVertices.get(); in.faceVertexIds = faceTopology.devFaceVertexIds.get();
   in.baseMeasures = faceTopology.devMeasures.get(); in.models = pointers.views.get();
   in.modelSegments = pointers.segments.get(); in.modelSegmentOffsets = pointers.segmentOffsets.get();
   in.modelRestrictedPlaneAreas = pointers.restrictedPlaneAreas.get();
-  in.facetFloor = facetFloor;
+  in.baseCells = baseDomain.deviceView();
+  in.cellPlaneOffsets = baseDomain.devCellPlaneOffsets.get();
+  in.invBaseAreaScale = baseDomain.invBaseAreaScale;
   in.modelCount = modelCount;
   return in;
 }
@@ -1835,7 +1748,7 @@ __global__ void countLoopVerticesKernel(
     const uint32_t *regionFace,
     const uint32_t *faceCutIndex,
     const uint32_t *faceLoopOffsets,
-    const uint32_t *uncutLoopVertexCounts,
+    const uint32_t *baseFaceVertexOffsets,
     const uint32_t *cutLoopBase,
     const uint32_t *globalCutLoopVertexCounts,
     uint32_t *loopVertexCount) {
@@ -1845,7 +1758,8 @@ __global__ void countLoopVerticesKernel(
   const uint32_t cutIndex = faceCutIndex[face];
   const uint32_t loopBase = faceLoopOffsets[region];
   if (cutIndex == InvalidId) {
-    loopVertexCount[loopBase] = uncutLoopVertexCounts[face];
+    loopVertexCount[loopBase] =
+        baseFaceVertexOffsets[face + 1u] - baseFaceVertexOffsets[face];
     return;
   }
   const uint32_t loopCount = faceLoopOffsets[region + 1u] - loopBase;
@@ -1863,10 +1777,9 @@ __global__ void scatterLoopVerticesKernel(
     const uint32_t *faceCutIndex,
     const uint32_t *faceLoopOffsets,
     const uint32_t *loopVertexOffsets,
-    const uint32_t *uncutVertexBase,
-    const uint32_t *uncutLoopVertexCounts,
-    const double3 *uncutVertices,
-    const uint32_t *uncutVertexIds,
+    const uint32_t *baseFaceVertexOffsets,
+    const double3 *baseFaceVertices,
+    const uint32_t *baseFaceVertexIds,
     const uint32_t *cutVertexBase,
     const uint32_t *cutLoopBase,
     const double3 *globalCutVertices,
@@ -1879,13 +1792,13 @@ __global__ void scatterLoopVerticesKernel(
   const uint32_t cutIndex = faceCutIndex[face];
   const uint32_t loopBase = faceLoopOffsets[region];
   if (cutIndex == InvalidId) {
-    const uint32_t count = uncutLoopVertexCounts[face];
-    const uint32_t source = uncutVertexBase[face];
+    const uint32_t source = baseFaceVertexOffsets[face];
+    const uint32_t count = baseFaceVertexOffsets[face + 1u] - source;
     const uint32_t destination = loopVertexOffsets[loopBase];
     for (uint32_t v = 0u; v < count; ++v) {
-      outVertices[destination + v] = uncutVertices[source + v];
+      outVertices[destination + v] = baseFaceVertices[source + v];
       if (outVertexIds != nullptr)
-        outVertexIds[destination + v] = uncutVertexIds[source + v];
+        outVertexIds[destination + v] = baseFaceVertexIds[source + v];
     }
     return;
   }
@@ -1930,7 +1843,7 @@ bool buildFacePartitionsGPU(
   if (!uploadModelFacePointers(modelViews, models, stream, pointers)) return false;
 
   FacePartitionInput input =
-      makePartitionInput(faceTopology, pointers, uint32_t(modelViews.size()), baseDomain.facetFloor());
+      makePartitionInput(faceTopology, pointers, baseDomain, uint32_t(modelViews.size()));
 
   FacePartitionBuffers buffers;
   cudaUtils::CudaBuffer<uint32_t> inputSegmentCounts;
@@ -1942,16 +1855,14 @@ bool buildFacePartitionsGPU(
       input.modelCount, faceCount, inputSegmentCounts.get(), buffers.cadSegmentCounts.get());
   if (!rvdHost::checkLaunch("launch countFaceInputSegmentsKernel")) return false;
 
-  cudaUtils::CudaBuffer<uint32_t> cutFlags, cutFaceOffsets, uncutLoopCounts;
+  cudaUtils::CudaBuffer<uint32_t> cutFlags, cutFaceOffsets;
   cudaUtils::CudaBuffer<uint8_t> sizingScratch;
-  if (!cutFlags.allocate(faceCount) || !cutFaceOffsets.allocate(faceCount) ||
-      !uncutLoopCounts.allocate(faceCount) || !buffers.uncutVertexBase.allocate(faceCount)) {
+  if (!cutFlags.allocate(faceCount) || !cutFaceOffsets.allocate(faceCount)) {
     return false;
   }
   classifyCutFacesKernel<<<
       rvdHost::blockCount(faceCount, CountBlockSize), CountBlockSize, 0, stream>>>(
-      faceCount, buffers.cadSegmentCounts.get(), input.faceVertexOffsets,
-      cutFlags.get(), uncutLoopCounts.get());
+      faceCount, buffers.cadSegmentCounts.get(), cutFlags.get());
   if (!rvdHost::checkLaunch("launch classifyCutFacesKernel")) return false;
 
   uint32_t cutFaceCount = 0;
@@ -1992,31 +1903,6 @@ bool buildFacePartitionsGPU(
     return false;
   }
 
-  uint32_t uncutVertexCount = 0;
-  if (!rvdHost::exclusiveSum(
-          uncutLoopCounts.get(), buffers.uncutVertexBase.get(), int(faceCount),
-          sizingScratch, stream) ||
-      !rvdHost::readLastExclusiveScanTotal(
-          uncutLoopCounts.get(), buffers.uncutVertexBase.get(), faceCount, stream,
-          uncutVertexCount, "read uncut vertex count")) {
-    return false;
-  }
-
-  if (!buffers.uncutVertices.allocate(uncutVertexCount) ||
-      !buffers.uncutVertexIds.allocate(uncutVertexCount)) {
-    return false;
-  }
-
-  FaceLoopExport loopExport{};
-  loopExport.faceVertexOffsets = input.faceVertexOffsets;
-  loopExport.faceVertices = input.faceVertices;
-  loopExport.faceVertexIds = input.faceVertexIds;
-  loopExport.baseMeasures = input.baseMeasures;
-  loopExport.uncutVertexBase = buffers.uncutVertexBase.get();
-  loopExport.uncutLoopCounts = uncutLoopCounts.get();
-  loopExport.uncutVertices = buffers.uncutVertices.get();
-  loopExport.uncutVertexIds = buffers.uncutVertexIds.get();
-
   if (!allocatePartitionBuffers(faceCount, cutFaceCount, faceTopology, stream, buffers)) return false;
 
   constexpr uint32_t BlockSize = 256;
@@ -2033,11 +1919,11 @@ bool buildFacePartitionsGPU(
   if (!rvdHost::readAt(totalRegions, faceTopology.devRegionOffsets.get(), faceCount, stream, "read face region count")) return false;
   if (totalRegions == 0 || !faceTopology.devRegions.allocate(totalRegions)) return false;
 
-  emitUncutFacesAndLoopsKernel<<<rvdHost::blockCount(faceCount, BlockSize), BlockSize, 0, stream>>>(
-      faceCount, buffers.cadSegmentCounts.get(), input, loopExport,
+  emitUncutRegionsKernel<<<rvdHost::blockCount(faceCount, BlockSize), BlockSize, 0, stream>>>(
+      faceCount, buffers.cadSegmentCounts.get(), input,
       faceTopology.devRegionOffsets.get(), faceTopology.devRegions.get(),
       buffers.packedError.get());
-  if (!rvdHost::checkLaunch("launch emitUncutFacesAndLoopsKernel")) return false;
+  if (!rvdHost::checkLaunch("launch emitUncutRegionsKernel")) return false;
 
   if (cutFaceCount > 0) {
     scatterCutFaceRegionsKernel<<<
@@ -2101,7 +1987,7 @@ bool buildFacePartitionsGPU(
     countLoopVerticesKernel<<<regionBlocks, BlockSize, 0, stream>>>(
         totalRegions, faceTopology.devRegionOffsets.get(),
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
-        faceTopology.devFaceLoopOffsets.get(), uncutLoopCounts.get(),
+        faceTopology.devFaceLoopOffsets.get(), input.faceVertexOffsets,
         buffers.globalCutLoopBase.get(), buffers.globalCutLoopVertexCounts.get(),
         loopVertexCounts.get());
   }
@@ -2128,8 +2014,7 @@ bool buildFacePartitionsGPU(
         totalRegions, faceTopology.devRegionOffsets.get(),
         faceTopology.devRegionFace.get(), faceCutIndex.get(),
         faceTopology.devFaceLoopOffsets.get(), faceTopology.devLoopVertexOffsets.get(),
-        buffers.uncutVertexBase.get(), uncutLoopCounts.get(),
-        buffers.uncutVertices.get(), buffers.uncutVertexIds.get(),
+        input.faceVertexOffsets, input.faceVertices, input.faceVertexIds,
         buffers.globalCutVertexBase.get(),
         buffers.globalCutLoopBase.get(), buffers.globalCutVertices.get(),
         buffers.globalCutVertexIds.get(), faceTopology.devLoopVertices.get(),

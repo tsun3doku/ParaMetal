@@ -20,14 +20,32 @@
 #include "vulkan/VulkanExternalBuffer.hpp"
 
 class HeatModelRuntime;
+class CommandPool;
 class HeatFluidRuntime;
+class MemoryAllocator;
 class VulkanDevice;
 
 class HeatDomainRuntime {
 public:
     static constexpr uint32_t InvalidSolverNode = 0xFFFFFFFFu;
 
+    struct DeviceTopology {
+        const uint32_t* fragmentOwnerModelIds = nullptr;
+        const glm::dvec3* fragmentCentroids = nullptr;
+        const uint32_t* faceFragmentA = nullptr;
+        const uint32_t* faceFragmentB = nullptr;
+        uint32_t fragmentCount = 0;
+        uint32_t faceCount = 0;
+        std::vector<uint32_t> surfaceIncidenceRuntimeModelIds;
+        std::vector<uint32_t> surfaceIncidenceVertexCounts;
+        const uint32_t* surfaceIncidenceVertexOffsets = nullptr;
+        const uint32_t* surfaceIncidenceVertexFragments = nullptr;
+    };
+
     ~HeatDomainRuntime();
+
+    void setDeviceTopology(const DeviceTopology& topology) { deviceTopology = topology; }
+    const DeviceTopology& getDeviceTopology() const { return deviceTopology; }
 
     const std::unordered_map<uint32_t, std::unique_ptr<HeatModelRuntime>>& getActiveModels() const { return activeModels; }
     HeatModelRuntime* getModelByRuntimeId(uint32_t runtimeModelId) const;
@@ -64,9 +82,6 @@ public:
     VkDeviceSize getFragmentIdGridBufferOffset() const { return fragmentIdGridBufferOffset; }
     const glm::ivec3& getVolumeGridDim() const { return volumeGridDim; }
     const vem::VEMMesh& getVemMesh() const { return vemMeshCache; }
-    const std::vector<std::pair<uint32_t, uint32_t>>& getFaceFragmentPairs() const {
-        return faceFragmentPairs;
-    }
 
     bool hasGlobalSolver() const { return globalSolver != nullptr; }
     bool globalTopologyDirty() const { return globalTopologyDirtyFlag; }
@@ -128,6 +143,11 @@ public:
     bool isGlobalSolveInFlight() const { return globalSolveInFlight; }
     void prepareGlobalRenderSynchronization(bool newSolveCompleted);
     void noteTemperatureReader(bool currentIsA);
+    void recordAdvectionCopy(VkCommandBuffer commandBuffer);
+    void resetTemperatures(
+        HeatFluidRuntime* fluidRuntime,
+        MemoryAllocator& memoryAllocator,
+        CommandPool& transferCommandPool);
     void waitGlobalSolveIdle();
     void releasePendingSolveWaitOnHost();
     bool hasSolveFailed() const { return globalSolver ? globalSolver->hasSolveFailed() : false; }
@@ -170,12 +190,12 @@ private:
     std::unordered_map<uint32_t, std::unique_ptr<HeatModelRuntime>> activeModels;
 
     bool hasGlobalDomainFlag = false;
+    DeviceTopology deviceTopology;
     VkBuffer fragmentIdGridBuffer = VK_NULL_HANDLE;
     VkDeviceSize fragmentIdGridBufferOffset = 0;
     glm::ivec3 volumeGridDim{0};
     std::vector<heat::AdvectionFace> advectionFaces;
     std::vector<heat::AdvectionBoundaryFace> advectionBoundaryFaces;
-    std::vector<std::pair<uint32_t, uint32_t>> faceFragmentPairs;
     // Cached VEM mesh from last topology build
     vem::VEMMesh vemMeshCache;
     heat::DomainBoundaryConditions domainBoundaries = heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC);

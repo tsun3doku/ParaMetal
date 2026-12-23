@@ -1,4 +1,4 @@
-#include "RVDSurfacePartition.hpp"
+﻿#include "RVDSurfacePartition.hpp"
 #include "RVDHostUtils.cuh"
 #include "RVDModelGeometry.cuh"
 #include "../../cuda/CudaMath.cuh"
@@ -946,6 +946,7 @@ __global__ void emitSurfaceRegionsKernel(
   output.firstVertex = vertexBase;
   output.vertexCount = count;
   output.contactFacing = piece.contactFacing;
+  output.sourceTriangleId = patch.sourceTriangleId;
   outputs[index] = output;
 }
 
@@ -1379,6 +1380,790 @@ bool buildSurfacePartition(
   device.regionCount = terminalPieceCount;
   device.vertexCount = totalRegionVertices;
   return true;
+}
+
+namespace {
+
+constexpr double IncidenceBoundaryTolerance = 1.0e-8;
+
+__device__ inline void reportIncidenceError(uint32_t *error, uint32_t vertex) {
+  atomicAdd(&error[0], 1u);
+  atomicMin(&error[1], vertex);
+}
+
+__device__ inline uint32_t lowerBoundKey(
+    const uint64_t *keys, uint32_t count, uint64_t key) {
+  uint32_t low = 0u, high = count;
+  while (low < high) {
+    const uint32_t middle = low + ((high - low) >> 1u);
+    if (keys[middle] < key) low = middle + 1u;
+    else high = middle;
+  }
+  return low;
+}
+
+__device__ inline uint32_t upperBoundKey(
+    const uint64_t *keys, uint32_t count, uint64_t key) {
+  uint32_t low = 0u, high = count;
+  while (low < high) {
+    const uint32_t middle = low + ((high - low) >> 1u);
+    if (keys[middle] <= key) low = middle + 1u;
+    else high = middle;
+  }
+  return low;
+}
+
+__device__ inline bool regionEdgeContainsPoint(
+    double previousU,
+    double previousV,
+    double currentU,
+    double currentV,
+    double pointU,
+    double pointV,
+    bool &inside) {
+  const double du = currentU - previousU;
+  const double dv = currentV - previousV;
+  const double lengthSquared = du * du + dv * dv;
+  if (lengthSquared > 0.0) {
+    double parameter =
+        ((pointU - previousU) * du + (pointV - previousV) * dv) / lengthSquared;
+    parameter = fmin(1.0, fmax(0.0, parameter));
+    const double closestU = previousU + parameter * du;
+    const double closestV = previousV + parameter * dv;
+    const double distanceSquared =
+        (pointU - closestU) * (pointU - closestU) +
+        (pointV - closestV) * (pointV - closestV);
+    if (distanceSquared <= IncidenceBoundaryTolerance * IncidenceBoundaryTolerance) {
+      return true;
+    }
+  }
+  if ((previousV > pointV) != (currentV > pointV)) {
+    const double intersectionU =
+        previousU + (pointV - previousV) * (currentU - previousU) / (currentV - previousV);
+    if (intersectionU > pointU) inside = !inside;
+  }
+  return false;
+}
+
+__device__ inline bool regionContainsLocalPoint(
+    const SurfaceRegionOutput &region,
+    const double3 *regionVertices,
+    uint32_t regionVertexCount,
+    const double3 &p0,
+    const double3 &p1,
+    const double3 &p2,
+    double pointU,
+    double pointV) {
+  if (region.vertexCount < 3u ||
+      region.firstVertex > regionVertexCount ||
+      region.vertexCount > regionVertexCount - region.firstVertex ||
+      regionVertices == nullptr) {
+    return false;
+  }
+  const double3 ab = cudaMath::sub3(p1, p0);
+  const double3 ac = cudaMath::sub3(p2, p0);
+  const double3 normal = cudaMath::cross3(ab, ac);
+  const double denom = cudaMath::dot3(normal, normal);
+  if (!(denom > 0.0) || !isfinite(denom)) return false;
+  const double invDenom = 1.0 / denom;
+  bool inside = false;
+  double firstU = 0.0;
+  double firstV = 0.0;
+  double previousU = 0.0;
+  double previousV = 0.0;
+  for (uint32_t i = 0u; i < region.vertexCount; ++i) {
+    const double3 point = regionVertices[region.firstVertex + i];
+    if (!isfinite(point.x) || !isfinite(point.y) || !isfinite(point.z)) return false;
+    const double3 offset = cudaMath::sub3(point, p0);
+    const double currentU =
+        cudaMath::dot3(cudaMath::cross3(offset, ac), normal) * invDenom;
+    const double currentV =
+        cudaMath::dot3(cudaMath::cross3(ab, offset), normal) * invDenom;
+    if (!isfinite(currentU) || !isfinite(currentV)) return false;
+    if (i == 0u) {
+      firstU = currentU;
+      firstV = currentV;
+    } else if (regionEdgeContainsPoint(
+                   previousU, previousV, currentU, currentV,
+                   pointU, pointV, inside)) {
+      return true;
+    }
+    previousU = currentU;
+    previousV = currentV;
+  }
+  if (regionEdgeContainsPoint(
+          previousU, previousV, firstU, firstV, pointU, pointV, inside)) {
+    return true;
+  }
+  return inside;
+}
+
+struct IntrinsicRegionContext {
+  uint32_t modelIndex = 0u;
+  uint32_t vertexCount = 0u;
+  const uint32_t *locationTypes = nullptr;
+  const uint32_t *elementIds = nullptr;
+  const glm::vec3 *baryCoords = nullptr;
+  const cudaGeometry::DeviceTriangle *triangles = nullptr;
+  uint32_t triangleCount = 0u;
+  const uint3 *triangleVertexIds = nullptr;
+  const uint32_t *faceTriangleIds = nullptr;
+  uint32_t faceCount = 0u;
+  const uint32_t *vertexTriangleOffsets = nullptr;
+  const uint32_t *vertexTriangleIds = nullptr;
+  uint32_t geometryVertexCount = 0u;
+  const uint32_t *edgeVertexA = nullptr;
+  const uint32_t *edgeVertexB = nullptr;
+  const uint32_t *edgeTriangleOffsets = nullptr;
+  const uint32_t *edgeTriangleIds = nullptr;
+  uint32_t edgeCount = 0u;
+  const SurfaceRegionOutput *regions = nullptr;
+  const double3 *regionVertices = nullptr;
+  uint32_t regionVertexCount = 0u;
+  const uint64_t *sortedKeys = nullptr;
+  const uint32_t *sortedRegionIds = nullptr;
+  uint32_t regionCount = 0u;
+};
+
+__device__ inline bool appendTriangleRegions(
+    const IntrinsicRegionContext &ctx,
+    uint32_t triangle,
+    double w0,
+    double w1,
+    double w2,
+    uint32_t *output,
+    uint32_t capacity,
+    uint32_t &count) {
+  if (triangle >= ctx.triangleCount || ctx.triangles == nullptr ||
+      !isfinite(w0) || !isfinite(w1) || !isfinite(w2)) {
+    return false;
+  }
+  const cudaGeometry::DeviceTriangle &tri = ctx.triangles[triangle];
+  const double3 p0 = make_double3(double(tri.v0.x), double(tri.v0.y), double(tri.v0.z));
+  const double3 p1 = make_double3(double(tri.v1.x), double(tri.v1.y), double(tri.v1.z));
+  const double3 p2 = make_double3(double(tri.v2.x), double(tri.v2.y), double(tri.v2.z));
+  const uint64_t key = (uint64_t(ctx.modelIndex) << 32u) | uint64_t(triangle);
+  const uint32_t begin = lowerBoundKey(ctx.sortedKeys, ctx.regionCount, key);
+  const uint32_t end = upperBoundKey(ctx.sortedKeys, ctx.regionCount, key);
+  if (begin > end) return false;
+  for (uint32_t i = begin; i < end; ++i) {
+    const uint32_t regionId = ctx.sortedRegionIds[i];
+    if (regionId >= ctx.regionCount || ctx.regions == nullptr) return false;
+    const SurfaceRegionOutput &region = ctx.regions[regionId];
+    if (region.modelIndex != ctx.modelIndex || region.sourceTriangleId != triangle) return false;
+    if (!regionContainsLocalPoint(
+            region, ctx.regionVertices, ctx.regionVertexCount, p0, p1, p2, w1, w2)) {
+      continue;
+    }
+    if (output != nullptr) {
+      if (count >= capacity) return false;
+      output[count] = regionId;
+    }
+    ++count;
+  }
+  return true;
+}
+
+__device__ inline bool resolveIntrinsicRegions(
+    const IntrinsicRegionContext &ctx,
+    uint32_t vertex,
+    uint32_t *output,
+    uint32_t capacity,
+    uint32_t &count) {
+  count = 0u;
+  const uint32_t locationType = ctx.locationTypes[vertex];
+  const uint32_t elementId = ctx.elementIds[vertex];
+  const glm::vec3 &bary = ctx.baryCoords[vertex];
+  if (!isfinite(bary.x) || !isfinite(bary.y) || !isfinite(bary.z)) return false;
+  if (locationType == 2u) {
+    if (elementId >= ctx.faceCount || ctx.faceTriangleIds == nullptr) return false;
+    const uint32_t triangle = ctx.faceTriangleIds[elementId];
+    return appendTriangleRegions(
+        ctx, triangle, double(bary.x), double(bary.y), double(bary.z),
+        output, capacity, count);
+  }
+  if (locationType == 0u) {
+    if (elementId >= ctx.geometryVertexCount ||
+        ctx.vertexTriangleOffsets == nullptr || ctx.vertexTriangleIds == nullptr) {
+      return false;
+    }
+    const uint32_t begin = ctx.vertexTriangleOffsets[elementId];
+    const uint32_t end = ctx.vertexTriangleOffsets[elementId + 1u];
+    if (begin > end) return false;
+    for (uint32_t i = begin; i < end; ++i) {
+      const uint32_t triangle = ctx.vertexTriangleIds[i];
+      if (triangle >= ctx.triangleCount) return false;
+      const uint3 ids = ctx.triangleVertexIds[triangle];
+      int corner = -1;
+      if (ids.x == elementId) corner = 0;
+      else if (ids.y == elementId) corner = 1;
+      else if (ids.z == elementId) corner = 2;
+      if (corner < 0) return false;
+      const double w0 = corner == 0 ? 1.0 : 0.0;
+      const double w1 = corner == 1 ? 1.0 : 0.0;
+      const double w2 = corner == 2 ? 1.0 : 0.0;
+      if (!appendTriangleRegions(ctx, triangle, w0, w1, w2, output, capacity, count)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (locationType == 1u) {
+    if (elementId >= ctx.edgeCount ||
+        ctx.edgeVertexA == nullptr || ctx.edgeVertexB == nullptr ||
+        ctx.edgeTriangleOffsets == nullptr || ctx.edgeTriangleIds == nullptr) {
+      return false;
+    }
+    const uint32_t vertexA = ctx.edgeVertexA[elementId];
+    const uint32_t vertexB = ctx.edgeVertexB[elementId];
+    if (vertexA == vertexB) return false;
+    const uint32_t begin = ctx.edgeTriangleOffsets[elementId];
+    const uint32_t end = ctx.edgeTriangleOffsets[elementId + 1u];
+    if (begin > end) return false;
+    for (uint32_t i = begin; i < end; ++i) {
+      const uint32_t triangle = ctx.edgeTriangleIds[i];
+      if (triangle >= ctx.triangleCount) return false;
+      const uint3 ids = ctx.triangleVertexIds[triangle];
+      int cornerA = -1;
+      int cornerB = -1;
+      if (ids.x == vertexA) cornerA = 0;
+      else if (ids.y == vertexA) cornerA = 1;
+      else if (ids.z == vertexA) cornerA = 2;
+      if (ids.x == vertexB) cornerB = 0;
+      else if (ids.y == vertexB) cornerB = 1;
+      else if (ids.z == vertexB) cornerB = 2;
+      if (cornerA < 0 || cornerB < 0 || cornerA == cornerB) return false;
+      double weights[3] = {0.0, 0.0, 0.0};
+      weights[cornerA] = double(bary.x);
+      weights[cornerB] = double(bary.y);
+      if (!appendTriangleRegions(
+              ctx, triangle, weights[0], weights[1], weights[2],
+              output, capacity, count)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+__global__ void buildSurfaceRegionKeysKernel(
+    uint32_t regionCount,
+    const SurfaceRegionOutput *outputs,
+    uint64_t *keys,
+    uint32_t *ids) {
+  const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
+  if (region >= regionCount) return;
+  const SurfaceRegionOutput &output = outputs[region];
+  keys[region] = (uint64_t(output.modelIndex) << 32u) | uint64_t(output.sourceTriangleId);
+  ids[region] = region;
+}
+
+__global__ void countIntrinsicRegionsKernel(
+    IntrinsicRegionContext ctx,
+    uint32_t *counts,
+    uint32_t *error) {
+  const uint32_t vertex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (vertex >= ctx.vertexCount) return;
+  uint32_t count = 0u;
+  if (!resolveIntrinsicRegions(ctx, vertex, nullptr, 0u, count) || count == 0u) {
+    reportIncidenceError(error, vertex);
+    counts[vertex] = 0u;
+    return;
+  }
+  counts[vertex] = count;
+}
+
+__global__ void fillIntrinsicRegionsKernel(
+    IntrinsicRegionContext ctx,
+    const uint32_t *offsets,
+    uint32_t entryCapacity,
+    uint32_t *regionIds,
+    uint32_t *error) {
+  const uint32_t vertex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (vertex >= ctx.vertexCount) return;
+  const uint32_t begin = offsets[vertex];
+  const uint32_t end = offsets[vertex + 1u];
+  if (begin > end || end > entryCapacity) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  uint32_t count = 0u;
+  if (!resolveIntrinsicRegions(ctx, vertex, regionIds + begin, end - begin, count) ||
+      count != end - begin) {
+    reportIncidenceError(error, vertex);
+  }
+}
+
+__global__ void mapIncidentRegionsToFragmentKeysKernel(
+    uint32_t vertexCount,
+    uint32_t entryCapacity,
+    const uint32_t *incidenceOffsets,
+    const uint32_t *regionIds,
+    const uint32_t *regionFinalFragments,
+    uint32_t regionCount,
+    uint32_t finalFragmentCount,
+    uint64_t *keys,
+    uint32_t *error) {
+  const uint32_t vertex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (vertex >= vertexCount) return;
+  const uint32_t begin = incidenceOffsets[vertex];
+  const uint32_t end = incidenceOffsets[vertex + 1u];
+  if (begin > end || end > entryCapacity) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  for (uint32_t i = begin; i < end; ++i) {
+    const uint32_t region = regionIds[i];
+    if (region >= regionCount) {
+      reportIncidenceError(error, vertex);
+      return;
+    }
+    const uint32_t fragment = regionFinalFragments[region];
+    if (fragment >= finalFragmentCount) {
+      reportIncidenceError(error, vertex);
+      return;
+    }
+    keys[i] = (uint64_t(vertex) << 32u) | uint64_t(fragment);
+  }
+}
+
+__global__ void countUniqueKeysPerVertexKernel(
+    uint32_t uniqueCount,
+    const uint64_t *uniqueKeys,
+    uint32_t vertexCount,
+    uint32_t *perVertexCounts,
+    uint32_t *error) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= uniqueCount) return;
+  const uint32_t vertex = uint32_t(uniqueKeys[i] >> 32u);
+  if (vertex >= vertexCount) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  atomicAdd(&perVertexCounts[vertex], 1u);
+}
+
+__global__ void validateVertexFragmentOffsetsKernel(
+    uint32_t vertexCount,
+    const uint32_t *offsets,
+    uint32_t *error) {
+  const uint32_t vertex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (vertex >= vertexCount) return;
+  if (offsets[vertex] >= offsets[vertex + 1u]) {
+    reportIncidenceError(error, vertex);
+  }
+}
+
+__global__ void scatterUniqueFragmentKeysKernel(
+    uint32_t uniqueCount,
+    const uint64_t *uniqueKeys,
+    const uint32_t *offsets,
+    uint32_t vertexCount,
+    uint32_t fragmentCapacity,
+    uint32_t *fragments,
+    uint32_t *error) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= uniqueCount) return;
+  const uint64_t key = uniqueKeys[i];
+  const uint32_t vertex = uint32_t(key >> 32u);
+  const uint32_t fragment = uint32_t(key & 0xffffffffu);
+  if (vertex >= vertexCount) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  const uint32_t first = lowerBoundKey(uniqueKeys, uniqueCount, uint64_t(vertex) << 32u);
+  if (first > i) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  const uint32_t position = offsets[vertex] + (i - first);
+  if (position < offsets[vertex] || position >= offsets[vertex + 1u] ||
+      position >= fragmentCapacity) {
+    reportIncidenceError(error, vertex);
+    return;
+  }
+  fragments[position] = fragment;
+}
+
+__global__ void addOffsetBaseKernel(
+    uint32_t count,
+    const uint32_t *source,
+    uint32_t base,
+    uint32_t *destination) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  destination[i] = source[i] + base;
+}
+
+struct ModelIncidenceBuffers {
+  uint32_t vertexCount = 0u;
+  uint32_t fragmentCount = 0u;
+  cudaUtils::CudaBuffer<uint32_t> offsets;
+  cudaUtils::CudaBuffer<uint32_t> fragments;
+};
+
+} // namespace
+
+bool resolveIntrinsicSurfaceRegions(
+    const std::vector<cudaGeometry::DeviceModelGeometry> &geometries,
+    const SurfacePartitionDevice &surfacePartition,
+    std::vector<IntrinsicRegionIncidence> &outIncidences,
+    cudaStream_t stream) {
+  outIncidences.clear();
+  outIncidences.resize(geometries.size());
+  if (surfacePartition.regionCount > 0u &&
+      (surfacePartition.outputs.size() < surfacePartition.regionCount ||
+       surfacePartition.vertices.size() < surfacePartition.vertexCount)) {
+    return false;
+  }
+
+  cudaUtils::CudaBuffer<uint64_t> sortedKeys;
+  cudaUtils::CudaBuffer<uint32_t> sortedRegionIds;
+  cudaUtils::CudaBuffer<uint8_t> scratch;
+  if (surfacePartition.regionCount > 0u) {
+    cudaUtils::CudaBuffer<uint64_t> keys;
+    cudaUtils::CudaBuffer<uint32_t> ids;
+    if (!keys.allocate(surfacePartition.regionCount) ||
+        !ids.allocate(surfacePartition.regionCount) ||
+        !sortedKeys.allocate(surfacePartition.regionCount) ||
+        !sortedRegionIds.allocate(surfacePartition.regionCount)) {
+      return false;
+    }
+    buildSurfaceRegionKeysKernel<<<
+        rvdHost::blockCount(surfacePartition.regionCount), rvdHost::BlockSize, 0, stream>>>(
+        surfacePartition.regionCount, surfacePartition.outputs.get(),
+        keys.get(), ids.get());
+    if (!rvdHost::checkLaunch("launch surface region key build") ||
+        !rvdHost::sortPairs(
+            keys.get(), sortedKeys.get(), ids.get(), sortedRegionIds.get(),
+            int(surfacePartition.regionCount), scratch, stream)) {
+      return false;
+    }
+  }
+
+  for (size_t model = 0u; model < geometries.size(); ++model) {
+    const cudaGeometry::DeviceModelGeometry &geometry = geometries[model];
+    IntrinsicRegionIncidence &incidence = outIncidences[model];
+    incidence.vertexCount = geometry.intrinsicVertexCount;
+    incidence.entryCount = 0u;
+    if (geometry.intrinsicVertexCount == 0u) {
+      if (!incidence.offsets.allocate(1u) ||
+          !cudaUtils::cudaCheck(
+              cudaMemsetAsync(incidence.offsets.get(), 0, sizeof(uint32_t), stream),
+              "clear empty intrinsic incidence offsets")) {
+        return false;
+      }
+      continue;
+    }
+    if (geometry.intrinsicLocationTypes.get() == nullptr ||
+        geometry.intrinsicElementIds.get() == nullptr ||
+        geometry.intrinsicBaryCoords.get() == nullptr ||
+        geometry.triangles.get() == nullptr ||
+        geometry.triangleVertexIds.get() == nullptr) {
+      return false;
+    }
+    const uint32_t vertexCount = geometry.intrinsicVertexCount;
+    if (vertexCount >= uint32_t(std::numeric_limits<int>::max())) return false;
+
+    IntrinsicRegionContext context{};
+    context.modelIndex = uint32_t(model);
+    context.vertexCount = vertexCount;
+    context.locationTypes = geometry.intrinsicLocationTypes.get();
+    context.elementIds = geometry.intrinsicElementIds.get();
+    context.baryCoords = geometry.intrinsicBaryCoords.get();
+    context.triangles = geometry.triangles.get();
+    context.triangleCount = uint32_t(geometry.triangles.size());
+    context.triangleVertexIds = geometry.triangleVertexIds.get();
+    context.faceTriangleIds = geometry.faceTriangleIds.get();
+    context.faceCount = geometry.faceCount;
+    context.vertexTriangleOffsets = geometry.vertexTriangleOffsets.get();
+    context.vertexTriangleIds = geometry.vertexTriangleIds.get();
+    context.geometryVertexCount = geometry.vertexCount;
+    context.edgeVertexA = geometry.edgeVertexA.get();
+    context.edgeVertexB = geometry.edgeVertexB.get();
+    context.edgeTriangleOffsets = geometry.edgeTriangleOffsets.get();
+    context.edgeTriangleIds = geometry.edgeTriangleIds.get();
+    context.edgeCount = geometry.edgeCount;
+    context.regions = surfacePartition.outputs.get();
+    context.regionVertices = surfacePartition.vertices.get();
+    context.regionVertexCount = surfacePartition.vertexCount;
+    context.sortedKeys = sortedKeys.get();
+    context.sortedRegionIds = sortedRegionIds.get();
+    context.regionCount = surfacePartition.regionCount;
+
+    cudaUtils::CudaBuffer<uint32_t> counts;
+    cudaUtils::CudaBuffer<uint32_t> offsets;
+    cudaUtils::CudaBuffer<uint32_t> error;
+    if (!counts.allocate(size_t(vertexCount) + 1u) ||
+        !offsets.allocate(size_t(vertexCount) + 1u) ||
+        !error.allocate(2u) ||
+        !rvdHost::zero(counts.get(), size_t(vertexCount + 1u) * sizeof(uint32_t), stream,
+                       "clear intrinsic region counts") ||
+        !rvdHost::zero(error.get(), sizeof(uint32_t), stream, "clear intrinsic region error") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(error.get() + 1u, 0xFF, sizeof(uint32_t), stream),
+            "initialize intrinsic region error vertex")) {
+      return false;
+    }
+
+    const uint32_t blocks = rvdHost::blockCount(vertexCount);
+    countIntrinsicRegionsKernel<<<blocks, rvdHost::BlockSize, 0, stream>>>(
+        context, counts.get(), error.get());
+    if (!rvdHost::checkLaunch("launch intrinsic region count")) {
+      return false;
+    }
+    uint32_t hostError[2] = {0u, 0u};
+    if (!rvdHost::copyToHostAsync(hostError, error.get(), 2u, stream, "read intrinsic region count error") ||
+        !rvdHost::synchronize(stream, "synchronize intrinsic region count")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDSurfacePartition] intrinsic region resolution failed modelIndex="
+                << model << " vertices=" << hostError[0]
+                << " firstVertex=" << hostError[1] << std::endl;
+      return false;
+    }
+
+    if (!rvdHost::exclusiveSum(
+            counts.get(), offsets.get(), int(vertexCount) + 1, scratch, stream)) {
+      return false;
+    }
+    uint32_t entryCount = 0u;
+    if (!rvdHost::readAt(entryCount, offsets.get(), vertexCount, stream,
+                         "read intrinsic region entry count")) {
+      return false;
+    }
+    if (entryCount == 0u || size_t(entryCount) > size_t(UINT32_MAX)) {
+      return false;
+    }
+    cudaUtils::CudaBuffer<uint32_t> regionIds;
+    if (!regionIds.allocate(entryCount) ||
+        !rvdHost::zero(error.get(), sizeof(uint32_t), stream, "clear intrinsic fill error") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(error.get() + 1u, 0xFF, sizeof(uint32_t), stream),
+            "initialize intrinsic fill error vertex")) {
+      return false;
+    }
+    fillIntrinsicRegionsKernel<<<blocks, rvdHost::BlockSize, 0, stream>>>(
+        context, offsets.get(), entryCount, regionIds.get(), error.get());
+    if (!rvdHost::checkLaunch("launch intrinsic region fill") ||
+        !rvdHost::copyToHostAsync(hostError, error.get(), 2u, stream, "read intrinsic region fill error") ||
+        !rvdHost::synchronize(stream, "synchronize intrinsic region fill")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDSurfacePartition] intrinsic region fill failed modelIndex="
+                << model << " vertices=" << hostError[0]
+                << " firstVertex=" << hostError[1] << std::endl;
+      return false;
+    }
+    incidence.offsets = std::move(offsets);
+    incidence.regionIds = std::move(regionIds);
+    incidence.vertexCount = vertexCount;
+    incidence.entryCount = entryCount;
+  }
+  return true;
+}
+
+bool finalizeSurfaceIncidence(
+    const std::vector<IntrinsicRegionIncidence> &regionIncidences,
+    const cudaUtils::CudaBuffer<uint32_t> &regionFinalFragments,
+    uint32_t regionCount,
+    uint32_t finalFragmentCount,
+    const std::vector<uint32_t> &runtimeModelIds,
+    SurfaceIncidenceDevice &outIncidence,
+    cudaStream_t stream) {
+  if (regionIncidences.size() != runtimeModelIds.size()) return false;
+  if (regionCount > 0u && regionFinalFragments.size() < regionCount) return false;
+  outIncidence.runtimeModelIds = runtimeModelIds;
+  outIncidence.vertexCounts.assign(regionIncidences.size(), 0u);
+  outIncidence.vertexOffsets.reset();
+  outIncidence.vertexFragments.reset();
+
+  std::vector<ModelIncidenceBuffers> modelBuffers(regionIncidences.size());
+  cudaUtils::CudaBuffer<uint8_t> scratch;
+
+  for (size_t model = 0u; model < regionIncidences.size(); ++model) {
+    const IntrinsicRegionIncidence &incidence = regionIncidences[model];
+    ModelIncidenceBuffers &buffers = modelBuffers[model];
+    buffers.vertexCount = incidence.vertexCount;
+    outIncidence.vertexCounts[model] = incidence.vertexCount;
+    if (incidence.vertexCount == 0u) {
+      if (!buffers.offsets.allocate(1u) ||
+          !cudaUtils::cudaCheck(
+              cudaMemsetAsync(buffers.offsets.get(), 0, sizeof(uint32_t), stream),
+              "clear empty final incidence offsets")) {
+        return false;
+      }
+      buffers.fragmentCount = 0u;
+      continue;
+    }
+    if (incidence.vertexCount >= uint32_t(std::numeric_limits<int>::max()) ||
+        incidence.entryCount >= uint32_t(std::numeric_limits<int>::max()) ||
+        incidence.entryCount == 0u) {
+      return false;
+    }
+    const uint32_t vertexCount = incidence.vertexCount;
+    const uint32_t entryCount = incidence.entryCount;
+    cudaUtils::CudaBuffer<uint64_t> fragmentKeys;
+    cudaUtils::CudaBuffer<uint64_t> sortedFragmentKeys;
+    cudaUtils::CudaBuffer<uint64_t> uniqueFragmentKeys;
+    cudaUtils::CudaBuffer<uint32_t> uniqueCountDevice;
+    cudaUtils::CudaBuffer<uint32_t> error;
+    if (!fragmentKeys.allocate(entryCount) ||
+        !sortedFragmentKeys.allocate(entryCount) ||
+        !uniqueFragmentKeys.allocate(entryCount) ||
+        !uniqueCountDevice.allocate(1u) ||
+        !error.allocate(2u) ||
+        !rvdHost::zero(error.get(), sizeof(uint32_t), stream, "clear final incidence error") ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(error.get() + 1u, 0xFF, sizeof(uint32_t), stream),
+            "initialize final incidence error vertex")) {
+      return false;
+    }
+    const uint32_t vertexBlocks = rvdHost::blockCount(vertexCount);
+    mapIncidentRegionsToFragmentKeysKernel<<<vertexBlocks, rvdHost::BlockSize, 0, stream>>>(
+        vertexCount,
+        entryCount,
+        incidence.offsets.get(),
+        incidence.regionIds.get(),
+        regionFinalFragments.get(),
+        regionCount,
+        finalFragmentCount,
+        fragmentKeys.get(),
+        error.get());
+    if (!rvdHost::checkLaunch("launch incidence fragment key mapping")) return false;
+    uint32_t hostError[2] = {0u, 0u};
+    if (!rvdHost::copyToHostAsync(hostError, error.get(), 2u, stream,
+                                  "read incidence fragment key error") ||
+        !rvdHost::synchronize(stream, "synchronize incidence fragment key mapping")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDSurfacePartition] incidence fragment mapping failed model="
+                << runtimeModelIds[model] << " vertices=" << hostError[0]
+                << " firstVertex=" << hostError[1] << std::endl;
+      return false;
+    }
+
+    size_t sortBytes = 0;
+    if (cub::DeviceRadixSort::SortKeys(
+            nullptr, sortBytes, fragmentKeys.get(), sortedFragmentKeys.get(),
+            int(entryCount), 0, 64, stream) != cudaSuccess ||
+        !rvdHost::ensureCapacity(scratch, sortBytes) ||
+        cub::DeviceRadixSort::SortKeys(
+            scratch.get(), sortBytes, fragmentKeys.get(), sortedFragmentKeys.get(),
+            int(entryCount), 0, 64, stream) != cudaSuccess) {
+      return false;
+    }
+    size_t uniqueBytes = 0;
+    if (cub::DeviceSelect::Unique(
+            nullptr, uniqueBytes, sortedFragmentKeys.get(),
+            uniqueFragmentKeys.get(), uniqueCountDevice.get(),
+            int(entryCount), stream) != cudaSuccess ||
+        !rvdHost::ensureCapacity(scratch, uniqueBytes) ||
+        cub::DeviceSelect::Unique(
+            scratch.get(), uniqueBytes, sortedFragmentKeys.get(),
+            uniqueFragmentKeys.get(), uniqueCountDevice.get(),
+            int(entryCount), stream) != cudaSuccess) {
+      return false;
+    }
+    uint32_t uniqueCount = 0u;
+    if (!rvdHost::readAt(uniqueCount, uniqueCountDevice.get(), 0, stream,
+                         "read unique incident fragment count") ||
+        uniqueCount == 0u) {
+      return false;
+    }
+
+    cudaUtils::CudaBuffer<uint32_t> perVertexCounts;
+    cudaUtils::CudaBuffer<uint32_t> offsets;
+    if (!perVertexCounts.allocate(size_t(vertexCount) + 1u) ||
+        !offsets.allocate(size_t(vertexCount) + 1u) ||
+        !rvdHost::zero(perVertexCounts.get(), size_t(vertexCount + 1u) * sizeof(uint32_t),
+                       stream, "clear incident fragment counts")) {
+      return false;
+    }
+    countUniqueKeysPerVertexKernel<<<
+        rvdHost::blockCount(uniqueCount), rvdHost::BlockSize, 0, stream>>>(
+        uniqueCount, uniqueFragmentKeys.get(), vertexCount, perVertexCounts.get(), error.get());
+    if (!rvdHost::checkLaunch("launch incident fragment count") ||
+        !rvdHost::exclusiveSum(perVertexCounts.get(), offsets.get(), int(vertexCount) + 1,
+                               scratch, stream)) {
+      return false;
+    }
+    uint32_t offsetTotal = 0u;
+    if (!rvdHost::readAt(offsetTotal, offsets.get(), vertexCount, stream,
+                         "read incident fragment offset total") ||
+        offsetTotal != uniqueCount) {
+      return false;
+    }
+    validateVertexFragmentOffsetsKernel<<<vertexBlocks, rvdHost::BlockSize, 0, stream>>>(
+        vertexCount, offsets.get(), error.get());
+    if (!rvdHost::checkLaunch("launch incident offset validation")) return false;
+
+    cudaUtils::CudaBuffer<uint32_t> fragments;
+    if (!fragments.allocate(uniqueCount)) return false;
+    scatterUniqueFragmentKeysKernel<<<
+        rvdHost::blockCount(uniqueCount), rvdHost::BlockSize, 0, stream>>>(
+        uniqueCount, uniqueFragmentKeys.get(), offsets.get(), vertexCount,
+        uniqueCount, fragments.get(), error.get());
+    if (!rvdHost::checkLaunch("launch incident fragment scatter")) return false;
+
+    hostError[0] = 0u;
+    hostError[1] = 0u;
+    if (!rvdHost::copyToHostAsync(hostError, error.get(), 2u, stream,
+                                  "read final incidence error") ||
+        !rvdHost::synchronize(stream, "synchronize final incidence")) {
+      return false;
+    }
+    if (hostError[0] != 0u) {
+      std::cerr << "[RVDSurfacePartition] final incidence resolution failed model="
+                << runtimeModelIds[model] << " vertices=" << hostError[0]
+                << " firstVertex=" << hostError[1] << std::endl;
+      return false;
+    }
+    buffers.fragmentCount = uniqueCount;
+    buffers.offsets = std::move(offsets);
+    buffers.fragments = std::move(fragments);
+  }
+
+  uint64_t totalTableEntries = 0u;
+  uint64_t totalFragments = 0u;
+  for (const ModelIncidenceBuffers &buffers : modelBuffers) {
+    totalTableEntries += uint64_t(buffers.vertexCount) + 1u;
+    totalFragments += uint64_t(buffers.fragmentCount);
+  }
+  if (totalTableEntries > UINT32_MAX || totalFragments > UINT32_MAX) return false;
+  if (!outIncidence.vertexOffsets.allocate(size_t(totalTableEntries)) ||
+      !outIncidence.vertexFragments.allocate(std::max<size_t>(1u, size_t(totalFragments)))) {
+    return false;
+  }
+
+  uint32_t tableBase = 0u;
+  uint32_t fragmentBase = 0u;
+  for (const ModelIncidenceBuffers &buffers : modelBuffers) {
+    if (buffers.fragmentCount > 0u &&
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(
+                outIncidence.vertexFragments.get() + fragmentBase,
+                buffers.fragments.get(),
+                size_t(buffers.fragmentCount) * sizeof(uint32_t),
+                cudaMemcpyDeviceToDevice, stream),
+            "append model incident fragments")) {
+      return false;
+    }
+    addOffsetBaseKernel<<<
+        rvdHost::blockCount(buffers.vertexCount + 1u), rvdHost::BlockSize, 0, stream>>>(
+        buffers.vertexCount + 1u,
+        buffers.offsets.get(),
+        fragmentBase,
+        outIncidence.vertexOffsets.get() + tableBase);
+    if (!rvdHost::checkLaunch("launch incident offset base append")) return false;
+    tableBase += buffers.vertexCount + 1u;
+    fragmentBase += buffers.fragmentCount;
+  }
+  return rvdHost::synchronize(stream, "synchronize surface incidence append");
 }
 
 } // namespace voronoi

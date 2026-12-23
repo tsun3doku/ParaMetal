@@ -24,6 +24,11 @@ public:
         const ExporterRegistry& exporters,
         const NodeGraphController& graph,
         NodeGraphNodeId writeNodeId);
+    static bool prepareProduct(
+        const ExporterRegistry& exporters,
+        const NodeGraphController& graph,
+        NodeGraphNodeId writeNodeId,
+        std::string& outError);
     static bool buildHeatContours(
         uint64_t heatSocketKey,
         uint64_t heatModelKey,

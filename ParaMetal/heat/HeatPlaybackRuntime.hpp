@@ -1,31 +1,24 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include <vulkan/vulkan.h>
 
-class MemoryAllocator;
-class VulkanDevice;
-
-namespace heat {
-struct SimPlaybackUniform;
-}
+class HeatFluidRuntime;
+class HeatModelRuntime;
 
 class HeatPlaybackRuntime {
 public:
-    bool initialize(VulkanDevice& vulkanDevice, MemoryAllocator& memoryAllocator);
-    void reset();
-    void cleanup(MemoryAllocator& memoryAllocator);
-
-    bool isInitialized() const { return playbackBuffer != VK_NULL_HANDLE; }
-
-    VkBuffer getPlaybackBuffer() const { return playbackBuffer; }
-    VkDeviceSize getPlaybackBufferOffset() const { return playbackBufferOffset; }
-    heat::SimPlaybackUniform* getMappedPlaybackData() const;
-
-private:
-    VkBuffer playbackBuffer = VK_NULL_HANDLE;
-    VkDeviceSize playbackBufferOffset = 0;
-    void* mappedPlaybackData = nullptr;
+    void recordInitialFrames(
+        VkCommandBuffer commandBuffer,
+        const std::unordered_map<uint32_t, std::unique_ptr<HeatModelRuntime>>& activeModels,
+        HeatFluidRuntime* fluidRuntime) const;
+    void recordCompletedFrame(
+        VkCommandBuffer commandBuffer,
+        const std::unordered_map<uint32_t, std::unique_ptr<HeatModelRuntime>>& activeModels,
+        HeatFluidRuntime* fluidRuntime,
+        bool temperatureBufferAIsCurrent) const;
 };

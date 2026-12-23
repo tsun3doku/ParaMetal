@@ -75,8 +75,6 @@ public:
         emit exportStatusChanged(nodeId, true, QString{});
     }
 
-    // Node ids are reused across graphs, so per-node UI state must be dropped
-    // whenever the graph identity changes.
     void resetNodeStatuses() {
         std::vector<int> clearedExportIds;
         {
@@ -135,8 +133,7 @@ public:
         int elementType,
         bool commitRequired,
         int interactionNodeId) {
-        emit subselectionStateChanged(
-            active, selectedCount, elementType, commitRequired, interactionNodeId);
+        emit subselectionStateChanged(active, selectedCount, elementType, commitRequired, interactionNodeId);
     }
 
     void publishNodeInspection(
@@ -214,31 +211,16 @@ signals:
     void heatProbeTemperaturesChanged(int nodeId, const QList<float>& temperatures);
     void probePickingCompleted(int nodeId);
     void graphSelectionChanged(NodeGraphNodeId nodeId);
-    void viewportSelectionRequested(
-        qulonglong graphInstanceId,
-        NodeGraphNodeId nodeId,
-        qulonglong nodeInstanceId,
-        bool additive);
+    void viewportSelectionRequested(qulonglong graphInstanceId, NodeGraphNodeId nodeId, qulonglong nodeInstanceId, bool additive);
     void boundaryFaceSelectionChanged(int nodeId, int face);
     void modelSelectionStateChanged(bool selected);
-    void subselectionStateChanged(
-        bool active,
-        int selectedCount,
-        int elementType,
-        bool commitRequired,
-        int interactionNodeId);
-    void nodeInspectionChanged(qulonglong graphInstanceId, int nodeId,
-                               const QVariantList& fields,
-                               const QVariantMap& parameterChoices);
+    void subselectionStateChanged(bool active, int selectedCount, int elementType, bool commitRequired, int interactionNodeId);
+    void nodeInspectionChanged(qulonglong graphInstanceId, int nodeId, const QVariantList& fields, const QVariantMap& parameterChoices);
     void nodeActionCompleted(int nodeId, bool success, const QString& error);
     void runtimeParametersApplied(int nodeId, bool success, const QString& error);
     void exportStatusChanged(int nodeId, bool success, const QString& message);
-    void exportProductsReady(int nodeId, qulonglong requestId, qulonglong graphRevision,
-                             const QVariantList& products, const QString& error);
-    void nodeParametersRequested(
-        NodeGraphNodeId nodeId,
-        qulonglong originInstanceId,
-        const std::vector<NodeGraphParamValue>& parameters);
+    void exportProductsReady(int nodeId, qulonglong requestId, qulonglong graphRevision, const QVariantList& products, const QString& error);
+    void nodeParametersRequested(NodeGraphNodeId nodeId, qulonglong originInstanceId, const std::vector<NodeGraphParamValue>& parameters);
 
 private:
     struct ExportStatusInfo {

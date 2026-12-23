@@ -1,7 +1,11 @@
 #include "GMLS.cuh"
+#include "CudaBuffer.cuh"
 #include "CudaCheck.cuh"
 
+#include <cub/cub.cuh>
+
 #include <cmath>
+#include <limits>
 
 static_assert(sizeof(glm::dvec3) == sizeof(double3), "glm::dvec3 must match double3");
 static_assert(sizeof(glm::vec4) == sizeof(float4), "glm::vec4 must match float4");
@@ -18,6 +22,389 @@ struct LocalWorkspace {
     uint32_t permutation[4];
     double vector[MaxSupport];
 };
+
+constexpr uint32_t SupportBlockSize = 64u;
+constexpr uint32_t SupportFrontierCapacity = 96u;
+static_assert(SupportFrontierCapacity >= MaxSupport, "Support frontier must hold a full support");
+
+__device__ inline uint32_t supportStatusErrorMask(SupportStatus status) {
+    switch (status) {
+        case SupportStatus::Ok: return 0u;
+        case SupportStatus::InvalidAnchorRange: return SupportErrorInvalidAnchorRange;
+        case SupportStatus::InvalidAnchorIndex: return SupportErrorInvalidAnchorIndex;
+        case SupportStatus::EmptyAnchorSet: return SupportErrorEmptyAnchorSet;
+        case SupportStatus::AnchorOverflow: return SupportErrorAnchorOverflow;
+        case SupportStatus::InvalidAdjacencyRange: return SupportErrorInvalidAdjacencyRange;
+        case SupportStatus::InvalidAdjacencyIndex: return SupportErrorInvalidAdjacencyIndex;
+        case SupportStatus::NonFiniteInput: return SupportErrorNonFiniteInput;
+        case SupportStatus::SupportCapacityExceeded: return SupportErrorSupportCapacity;
+    }
+    return SupportErrorNonFiniteInput;
+}
+
+__device__ inline bool supportContainsNode(
+    const uint32_t* nodes,
+    uint32_t count,
+    uint32_t node) {
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (nodes[i] == node) return true;
+    }
+    return false;
+}
+
+__device__ inline SupportStatus supportInsertFrontierNode(
+    uint32_t node,
+    const double3& target,
+    const float4* __restrict__ samplePositions,
+    uint32_t sampleCount,
+    const uint32_t* selected,
+    uint32_t selectedCount,
+    uint32_t* frontier,
+    double* frontierDistSq,
+    uint32_t& frontierCount) {
+    if (node >= sampleCount) {
+        return SupportStatus::InvalidAdjacencyIndex;
+    }
+    if (supportContainsNode(selected, selectedCount, node) ||
+        supportContainsNode(frontier, frontierCount, node)) {
+        return SupportStatus::Ok;
+    }
+    const float4 sample = samplePositions[node];
+    if (!isfinite(sample.x) || !isfinite(sample.y) || !isfinite(sample.z)) {
+        return SupportStatus::NonFiniteInput;
+    }
+    const double dx = double(sample.x) - target.x;
+    const double dy = double(sample.y) - target.y;
+    const double dz = double(sample.z) - target.z;
+    const double distanceSq = dx * dx + dy * dy + dz * dz;
+    if (!isfinite(distanceSq)) {
+        return SupportStatus::NonFiniteInput;
+    }
+    if (frontierCount < SupportFrontierCapacity) {
+        frontier[frontierCount] = node;
+        frontierDistSq[frontierCount] = distanceSq;
+        ++frontierCount;
+        return SupportStatus::Ok;
+    }
+    uint32_t worst = 0u;
+    for (uint32_t i = 1u; i < frontierCount; ++i) {
+        if (frontierDistSq[i] > frontierDistSq[worst] ||
+            (frontierDistSq[i] == frontierDistSq[worst] && frontier[i] > frontier[worst])) {
+            worst = i;
+        }
+    }
+    if (distanceSq < frontierDistSq[worst] ||
+        (distanceSq == frontierDistSq[worst] && node < frontier[worst])) {
+        frontier[worst] = node;
+        frontierDistSq[worst] = distanceSq;
+    }
+    return SupportStatus::Ok;
+}
+
+__device__ inline SupportStatus supportVisitNeighbors(
+    uint32_t node,
+    const double3& targetPosition,
+    const float4* __restrict__ samplePositions,
+    uint32_t sampleCount,
+    const uint32_t* __restrict__ adjacencyOffsets,
+    const uint32_t* __restrict__ adjacencyIndices,
+    uint32_t adjacencyCount,
+    const uint32_t* selected,
+    uint32_t selectedCount,
+    uint32_t* frontier,
+    double* frontierDistSq,
+    uint32_t& frontierCount) {
+    if (node >= sampleCount) {
+        return SupportStatus::InvalidAdjacencyIndex;
+    }
+    const uint32_t begin = adjacencyOffsets[node];
+    const uint32_t end = adjacencyOffsets[node + 1u];
+    if (begin > end || end > adjacencyCount) {
+        return SupportStatus::InvalidAdjacencyRange;
+    }
+    for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t neighbor = adjacencyIndices[i];
+        if (neighbor >= sampleCount) {
+            return SupportStatus::InvalidAdjacencyIndex;
+        }
+        const SupportStatus status = supportInsertFrontierNode(
+            neighbor, targetPosition, samplePositions, sampleCount,
+            selected, selectedCount, frontier, frontierDistSq, frontierCount);
+        if (status != SupportStatus::Ok) {
+            return status;
+        }
+    }
+    return SupportStatus::Ok;
+}
+
+__global__ void buildConnectedSupportKernel(
+    const double3* __restrict__ targetPositions,
+    const float4* __restrict__ samplePositions,
+    const uint32_t* __restrict__ anchorOffsets,
+    const uint32_t* __restrict__ anchorIndices,
+    const uint32_t* __restrict__ adjacencyOffsets,
+    const uint32_t* __restrict__ adjacencyIndices,
+    uint32_t targetCount,
+    uint32_t sampleCount,
+    uint32_t anchorCount,
+    uint32_t adjacencyCount,
+    uint32_t maxSupport,
+    uint32_t* __restrict__ supportCounts,
+    uint32_t* __restrict__ supportTemp,
+    uint32_t* __restrict__ targetStatus,
+    uint32_t* __restrict__ structuralError) {
+    const uint32_t target = blockIdx.x * blockDim.x + threadIdx.x;
+    if (target >= targetCount) return;
+
+    targetStatus[target] = static_cast<uint32_t>(SupportStatus::Ok);
+    const double3 targetPosition = targetPositions[target];
+    if (!isfinite(targetPosition.x) || !isfinite(targetPosition.y) || !isfinite(targetPosition.z)) {
+        targetStatus[target] = static_cast<uint32_t>(SupportStatus::NonFiniteInput);
+        atomicOr(structuralError, SupportErrorNonFiniteInput);
+        return;
+    }
+
+    const uint32_t anchorBegin = anchorOffsets[target];
+    const uint32_t anchorEnd = anchorOffsets[target + 1u];
+    if (anchorBegin > anchorEnd || anchorEnd > anchorCount) {
+        targetStatus[target] = static_cast<uint32_t>(SupportStatus::InvalidAnchorRange);
+        atomicOr(structuralError, SupportErrorInvalidAnchorRange);
+        return;
+    }
+
+    uint32_t selected[MaxSupport];
+    uint32_t selectedCount = 0u;
+    for (uint32_t i = anchorBegin; i < anchorEnd; ++i) {
+        const uint32_t node = anchorIndices[i];
+        if (node >= sampleCount) {
+            targetStatus[target] = static_cast<uint32_t>(SupportStatus::InvalidAnchorIndex);
+            atomicOr(structuralError, SupportErrorInvalidAnchorIndex);
+            return;
+        }
+        const float4 sample = samplePositions[node];
+        if (!isfinite(sample.x) || !isfinite(sample.y) || !isfinite(sample.z)) {
+            targetStatus[target] = static_cast<uint32_t>(SupportStatus::NonFiniteInput);
+            atomicOr(structuralError, SupportErrorNonFiniteInput);
+            return;
+        }
+        if (supportContainsNode(selected, selectedCount, node)) continue;
+        if (selectedCount >= maxSupport) {
+            targetStatus[target] = static_cast<uint32_t>(SupportStatus::AnchorOverflow);
+            atomicOr(structuralError, SupportErrorAnchorOverflow);
+            return;
+        }
+        selected[selectedCount++] = node;
+    }
+    if (selectedCount == 0u) {
+        targetStatus[target] = static_cast<uint32_t>(SupportStatus::EmptyAnchorSet);
+        atomicOr(structuralError, SupportErrorEmptyAnchorSet);
+        return;
+    }
+
+    uint32_t frontier[SupportFrontierCapacity];
+    double frontierDistSq[SupportFrontierCapacity];
+    uint32_t frontierCount = 0u;
+
+    if (selectedCount < maxSupport) {
+        for (uint32_t i = 0u; i < selectedCount; ++i) {
+            const SupportStatus status = supportVisitNeighbors(
+                selected[i], targetPosition, samplePositions, sampleCount,
+                adjacencyOffsets, adjacencyIndices, adjacencyCount,
+                selected, selectedCount, frontier, frontierDistSq, frontierCount);
+            if (status != SupportStatus::Ok) {
+                targetStatus[target] = static_cast<uint32_t>(status);
+                atomicOr(structuralError, supportStatusErrorMask(status));
+                return;
+            }
+        }
+    }
+
+    while (selectedCount < maxSupport && frontierCount > 0u) {
+        uint32_t best = 0u;
+        for (uint32_t i = 1u; i < frontierCount; ++i) {
+            if (frontierDistSq[i] < frontierDistSq[best] ||
+                (frontierDistSq[i] == frontierDistSq[best] && frontier[i] < frontier[best])) {
+                best = i;
+            }
+        }
+        const uint32_t node = frontier[best];
+        --frontierCount;
+        if (best != frontierCount) {
+            frontier[best] = frontier[frontierCount];
+            frontierDistSq[best] = frontierDistSq[frontierCount];
+        }
+        if (supportContainsNode(selected, selectedCount, node)) continue;
+        selected[selectedCount++] = node;
+        if (selectedCount == maxSupport) break;
+
+        const SupportStatus status = supportVisitNeighbors(
+            node, targetPosition, samplePositions, sampleCount,
+            adjacencyOffsets, adjacencyIndices, adjacencyCount,
+            selected, selectedCount, frontier, frontierDistSq, frontierCount);
+        if (status != SupportStatus::Ok) {
+            targetStatus[target] = static_cast<uint32_t>(status);
+            atomicOr(structuralError, supportStatusErrorMask(status));
+            return;
+        }
+    }
+
+    supportCounts[target] = selectedCount;
+    const size_t base = size_t(target) * size_t(maxSupport);
+    for (uint32_t i = 0u; i < selectedCount; ++i) {
+        supportTemp[base + i] = selected[i];
+    }
+}
+
+__global__ void compactSupportKernel(
+    uint32_t targetCount,
+    uint32_t maxSupport,
+    uint32_t supportCapacity,
+    const uint32_t* __restrict__ supportCounts,
+    const uint32_t* __restrict__ supportOffsets,
+    const uint32_t* __restrict__ supportTemp,
+    uint32_t* __restrict__ supportIndices,
+    uint32_t* __restrict__ structuralError) {
+    const uint32_t target = blockIdx.x * blockDim.x + threadIdx.x;
+    if (target >= targetCount) return;
+    const uint32_t count = supportCounts[target];
+    const uint32_t begin = supportOffsets[target];
+    if (count > maxSupport || begin > supportCapacity ||
+        count > supportCapacity - begin ||
+        supportOffsets[target + 1u] != begin + count) {
+        atomicOr(structuralError, SupportErrorSupportCapacity);
+        return;
+    }
+    const size_t base = size_t(target) * size_t(maxSupport);
+    for (uint32_t i = 0u; i < count; ++i) {
+        supportIndices[begin + i] = supportTemp[base + i];
+    }
+}
+
+bool buildConnectedSupportCuda(
+    const SupportInputs& inputs,
+    const SupportOutputs& outputs,
+    cudaStream_t stream) {
+    if (outputs.supportOffsets == nullptr || outputs.supportIndices == nullptr ||
+        outputs.targetStatus == nullptr || outputs.structuralError == nullptr) {
+        return false;
+    }
+    if (!cudaUtils::cudaCheck(
+            cudaMemsetAsync(outputs.structuralError, 0, sizeof(uint32_t), stream),
+            "clear GMLS support structural error")) {
+        return false;
+    }
+    if (inputs.targetCount == 0u) {
+        return cudaUtils::cudaCheck(
+            cudaMemsetAsync(outputs.supportOffsets, 0, sizeof(uint32_t), stream),
+            "clear empty GMLS support offsets");
+    }
+    if (inputs.targetPositions == nullptr || inputs.samplePositions == nullptr ||
+        inputs.anchorOffsets == nullptr ||
+        (inputs.anchorCount > 0u && inputs.anchorIndices == nullptr) ||
+        inputs.adjacencyOffsets == nullptr ||
+        (inputs.adjacencyCount > 0u && inputs.adjacencyIndices == nullptr) ||
+        inputs.sampleCount == 0u ||
+        inputs.maxSupport == 0u || inputs.maxSupport > MaxSupport ||
+        inputs.targetCount >= static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    const size_t tempCount = size_t(inputs.targetCount) * size_t(inputs.maxSupport);
+    if (tempCount > size_t(std::numeric_limits<uint32_t>::max())) {
+        return false;
+    }
+
+    cudaUtils::CudaBuffer<uint32_t> supportCounts;
+    cudaUtils::CudaBuffer<uint32_t> supportTemp;
+    if (!supportCounts.allocate(size_t(inputs.targetCount) + 1u) ||
+        !supportTemp.allocate(std::max<size_t>(1u, tempCount)) ||
+        !cudaUtils::cudaCheck(
+            cudaMemsetAsync(
+                supportCounts.get(), 0,
+                (size_t(inputs.targetCount) + 1u) * sizeof(uint32_t), stream),
+            "clear GMLS support counts")) {
+        return false;
+    }
+
+    const uint32_t blocks = (inputs.targetCount + SupportBlockSize - 1u) / SupportBlockSize;
+    buildConnectedSupportKernel<<<blocks, SupportBlockSize, 0, stream>>>(
+        reinterpret_cast<const double3*>(inputs.targetPositions),
+        reinterpret_cast<const float4*>(inputs.samplePositions),
+        inputs.anchorOffsets,
+        inputs.anchorIndices,
+        inputs.adjacencyOffsets,
+        inputs.adjacencyIndices,
+        inputs.targetCount,
+        inputs.sampleCount,
+        inputs.anchorCount,
+        inputs.adjacencyCount,
+        inputs.maxSupport,
+        supportCounts.get(),
+        supportTemp.get(),
+        outputs.targetStatus,
+        outputs.structuralError);
+    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch GMLS connected support selection")) {
+        return false;
+    }
+
+    uint32_t structuralError = 0u;
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&structuralError, outputs.structuralError, sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read GMLS support error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize GMLS support selection")) {
+        return false;
+    }
+    if (structuralError != 0u) {
+        return false;
+    }
+
+    size_t scanBytes = 0;
+    if (cub::DeviceScan::ExclusiveSum(
+            nullptr, scanBytes, supportCounts.get(), outputs.supportOffsets,
+            int(inputs.targetCount) + 1, stream) != cudaSuccess) {
+        return false;
+    }
+    cudaUtils::CudaBuffer<uint8_t> scanScratch;
+    if (!scanScratch.allocate(scanBytes) ||
+        !cudaUtils::cudaCheck(
+            cub::DeviceScan::ExclusiveSum(
+                scanScratch.get(), scanBytes, supportCounts.get(),
+                outputs.supportOffsets, int(inputs.targetCount) + 1, stream),
+            "scan GMLS support offsets")) {
+        return false;
+    }
+
+    uint32_t totalSupport = 0u;
+    if (!cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&totalSupport, outputs.supportOffsets + inputs.targetCount,
+                            sizeof(uint32_t), cudaMemcpyDeviceToHost, stream),
+            "read GMLS total support count") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize GMLS support offsets")) {
+        return false;
+    }
+    if (totalSupport > outputs.supportCapacity) {
+        return false;
+    }
+
+    compactSupportKernel<<<blocks, SupportBlockSize, 0, stream>>>(
+        inputs.targetCount,
+        inputs.maxSupport,
+        outputs.supportCapacity,
+        supportCounts.get(),
+        outputs.supportOffsets,
+        supportTemp.get(),
+        outputs.supportIndices,
+        outputs.structuralError);
+    if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch GMLS support compaction") ||
+        !cudaUtils::cudaCheck(
+            cudaMemcpyAsync(&structuralError, outputs.structuralError, sizeof(uint32_t),
+                            cudaMemcpyDeviceToHost, stream),
+            "read GMLS support compaction error") ||
+        !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize GMLS support compaction")) {
+        return false;
+    }
+    return structuralError == 0u;
+}
 
 __device__ inline double wendlandC2(double normalizedRadius) {
     if (!(normalizedRadius < 1.0)) {

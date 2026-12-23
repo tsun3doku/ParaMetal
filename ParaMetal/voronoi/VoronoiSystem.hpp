@@ -30,6 +30,9 @@ public:
         const std::vector<std::vector<uint32_t>>& triangleIndices,
         const std::vector<std::vector<glm::vec3>>& surfacePositions,
         const std::vector<std::vector<uint32_t>>& surfaceTriangleIndices,
+        const std::vector<std::vector<uint32_t>>& surfaceVertexLocationTypes,
+        const std::vector<std::vector<uint32_t>>& surfaceVertexElementIds,
+        const std::vector<std::vector<glm::vec3>>& surfaceVertexBaryCoords,
         float volumePadding);
     void clearGeometry();
     void setParams(int voxelResolution);

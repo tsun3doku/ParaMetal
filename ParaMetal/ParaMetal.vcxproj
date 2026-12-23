@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -333,6 +333,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="cfd\CFDSystemComputeController.cpp" />
     <CudaCompile Include="heat\cuda\HeatGlobalSolver.cu" />
     <CudaCompile Include="heat\cuda\HeatGlobalSolverKernels.cu" />
+    <CudaCompile Include="heat\cuda\HeatSurfaceGmls.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolver.cu" />
     <CudaCompile Include="cfd\cuda\CFDSolverKernels.cu" />
     <CudaCompile Include="cfd\cuda\CFDStreamlines.cu" />
@@ -432,7 +433,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="heat\HeatFluidRuntime.cpp" />
     <ClCompile Include="heat\HeatFluidVolumeStage.cpp" />
     <ClCompile Include="voronoi\VoronoiSystemBuildStage.cpp" />
-    <ClCompile Include="spatial\SpatialNodeIndex.cpp" />
     <ClCompile Include="heat\HeatSystemPresets.cpp" />
     <ClCompile Include="heat\HeatSystemComputeController.cpp" />
     <ClCompile Include="heat\HeatSystem.cpp" />
@@ -522,7 +522,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="scene\PickReadback.cpp" />
     <ClCompile Include="renderers\PointRenderer.cpp" />
     <ClCompile Include="mesh\\remesher\\SupportingHalfedge.cpp" />
-    <ClCompile Include="spatial\TriangleHashGrid.cpp" />
     <ClCompile Include="renderers\VoronoiRenderer.cpp" />
     <ClCompile Include="renderers\IntrinsicRenderer.cpp" />
     <ClCompile Include="renderers\OutlineRenderer.cpp" />
@@ -696,6 +695,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="heat\HeatGlobalSolver.hpp" />
     <ClInclude Include="heat\HeatBoundaryConditions.hpp" />
     <ClInclude Include="heat\cuda\HeatGlobalSolverKernels.cuh" />
+    <ClInclude Include="heat\cuda\HeatSurfaceGmls.cuh" />
     <ClInclude Include="cfd\cuda\CFDSolverKernels.cuh" />
     <ClInclude Include="cfd\cuda\momentum\CFDMomentumKernels.cuh" />
     <ClInclude Include="cfd\cuda\viscosity\CFDViscosity.cuh" />
@@ -865,7 +865,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="renderers\HeatBoxRenderer.hpp" />
     <ClInclude Include="renderers\ProbeMarkerRenderer.hpp" />
     <ClInclude Include="voronoi\VoronoiSystemBuildStage.hpp" />
-    <ClInclude Include="spatial\SpatialNodeIndex.hpp" />
     <ClInclude Include="voronoi\VoronoiConfig.hpp" />
     <ClInclude Include="voronoi\VoronoiGpuStructs.hpp" />
     <ClInclude Include="heat\HeatProbeConfig.hpp" />
@@ -1002,7 +1001,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="libs\nanoflann\include\nanoflann.hpp" />
     <ClInclude Include="renderers\PointRenderer.hpp" />
     <ClInclude Include="util\predicates.h" />
-    <ClInclude Include="spatial\TriangleHashGrid.hpp" />
     <ClInclude Include="renderers\VoronoiRenderer.hpp" />
     <ClInclude Include="renderers\IntrinsicRenderer.hpp" />
     <ClInclude Include="renderers\OutlineRenderer.hpp" />

@@ -56,6 +56,9 @@ bool VoronoiSystemComputeController::apply(uint64_t socketKey, const Config& con
         config.globalRemeshTriangleIndices,
         config.globalRemeshSurfacePositions,
         config.globalRemeshSurfaceTriangleIndices,
+        config.globalRemeshSurfaceVertexLocationTypes,
+        config.globalRemeshSurfaceVertexElementIds,
+        config.globalRemeshSurfaceVertexBaryCoords,
         config.volumePadding);
 
     if (!candidate->ensureConfigured()) {

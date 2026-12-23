@@ -38,12 +38,18 @@ ComputeApplyResult RuntimeVoronoiComputeTransport::apply(
     config.globalRemeshTriangleIndices.reserve(package.globalRemeshProducts.size());
     config.globalRemeshSurfacePositions.reserve(package.globalRemeshProducts.size());
     config.globalRemeshSurfaceTriangleIndices.reserve(package.globalRemeshProducts.size());
+    config.globalRemeshSurfaceVertexLocationTypes.reserve(package.globalRemeshProducts.size());
+    config.globalRemeshSurfaceVertexElementIds.reserve(package.globalRemeshProducts.size());
+    config.globalRemeshSurfaceVertexBaryCoords.reserve(package.globalRemeshProducts.size());
     for (size_t i = 0; i < package.globalRemeshProducts.size(); ++i) {
         if (!products->isCurrent<RemeshProduct>(package.globalRemeshProducts[i])) {
             return ComputeApplyResult::Failed;
         }
         const RemeshProduct* remeshProduct = products->resolve<RemeshProduct>(package.globalRemeshProducts[i]);
-        if (!remeshProduct || remeshProduct->runtimeModelId == 0) {
+        if (!remeshProduct || remeshProduct->runtimeModelId == 0 ||
+            remeshProduct->surfaceVertexLocationTypes.size() != remeshProduct->surfacePositions.size() ||
+            remeshProduct->surfaceVertexElementIds.size() != remeshProduct->surfacePositions.size() ||
+            remeshProduct->surfaceVertexBaryCoords.size() != remeshProduct->surfacePositions.size()) {
             return ComputeApplyResult::Failed;
         }
         const glm::mat4 transform = toMat4(package.globalRemeshLocalToWorld[i]);
@@ -62,6 +68,9 @@ ComputeApplyResult RuntimeVoronoiComputeTransport::apply(
         config.globalRemeshTriangleIndices.push_back(remeshProduct->geometryTriangleIndices);
         config.globalRemeshSurfacePositions.push_back(std::move(surfacePositions));
         config.globalRemeshSurfaceTriangleIndices.push_back(remeshProduct->surfaceTriangleIndices);
+        config.globalRemeshSurfaceVertexLocationTypes.push_back(remeshProduct->surfaceVertexLocationTypes);
+        config.globalRemeshSurfaceVertexElementIds.push_back(remeshProduct->surfaceVertexElementIds);
+        config.globalRemeshSurfaceVertexBaryCoords.push_back(remeshProduct->surfaceVertexBaryCoords);
     }
 
     config.computeHash = computeHash;

@@ -20,6 +20,9 @@ ComputeApplyResult RuntimeHeatComputeTransport::apply(
         HeatSystemComputeController::Config hostConfig{};
         hostConfig.computeHash = computeHash;
         hostConfig.heatProbesBySourceKey = package.resolvedHeatProbes;
+        hostConfig.generateSurfaceTemperatures = package.display.showHeatOverlay;
+        hostConfig.generateSurfaceGradients = package.display.showFluxVectors;
+        hostConfig.generateFluidVolume = package.display.showFluidVolume;
         if (!controller->apply(socketKey, hostConfig)) {
             return ComputeApplyResult::Failed;
         }
@@ -114,6 +117,9 @@ bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatP
     outConfig.fluidSpecificHeat = package.fluidSpecificHeat;
     outConfig.fluidConductivity = package.fluidConductivity;
     outConfig.fluidInitialTemperatureC = package.fluidInitialTemperatureC;
+    outConfig.generateSurfaceTemperatures = package.display.showHeatOverlay;
+    outConfig.generateSurfaceGradients = package.display.showFluxVectors;
+    outConfig.generateFluidVolume = package.display.showFluidVolume;
     for (const auto& [sourceKey, data] : package.resolvedHeatProbes) {
         outConfig.heatProbesBySourceKey[sourceKey] = data;
     }
@@ -158,6 +164,20 @@ bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatP
 
     outConfig.fragmentIdGridBuffer = voronoiProduct->globalFragmentIdGridBuffer;
     outConfig.fragmentIdGridBufferOffset = voronoiProduct->globalFragmentIdGridBufferOffset;
+    outConfig.deviceTopology.fragmentOwnerModelIds = voronoiProduct->fragmentOwnerModelIdsCuda;
+    outConfig.deviceTopology.fragmentCentroids = voronoiProduct->fragmentCentroidsCuda;
+    outConfig.deviceTopology.faceFragmentA = voronoiProduct->faceFragmentACuda;
+    outConfig.deviceTopology.faceFragmentB = voronoiProduct->faceFragmentBCuda;
+    outConfig.deviceTopology.fragmentCount = voronoiProduct->deviceFragmentCount;
+    outConfig.deviceTopology.faceCount = voronoiProduct->deviceFaceCount;
+    outConfig.deviceTopology.surfaceIncidenceRuntimeModelIds =
+        voronoiProduct->surfaceIncidence.runtimeModelIds;
+    outConfig.deviceTopology.surfaceIncidenceVertexCounts =
+        voronoiProduct->surfaceIncidence.vertexCounts;
+    outConfig.deviceTopology.surfaceIncidenceVertexOffsets =
+        voronoiProduct->surfaceIncidence.vertexOffsets;
+    outConfig.deviceTopology.surfaceIncidenceVertexFragments =
+        voronoiProduct->surfaceIncidence.vertexFragments;
 
     const size_t modelCount = package.models.size();
     outConfig.modelSurfacePositions.reserve(modelCount);

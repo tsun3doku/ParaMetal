@@ -49,6 +49,9 @@ static HeatSystemComputeController::Config makeRetainedConfig(
     HeatSystemComputeController::Config retained{};
     retained.simulationDuration = config.simulationDuration;
     retained.hasFluid = config.hasFluid;
+    retained.generateSurfaceTemperatures = config.generateSurfaceTemperatures;
+    retained.generateSurfaceGradients = config.generateSurfaceGradients;
+    retained.generateFluidVolume = config.generateFluidVolume;
     retained.fluidDensity = config.fluidDensity;
     retained.fluidSpecificHeat = config.fluidSpecificHeat;
     retained.fluidConductivity = config.fluidConductivity;
@@ -85,6 +88,7 @@ static HeatSystemComputeController::Config makeRetainedConfig(
     retained.serialBaudRatesBySourceKey = config.serialBaudRatesBySourceKey;
     retained.heatProbesBySourceKey = config.heatProbesBySourceKey;
     retained.modelLocalToWorldByModelId = config.modelLocalToWorldByModelId;
+    retained.deviceTopology = config.deviceTopology;
     retained.modelPrescribedTemperatureEnabledByRuntimeId = config.modelPrescribedTemperatureEnabledByRuntimeId;
     retained.modelPrescribedTemperaturesCByRuntimeId = config.modelPrescribedTemperaturesCByRuntimeId;
     retained.computeHash = config.computeHash;
@@ -193,6 +197,7 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
                 config.volumeGridDim)) {
             return false;
         }
+        system.setDeviceTopology(config.deviceTopology);
     }
     system.setHeatModels(
         config.modelSurfacePositions,
@@ -215,6 +220,10 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         config.domainBoundaryHeatTransferCoefficients,
         config.domainBoundaryInflowTemperaturesC);
     system.setGlobalSolverParameters(config.solverMaxIterations, config.solverConvergenceTolerance);
+    system.setVisualizationGeneration(
+        config.generateSurfaceTemperatures,
+        config.generateSurfaceGradients,
+        config.generateFluidVolume);
     return true;
 }
 
@@ -225,12 +234,19 @@ bool HeatSystemComputeController::apply(uint64_t socketKey, const Config& config
 
     const auto configIt = configuredConfigs.find(socketKey);
     if (configIt != configuredConfigs.end() && configIt->second.computeHash == config.computeHash) {
-            configIt->second.heatProbesBySourceKey = config.heatProbesBySourceKey;
+        configIt->second.heatProbesBySourceKey = config.heatProbesBySourceKey;
         configIt->second.serialEnabledBySourceKey = config.serialEnabledBySourceKey;
         configIt->second.serialPortNamesBySourceKey = config.serialPortNamesBySourceKey;
         configIt->second.serialBaudRatesBySourceKey = config.serialBaudRatesBySourceKey;
+        configIt->second.generateSurfaceTemperatures = config.generateSurfaceTemperatures;
+        configIt->second.generateSurfaceGradients = config.generateSurfaceGradients;
+        configIt->second.generateFluidVolume = config.generateFluidVolume;
         if (HeatSystem* system = getSystem(socketKey)) {
             system->syncHeatProbes(config.heatProbesBySourceKey);
+            system->setVisualizationGeneration(
+                config.generateSurfaceTemperatures,
+                config.generateSurfaceGradients,
+                config.generateFluidVolume);
         }
         syncSerialInputs();
         cancelCandidate(socketKey);
@@ -537,6 +553,10 @@ bool HeatSystemComputeController::buildProduct(uint64_t socketKey, HeatProduct& 
     return true;
 }
 
+bool HeatSystemComputeController::hasSystem(uint64_t socketKey) const {
+    return getSystem(socketKey) != nullptr;
+}
+
 const HeatSystem* HeatSystemComputeController::getSystem(uint64_t socketKey) const {
     if (configuredConfigs.find(socketKey) == configuredConfigs.end()) {
         return nullptr;
@@ -557,6 +577,29 @@ HeatSystem* HeatSystemComputeController::getSystem(uint64_t socketKey) {
         return nullptr;
     }
     return systemIt->second.current.get();
+}
+
+bool HeatSystemComputeController::requestSurfaceTemperatureReconstruction(
+    uint64_t socketKey) {
+    HeatSystem* system = getSystem(socketKey);
+    if (!system) {
+        return false;
+    }
+    system->requestSurfaceTemperatureReconstruction();
+    return true;
+}
+
+bool HeatSystemComputeController::readSurfaceTemperatures(
+    uint64_t socketKey,
+    std::vector<std::vector<float>>& temperatures,
+    std::string& outError) {
+    HeatSystem* system = getSystem(socketKey);
+    if (!system) {
+        temperatures.clear();
+        outError = "Heat runtime is unavailable";
+        return false;
+    }
+    return system->readCurrentSurfaceTemperatures(temperatures, outError);
 }
 
 const HeatSystemComputeController::Config* HeatSystemComputeController::getConfig(uint64_t socketKey) const {

@@ -36,9 +36,12 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
             return false;
         }
         const auto slotIt = generationSlots.find(socketKey);
-        if (slotIt != generationSlots.end() && slotIt->second.current &&
-            !slotIt->second.current->setTargetCourant(config.targetCourant)) {
-            return false;
+        if (slotIt != generationSlots.end() && slotIt->second.current) {
+            CFDSystem& system = *slotIt->second.current;
+            if (!system.setTargetCourant(config.targetCourant)) {
+                return false;
+            }
+            system.setVisualizationGeneration(config.generateStreamlines);
         }
         cancelCandidate(socketKey);
         return true;
@@ -104,6 +107,8 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
         std::cerr << "[CFDSystemComputeController] Failed to configure CFDSystem for socket " << socketKey << std::endl;
         return false;
     }
+
+    candidate->setVisualizationGeneration(config.generateStreamlines);
 
     GenerationSlot& slot = generationSlots[socketKey];
     configuredHashes.try_emplace(socketKey, 0u, 0u);
@@ -280,6 +285,10 @@ bool CFDSystemComputeController::buildProduct(uint64_t socketKey, CFDProduct& ou
     return outProduct.isValid();
 }
 
+bool CFDSystemComputeController::hasSystem(uint64_t socketKey) const {
+    return getSystem(socketKey) != nullptr;
+}
+
 const CFDSystem* CFDSystemComputeController::getSystem(uint64_t socketKey) const {
     if (configuredHashes.find(socketKey) == configuredHashes.end()) {
         return nullptr;
@@ -294,6 +303,29 @@ CFDSystem* CFDSystemComputeController::getSystem(uint64_t socketKey) {
     }
     const auto it = generationSlots.find(socketKey);
     return it != generationSlots.end() ? it->second.current.get() : nullptr;
+}
+
+bool CFDSystemComputeController::requestStreamlineReconstruction(
+    uint64_t socketKey) {
+    CFDSystem* system = getSystem(socketKey);
+    if (!system) {
+        return false;
+    }
+    system->requestStreamlineReconstruction();
+    return true;
+}
+
+bool CFDSystemComputeController::readStreamlinePolylines(
+    uint64_t socketKey,
+    std::vector<mesh::Polyline>& polylines,
+    std::string& outError) {
+    CFDSystem* system = getSystem(socketKey);
+    if (!system) {
+        polylines.clear();
+        outError = "CFD runtime is unavailable";
+        return false;
+    }
+    return system->readStreamlinePolylines(polylines, outError);
 }
 
 bool CFDSystemComputeController::getBuildHashes(
