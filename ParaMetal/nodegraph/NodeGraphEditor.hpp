@@ -31,7 +31,6 @@ public:
     explicit NodeGraphEditor(NodeGraph& bridge);
 
     void setGraph(NodeGraph* graphPtr);
-    void resetToDefaultGraph();
 
     NodeGraphNodeId addNode(const NodeTypeId& typeId, const std::string& title, float x, float y);
     bool removeNode(NodeGraphNodeId nodeId);

@@ -209,8 +209,6 @@ void App::connectUi(ViewportItem& viewport, GraphHost& graphHost) {
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::exportProductsRequested,
                      &graphHost, &GraphHost::requestExportProducts, Qt::QueuedConnection);
 
-    QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::resetRequested,
-                     &graphHost, &GraphHost::resetGraph, Qt::QueuedConnection);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::addNodeRequested,
                      &graphHost, &GraphHost::addNode, Qt::QueuedConnection);
     QObject::connect(uiModel.nodeGraph(), &NodeGraphUiModel::removeNodeRequested,

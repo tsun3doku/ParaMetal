@@ -51,6 +51,7 @@ public:
         if (GetHandleInformation(handle, &handleFlags)) CloseHandle(handle);
         if (importResult != cudaSuccess) {
             std::cerr << "[CudaExternalBuffer] import failed: " << cudaGetErrorString(importResult) << std::endl;
+            (void)cudaGetLastError();
             return false;
         }
 
@@ -60,6 +61,7 @@ public:
             reinterpret_cast<void**>(&pointer), memory, &bufferDescription);
         if (mapResult != cudaSuccess) {
             std::cerr << "[CudaExternalBuffer] map failed: " << cudaGetErrorString(mapResult) << std::endl;
+            (void)cudaGetLastError();
             cleanup();
             return false;
         }

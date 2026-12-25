@@ -202,6 +202,9 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/ParaMetal/models"
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/models"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/ParaMetal/startup"
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/startup"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/ParaMetal/textures"
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/textures"
     COMMAND ${CMAKE_COMMAND} -E copy_directory

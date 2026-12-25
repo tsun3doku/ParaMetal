@@ -292,8 +292,10 @@ bool CFDSystem::configure(
     physicsAccumulator = 0.0f;
     currentDisplayFrame = 0;
     currentReplayFromHistory = false;
+    currentHistoryUnavailable = false;
     lastDisplayFrame = 0;
     lastReplayFromHistory = false;
+    lastHistoryUnavailable = false;
     needsInitialCapture = true;
     displayDirty = true;
 
@@ -535,9 +537,20 @@ uint32_t CFDSystem::getSimulationAvailableFrame() const {
 void CFDSystem::updateDisplayFrameState(const SimTickContext& context) {
     currentDisplayFrame = context.currentFrame;
     const uint32_t recordedFrames = playback.getRecordedFrameCount();
-    currentReplayFromHistory = currentDisplayFrame < recordedFrames;
-    currentHistoryUnavailable = !currentReplayFromHistory &&
-        currentDisplayFrame != getSimulationAvailableFrame();
+    const uint32_t availableFrame = getSimulationAvailableFrame();
+    const bool historicalRequested = context.playing || !context.followLive;
+    const bool historyFrameAvailable =
+        playback.isValid() && currentDisplayFrame < recordedFrames;
+    currentReplayFromHistory = historicalRequested && historyFrameAvailable;
+    currentHistoryUnavailable =
+        historicalRequested && !historyFrameAvailable && !context.playing;
+
+    if (currentHistoryUnavailable && !lastHistoryUnavailable) {
+        std::cerr << "[CFDSystem] Historical frame " << currentDisplayFrame
+                  << " unavailable (recordedFrames=" << recordedFrames
+                  << ", availableFrame=" << availableFrame
+                  << ", playbackValid=" << playback.isValid() << ")" << std::endl;
+    }
 
     const bool replayChanged = currentReplayFromHistory != lastReplayFromHistory;
     const bool unavailableChanged = currentHistoryUnavailable != lastHistoryUnavailable;
@@ -564,13 +577,16 @@ bool CFDSystem::initializePlayback() {
         static_cast<VkDeviceSize>(fluidNodeCount) * sizeof(glm::vec4);
     const VkDeviceSize playbackStride =
         (rawPlaybackStride + playbackAlignment - 1u) & ~(playbackAlignment - 1u);
-    const size_t playbackReserveBytes = size_t(512u) * 1024u * 1024u;
+    constexpr size_t playbackReserveBytes = size_t(64u) * 1024u * 1024u;
     size_t playbackFreeBytes = 0u;
     size_t cudaTotalBytes = 0u;
     if (!cudaUtils::cudaCheck(
             cudaMemGetInfo(&playbackFreeBytes, &cudaTotalBytes),
             "query free device memory")) {
-        playbackFreeBytes = 0u;
+        std::cerr << "[CFDSystem] Playback disabled: failed to query CUDA device memory"
+                  << " (requestedFrames=" << requestedPlaybackFrames
+                  << ", frameStrideBytes=" << playbackStride << ")\n";
+        return false;
     }
     const size_t playbackAvailableBytes =
         playbackFreeBytes > playbackReserveBytes
@@ -587,14 +603,23 @@ bool CFDSystem::initializePlayback() {
     if (playbackCapacity == 0u) {
         std::cerr << "[CFDSystem] Playback disabled: insufficient CUDA memory for velocity history"
                   << " (freeBytes=" << playbackFreeBytes
+                  << ", totalBytes=" << cudaTotalBytes
                   << ", reserveBytes=" << playbackReserveBytes
                   << ", frameStrideBytes=" << playbackStride
                   << ", requestedFrames=" << requestedPlaybackFrames << ")\n";
         return false;
     }
     if (playback.initialize(vulkanDevice, solver.getCudaDevice(), fluidNodeCount, playbackCapacity)) {
+        if (playbackCapacity < requestedPlaybackFrames) {
+            std::cerr << "[CFDSystem] Velocity history capacity limited"
+                      << " (capacityFrames=" << playbackCapacity
+                      << ", requestedFrames=" << requestedPlaybackFrames
+                      << ", frameStrideBytes=" << playbackStride
+                      << ", freeBytes=" << playbackFreeBytes << ")\n";
+        }
         return true;
     }
+    (void)cudaGetLastError();
     std::cerr << "[CFDSystem] Failed to allocate velocity history; playback disabled"
               << " (capacityFrames=" << playbackCapacity
               << ", frameStrideBytes=" << playbackStride << ")\n";
@@ -729,6 +754,9 @@ void CFDSystem::update(const SimTickContext& context) {
                 publish = true;
                 break;
             case CFDSolver::StepOutcome::Failed:
+                std::cerr << "[CFDSystem] CFD step failed; solver halted until reset"
+                          << " (completedSteps=" << completedSimulationSteps
+                          << ", simulatedTime=" << simulatedTime << ")" << std::endl;
                 pendingSubmission = false;
                 cfdPublishedValue = 0;
                 cfdReleaseWaitValue = 0;

@@ -23,7 +23,7 @@ public:
     bool busy() const { return busyState; }
     int worldUnit() const { return static_cast<int>(projectWorldUnit); }
 
-    Q_INVOKABLE void newProject();
+    Q_INVOKABLE void newProjectFromTemplate(const QString& templateId);
     Q_INVOKABLE void newEmptyProject();
     Q_INVOKABLE void open(const QUrl& url);
     Q_INVOKABLE void save();
@@ -36,6 +36,7 @@ signals:
     void saveAsRequired();
     void error(const QString& message);
     void busyChanged();
+    void projectLoaded();
     void worldUnitChanged();
     void worldUnitRequested(int unit);
     void viewportStateRequested();
@@ -47,9 +48,10 @@ public slots:
     void onGraphStateLoaded(bool success, const QString& errorMessage);
 
 private:
-    enum class PendingOperation { None, Save, Open };
+    enum class PendingOperation { None, Save, Open, NewFromTemplate };
     void setPath(const QString& path);
     void setModified(bool modified);
+    void requestLoad(const QString& path, PendingOperation operation);
     void requestSave(const QString& path);
     void finishSaveIfReady();
 
@@ -60,6 +62,8 @@ private:
     QString pendingPath;
     NodeGraphState pendingGraphState;
     ProjectFile::Viewport pendingViewportState;
+    ProjectFile::Viewport pendingLoadedViewport;
+    units::LengthUnit pendingLoadedWorldUnit = units::defaultLengthUnit();
     bool graphStatePending = false;
     bool viewportStatePending = false;
     bool busyState = false;

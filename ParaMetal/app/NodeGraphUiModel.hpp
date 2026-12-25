@@ -82,7 +82,6 @@ public:
     Q_INVOKABLE void cancelNodeAction();
     Q_INVOKABLE void clearNodeActionSelection();
     Q_INVOKABLE void removeSelectedNodes();
-    Q_INVOKABLE void resetToDefaultGraph();
     Q_INVOKABLE int addNode(const QString& typeId, qreal x, qreal y);
     Q_INVOKABLE void toggleNodeDisplay(int nodeId);
     Q_INVOKABLE void toggleNodeFrozen(int nodeId);
@@ -124,7 +123,6 @@ signals:
     void nodeActionClearRequested();
     void probePickingActiveChanged();
     void serialPortsChanged();
-    void resetRequested();
     void addNodeRequested(const QString& typeId, float x, float y);
     void removeNodeRequested(NodeGraphNodeId nodeId);
     void moveNodeRequested(NodeGraphNodeId nodeId, float x, float y);

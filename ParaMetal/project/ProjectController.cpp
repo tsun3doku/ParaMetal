@@ -2,6 +2,7 @@
 
 #include "app/GraphHost.hpp"
 
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QMetaObject>
 
@@ -16,15 +17,18 @@ ProjectController::ProjectController(GraphHost& graphHost, QObject* parent)
     }, Qt::QueuedConnection);
 }
 
-void ProjectController::newProject() {
-    if (busyState) { emit error(QStringLiteral("A project operation is already in progress.")); return; }
-    QMetaObject::invokeMethod(&host, "newProject", Qt::QueuedConnection);
-    projectWorldUnit = units::defaultLengthUnit();
-    emit worldUnitChanged();
-    emit worldUnitRequested(worldUnit());
-    emit viewportStateApplied(ProjectFile::Viewport{});
-    setPath({});
-    setModified(false);
+void ProjectController::newProjectFromTemplate(const QString& templateId) {
+    if (templateId != QStringLiteral("cht") &&
+        templateId != QStringLiteral("cfd")) {
+        emit error(QStringLiteral("Unknown startup template."));
+        return;
+    }
+
+    const QString path =
+        QCoreApplication::applicationDirPath() +
+        QStringLiteral("/startup/") +
+        templateId + QStringLiteral(".pm");
+    requestLoad(path, PendingOperation::NewFromTemplate);
 }
 
 void ProjectController::newEmptyProject() {
@@ -39,12 +43,16 @@ void ProjectController::newEmptyProject() {
 }
 
 void ProjectController::open(const QUrl& url) {
-    if (busyState) { emit error(QStringLiteral("A project operation is already in progress.")); return; }
     if (!url.isLocalFile()) {
         emit error(QStringLiteral("The selected project is not a local file."));
         return;
     }
-    const QString absolutePath = QFileInfo(url.toLocalFile()).absoluteFilePath();
+    requestLoad(url.toLocalFile(), PendingOperation::Open);
+}
+
+void ProjectController::requestLoad(const QString& path, PendingOperation operation) {
+    if (busyState) { emit error(QStringLiteral("A project operation is already in progress.")); return; }
+    const QString absolutePath = QFileInfo(path).absoluteFilePath();
     if (!QFileInfo(absolutePath).isFile()) {
         emit error(QStringLiteral("Project file does not exist: %1").arg(absolutePath));
         return;
@@ -55,14 +63,12 @@ void ProjectController::open(const QUrl& url) {
         emit error(loadError);
         return;
     }
-    pendingOperation = PendingOperation::Open;
+    pendingOperation = operation;
     busyState = true;
     emit busyChanged();
     pendingPath = absolutePath;
-    projectWorldUnit = state.worldUnit;
-    emit worldUnitChanged();
-    emit worldUnitRequested(worldUnit());
-    emit viewportStateApplied(state.viewport);
+    pendingLoadedViewport = state.viewport;
+    pendingLoadedWorldUnit = state.worldUnit;
     QMetaObject::invokeMethod(&host, "loadGraphState", Qt::QueuedConnection,
                               Q_ARG(NodeGraphState, state.graph));
 }
@@ -147,20 +153,35 @@ void ProjectController::setWorldUnit(int unit) {
 }
 
 void ProjectController::onGraphStateLoaded(bool success, const QString& errorMessage) {
-    if (pendingOperation != PendingOperation::Open) return;
+    if (pendingOperation != PendingOperation::Open &&
+        pendingOperation != PendingOperation::NewFromTemplate) return;
+    const PendingOperation operation = pendingOperation;
     if (!success) {
         pendingOperation = PendingOperation::None;
+        pendingPath.clear();
+        pendingLoadedViewport = {};
+        pendingLoadedWorldUnit = units::defaultLengthUnit();
         busyState = false;
         emit busyChanged();
         emit error(errorMessage);
         return;
     }
-    setPath(pendingPath);
+    setPath(
+        operation == PendingOperation::Open
+            ? pendingPath
+            : QString{});
     setModified(false);
+    projectWorldUnit = pendingLoadedWorldUnit;
+    emit worldUnitChanged();
+    emit worldUnitRequested(worldUnit());
+    emit viewportStateApplied(pendingLoadedViewport);
     pendingPath.clear();
+    pendingLoadedViewport = {};
+    pendingLoadedWorldUnit = units::defaultLengthUnit();
     pendingOperation = PendingOperation::None;
     busyState = false;
     emit busyChanged();
+    emit projectLoaded();
 }
 
 void ProjectController::setPath(const QString& path) {

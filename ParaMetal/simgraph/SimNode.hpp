@@ -11,6 +11,7 @@ struct SimTickContext {
     bool playing = false;
     uint32_t currentFrame = 0;
     uint32_t resetEpoch = 0;
+    bool followLive = true;
 };
 
 enum class SimNodeState : uint8_t {

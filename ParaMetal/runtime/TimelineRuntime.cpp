@@ -7,6 +7,7 @@ void TimelineRuntime::reset() {
     currentFrame = 0;
     frameAccumulator = 0.0f;
     playing = false;
+    followLive = true;
 }
 
 void TimelineRuntime::clearSimulationMetadata() {
@@ -15,6 +16,7 @@ void TimelineRuntime::clearSimulationMetadata() {
     fps = DefaultFps;
     frameAccumulator = 0.0f;
     playing = false;
+    followLive = true;
 }
 
 void TimelineRuntime::tick(float deltaSeconds) {
@@ -59,6 +61,7 @@ void TimelineRuntime::setPlaying(bool playing_) {
 void TimelineRuntime::setCurrentFrame(uint32_t frame) {
     currentFrame = std::min(frame, getMaxFrame());
     frameAccumulator = 0.0f;
+    followLive = false;
 }
 
 void TimelineRuntime::stepFrames(int deltaFrames) {

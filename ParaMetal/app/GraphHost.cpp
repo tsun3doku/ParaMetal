@@ -32,13 +32,6 @@ void GraphHost::shutdown() {
     }
 }
 
-void GraphHost::newProject() {
-    editor.resetToDefaultGraph();
-    publishedRevision = graph.getRevision();
-    emit graphReplaced(graph.state());
-    publishTimelineRange();
-}
-
 void GraphHost::newEmptyProject() {
     graph.clear();
     publishedRevision = graph.getRevision();
@@ -72,11 +65,6 @@ void GraphHost::requestExportProducts(int nodeId, qulonglong requestId, qulonglo
     if (nodeId <= 0 || requestId == 0) return;
     publishChanges();
     emit exportProductsRequested(nodeId, requestId, graphRevision);
-}
-
-void GraphHost::resetGraph() {
-    editor.resetToDefaultGraph();
-    publishChanges();
 }
 
 void GraphHost::addNode(const QString& typeId, float x, float y) {

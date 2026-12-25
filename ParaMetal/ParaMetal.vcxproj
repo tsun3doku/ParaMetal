@@ -89,6 +89,10 @@
     <MakeDir Directories="$(OutDir)resources" />
     <Exec Command="xcopy /y /e /i &quot;$(ProjectDir)resources&quot; &quot;$(OutDir)resources&quot;" />
   </Target>
+  <Target Name="CopyStartupFiles" BeforeTargets="Build">
+    <MakeDir Directories="$(OutDir)startup" />
+    <Exec Command="xcopy /y /e /i &quot;$(ProjectDir)startup&quot; &quot;$(OutDir)startup&quot;" />
+  </Target>
   <ImportGroup Label="ExtensionSettings">
     <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.9.props" />
   </ImportGroup>
@@ -191,6 +195,8 @@ if not exist "$(OutDir)shaders\" mkdir "$(OutDir)shaders\"
 xcopy /y /d /e /i "$(ProjectDir)shaders" "$(OutDir)shaders"
 if not exist "$(OutDir)models\" mkdir "$(OutDir)models\"
 xcopy /y /d /e /i "$(ProjectDir)models" "$(OutDir)models"
+if not exist "$(OutDir)startup\" mkdir "$(OutDir)startup\"
+xcopy /y /d /e /i "$(ProjectDir)startup" "$(OutDir)startup"
 if not exist "$(OutDir)textures\" mkdir "$(OutDir)textures\"
 xcopy /y /d /e /i "$(ProjectDir)textures" "$(OutDir)textures"
 if not exist "$(OutDir)fonts\" mkdir "$(OutDir)fonts\"
@@ -245,6 +251,8 @@ if not exist "$(OutDir)shaders\" mkdir "$(OutDir)shaders\"
 xcopy /y /d /e /i "$(ProjectDir)shaders" "$(OutDir)shaders"
 if not exist "$(OutDir)models\" mkdir "$(OutDir)models\"
 xcopy /y /d /e /i "$(ProjectDir)models" "$(OutDir)models"
+if not exist "$(OutDir)startup\" mkdir "$(OutDir)startup\"
+xcopy /y /d /e /i "$(ProjectDir)startup" "$(OutDir)startup"
 if not exist "$(OutDir)textures\" mkdir "$(OutDir)textures\"
 xcopy /y /d /e /i "$(ProjectDir)textures" "$(OutDir)textures"
 if not exist "$(OutDir)fonts\" mkdir "$(OutDir)fonts\"

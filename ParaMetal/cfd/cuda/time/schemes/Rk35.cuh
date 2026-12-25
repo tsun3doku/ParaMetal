@@ -29,8 +29,7 @@ constexpr RKStage RK35Stages[] = {
      0.1129268494470295},
 };
 
-constexpr uint32_t RK35StageCount =
-    sizeof(RK35Stages) / sizeof(RK35Stages[0]);
+constexpr uint32_t RK35StageCount = sizeof(RK35Stages) / sizeof(RK35Stages[0]);
 
 bool launchRK35Stage(
     uint32_t count,

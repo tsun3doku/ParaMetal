@@ -357,10 +357,6 @@ void NodeGraphUiModel::removeSelectedNodes() {
     notifySelectionChanged(true);
 }
 
-void NodeGraphUiModel::resetToDefaultGraph() {
-    emit resetRequested();
-}
-
 int NodeGraphUiModel::addNode(const QString& typeId, qreal x, qreal y) {
     emit addNodeRequested(typeId, static_cast<float>(x), static_cast<float>(y));
     return 0;

@@ -7,10 +7,6 @@ UiModel::UiModel(QObject* parent)
       consoleModel(nullptr) {
 }
 
-void UiModel::newProject() {
-    emit newProjectRequested();
-}
-
 void UiModel::openProjectUrl(const QUrl& url) {
     const QString path = url.toLocalFile();
     if (path.isEmpty()) {

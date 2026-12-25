@@ -22,7 +22,7 @@ Item {
     readonly property int cardWidth: Math.min(170, Math.floor((windowWidth - horizontalPadding * 2 - choiceSpacing * 2) / 3))
 
     signal emptyGraphRequested()
-    signal defaultGraphRequested()
+    signal templateRequested(string templateId)
     signal openProjectRequested()
 
     focus: visible
@@ -47,6 +47,7 @@ Item {
         property int spriteFrameCount: 0
         property int spriteFrameDuration: 33
         property int spriteFrameSize: 140
+        property bool previewFillWidth: false
 
         Layout.preferredWidth: root.cardWidth
         Layout.minimumWidth: root.cardWidth
@@ -73,14 +74,21 @@ Item {
             spacing: 0
 
             Rectangle {
+                id: previewArea
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.previewHeight
                 Layout.minimumHeight: root.previewHeight
                 Layout.maximumHeight: root.previewHeight
                 color: "transparent"
 
+                readonly property real fittedPreviewSize: card.previewFillWidth
+                    ? Math.min(previewArea.width - 2, previewArea.height * (512.0 / 361.0))
+                    : root.previewHeight
+
                 Image {
-                    anchors.fill: parent
+                    anchors.centerIn: parent
+                    width: parent.fittedPreviewSize
+                    height: width
                     source: card.previewSource
                     sourceSize.width: root.previewImageSize
                     sourceSize.height: root.previewImageSize
@@ -88,13 +96,14 @@ Item {
                     smooth: true
                     mipmap: true
                     opacity: 0.88
+                    visible: !(card.hovered && card.spriteSource.length > 0)
                 }
 
                 AnimatedSprite {
                     id: previewSprite
                     anchors.centerIn: parent
-                    width: root.previewHeight
-                    height: root.previewHeight
+                    width: parent.fittedPreviewSize
+                    height: width
                     source: card.spriteSource
                     frameCount: card.spriteFrameCount
                     frameWidth: card.spriteFrameSize
@@ -224,17 +233,26 @@ Item {
                         id: choiceRepeater
                         model: [
                             {
-                                titleText: qsTr("Empty Graph"),
-                                previewSource: "../textures/grid.png",
-                                kind: "empty"
-                            },
-                            {
-                                titleText: qsTr("Default Graph"),
+                                titleText: qsTr("CHT Example"),
                                 previewSource: "../textures/preview.png",
                                 spriteSource: "../textures/preview_sheet.png",
                                 spriteFrameCount: 110,
                                 spriteFrameDuration: 34,
-                                kind: "default"
+                                templateId: "cht"
+                            },
+                            {
+                                titleText: qsTr("CFD Example"),
+                                previewSource: "../textures/preview2.png",
+                                spriteSource: "../textures/preview2_sheet.png",
+                                spriteFrameCount: 180,
+                                spriteFrameDuration: 17,
+                                previewFillWidth: true,
+                                templateId: "cfd"
+                            },
+                            {
+                                titleText: qsTr("Empty Graph"),
+                                previewSource: "../textures/grid.png",
+                                templateId: ""
                             }
                         ]
 
@@ -246,12 +264,13 @@ Item {
                             spriteSource: modelData.spriteSource || ""
                             spriteFrameCount: modelData.spriteFrameCount || 0
                             spriteFrameDuration: modelData.spriteFrameDuration || 33
+                            previewFillWidth: modelData.previewFillWidth || false
 
                             onClicked: {
-                                if (modelData.kind === "empty") {
+                                if (modelData.templateId.length > 0) {
+                                    root.templateRequested(modelData.templateId)
+                                } else {
                                     root.emptyGraphRequested()
-                                } else if (modelData.kind === "default") {
-                                    root.defaultGraphRequested()
                                 }
                             }
                         }

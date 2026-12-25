@@ -591,6 +591,8 @@ bool CFDSolver::publishCompletedState() {
         if (!reconstruction.reconstruct(
                 flow.u0.get(), momentum.coefficients.get(),
                 momentum.error.get(), flowStream)) {
+            std::cerr << "[CFDSolver] velocity reconstruction failed during publication"
+                      << std::endl;
             return false;
         }
         uint32_t coefficientError = 0u;
@@ -601,8 +603,15 @@ bool CFDSolver::publishCompletedState() {
                 "read final velocity reconstruction error") ||
             !cudaUtils::cudaCheck(
                 cudaStreamSynchronize(flowStream),
-                "sync final velocity reconstruction") ||
-            coefficientError != 0u) {
+                "sync final velocity reconstruction")) {
+            return false;
+        }
+        if (coefficientError != 0u) {
+            std::cerr << "[CFDSolver] velocity reconstruction failed during publication"
+                      << " (coefficientError=" << coefficientError
+                      << ", invalidCoefficient="
+                      << ((coefficientError & ErrorInvalidCoefficient) != 0u ? 1 : 0)
+                      << ")" << std::endl;
             return false;
         }
     }
@@ -653,6 +662,7 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         viscous.cellRate.get() == nullptr ||
         flow.acceptedFaceFlux.get() == nullptr ||
         flow.stageFaceFlux.get() == nullptr) {
+        std::cerr << "[CFDSolver] step rejected: invalid solver state or inputs" << std::endl;
         failed = true;
         return StepOutcome::Failed;
     }
@@ -732,6 +742,8 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         return StepOutcome::Failed;
     }
     if (!publishCompletedState()) {
+        std::cerr << "[CFDSolver] state publication failed after macrostep"
+                  << " (substeps=" << iterations << ")" << std::endl;
         failed = true;
         return StepOutcome::Failed;
     }

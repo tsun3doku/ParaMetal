@@ -28,6 +28,11 @@ CFDNodeParams readCFDNodeParams(const NodeGraphNode& node) {
         params.timeScheme = CFDTimeScheme::SSPRK3;
         break;
     }
+    params.momentumFlux =
+        NodeParamUtils::readEnumParam(
+            node, nodegraphparams::cfd::MomentumFlux, 0) == 1
+            ? CFDMomentumFlux::Central
+            : CFDMomentumFlux::Upwind;
     params.reconstructionScheme =
         NodeParamUtils::readEnumParam(
             node, nodegraphparams::cfd::ReconstructionScheme, 0) == 1

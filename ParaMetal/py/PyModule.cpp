@@ -1,5 +1,4 @@
 #include "nodegraph/NodeGraph.hpp"
-#include "nodegraph/NodeGraphEditor.hpp"
 
 #include <pybind11/embed.h>
 #include <pybind11/pybind11.h>
@@ -31,13 +30,4 @@ PYBIND11_EMBEDDED_MODULE(parametal, m) {
         return graphObject;
     });
 
-    m.def("default_graph", []() {
-        py::object graphObject = py::module_::import("parametal").attr("_graph");
-        if (graphObject.is_none()) {
-            throw std::runtime_error("No graph available");
-        }
-        NodeGraph* graph = graphObject.cast<NodeGraph*>();
-        NodeGraphEditor editor(*graph);
-        editor.resetToDefaultGraph();
-    });
 }

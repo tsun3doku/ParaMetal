@@ -17,6 +17,7 @@ public:
 
     void setPlaying(bool playing);
     bool isPlaying() const { return playing; }
+    bool isFollowingLive() const { return followLive; }
 
     void setCurrentFrame(uint32_t frame);
     uint32_t getCurrentFrame() const { return currentFrame; }
@@ -42,4 +43,5 @@ private:
     float fps = DefaultFps;
     float frameAccumulator = 0.0f;
     bool playing = false;
+    bool followLive = true;
 };

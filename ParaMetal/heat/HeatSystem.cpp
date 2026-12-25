@@ -434,7 +434,8 @@ void HeatSystem::update(const SimTickContext& context) {
             deltaTime,
             context.playing,
             context.currentFrame,
-            context.resetEpoch});
+            context.resetEpoch,
+            context.followLive});
     }
 
     bool solveLaunched = false;
@@ -457,7 +458,8 @@ void HeatSystem::update(const SimTickContext& context) {
     updateDisplayFrameState(context);
     if (inputsValid &&
         surfaceTemperatureReadbackRequested && !surfaceDataDirty &&
-        (!currentReplayFromHistory || historicalSurfaceTemperaturesAvailable())) {
+        ((!currentReplayFromHistory && !currentHistoryUnavailable) ||
+         historicalSurfaceTemperaturesAvailable())) {
         surfaceTemperatureReadbackRequested = false;
     }
 
@@ -548,10 +550,27 @@ void HeatSystem::forwardSim(const SimTickContext& context) {
 
 void HeatSystem::updateDisplayFrameState(const SimTickContext& context) {
     const uint32_t recordedFrames = getRecordedTimelineFrames();
+    const uint32_t availableFrame = getSimulationAvailableFrame();
+    const uint32_t capacity = playbackCapacity();
 
     currentDisplayFrame = context.currentFrame;
-    currentReplayFromHistory = currentDisplayFrame < recordedFrames;
-    const bool sourceChanged = currentReplayFromHistory != lastReplayFromHistory;
+    const bool historicalRequested = context.playing || !context.followLive;
+    const bool historyFrameAvailable =
+        capacity > 0u && currentDisplayFrame < recordedFrames;
+    currentReplayFromHistory = historicalRequested && historyFrameAvailable;
+    currentHistoryUnavailable =
+        historicalRequested && !historyFrameAvailable && !context.playing;
+
+    if (currentHistoryUnavailable && !lastHistoryUnavailable) {
+        std::cerr << "[HeatSystem] Historical frame " << currentDisplayFrame
+                  << " unavailable (recordedFrames=" << recordedFrames
+                  << ", availableFrame=" << availableFrame
+                  << ", playbackCapacity=" << capacity << ")" << std::endl;
+    }
+
+    const bool sourceChanged =
+        currentReplayFromHistory != lastReplayFromHistory ||
+        currentHistoryUnavailable != lastHistoryUnavailable;
 
     const bool temperatureChanged =
         currentReplayFromHistory
@@ -565,6 +584,7 @@ void HeatSystem::updateDisplayFrameState(const SimTickContext& context) {
     }
 
     lastReplayFromHistory = currentReplayFromHistory;
+    lastHistoryUnavailable = currentHistoryUnavailable;
     lastDisplayFrame = currentDisplayFrame;
 }
 
@@ -629,9 +649,9 @@ bool HeatSystem::ensureConfigured() {
         playbackReady = false;
     }
     if (!playbackReady) {
-        std::cerr << "[HeatSystem] playback allocation failed" << std::endl;
+        std::cerr << "[HeatSystem] playback allocation failed; continuing without temperature history"
+                  << std::endl;
         cleanupPlayback();
-        return false;
     }
 
     if (!surfaceStage->prepareSurfaceData(
@@ -783,6 +803,12 @@ void HeatSystem::resetSimulationState() {
     if (fluidRuntime && fluidRuntime->getPlayback()) {
         fluidRuntime->getPlayback()->reset();
     }
+    currentDisplayFrame = 0;
+    currentReplayFromHistory = false;
+    currentHistoryUnavailable = false;
+    lastDisplayFrame = 0;
+    lastReplayFromHistory = false;
+    lastHistoryUnavailable = false;
     fluidVolumeDirty = true;
     surfaceDataDirty = true;
     surfaceGradientDirty = true;
@@ -809,7 +835,7 @@ bool HeatSystem::isSubmissionReady() const {
 }
 
 bool HeatSystem::voronoiReady() const {
-    if (modelRuntimeModelIds.empty() || playbackCapacity() == 0u) {
+    if (modelRuntimeModelIds.empty()) {
         return false;
     }
     if (domainRuntime.hasGlobalDomain()) {
@@ -833,8 +859,10 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
         const uint32_t recordedFrames = getRecordedTimelineFrames();
         const uint32_t capacity = playbackCapacity();
 
-        if (needsInitialCapture && capacity > 0u) {
-            playbackRuntime.recordInitialFrames(commandBuffer, domainRuntime.getActiveModels(), fluidRuntime.get());
+        if (needsInitialCapture) {
+            if (capacity > 0u) {
+                playbackRuntime.recordInitialFrames(commandBuffer, domainRuntime.getActiveModels(), fluidRuntime.get());
+            }
             needsInitialCapture = false;
         }
 
@@ -902,49 +930,55 @@ void HeatSystem::recordComputeCommands(VkCommandBuffer commandBuffer, uint32_t r
 
         if (surfaceDataDirty &&
             (generateSurfaceTemperatures || surfaceTemperatureReadbackRequested)) {
-            if (!replayFromHistory) {
-                domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+            if (!currentHistoryUnavailable) {
+                if (!replayFromHistory) {
+                    domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+                }
+                surfaceStage->dispatchSurfaceTemperatureUpdates(
+                    commandBuffer, domainRuntime.getActiveModels(),
+                    replayFromHistory, currentIsB, renderFrameSlot);
             }
-            surfaceStage->dispatchSurfaceTemperatureUpdates(
-                commandBuffer, domainRuntime.getActiveModels(),
-                replayFromHistory, currentIsB, renderFrameSlot);
             surfaceDataDirty = false;
             surfaceTemperatureReadbackRequested = false;
         }
 
         if (generateSurfaceGradients && surfaceGradientDirty) {
-            if (!replayFromHistory) {
-                domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+            if (!currentHistoryUnavailable) {
+                if (!replayFromHistory) {
+                    domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+                }
+                surfaceStage->dispatchSurfaceGradientUpdates(
+                    commandBuffer, domainRuntime.getActiveModels(),
+                    replayFromHistory, currentIsB, renderFrameSlot);
             }
-            surfaceStage->dispatchSurfaceGradientUpdates(
-                commandBuffer, domainRuntime.getActiveModels(),
-                replayFromHistory, currentIsB, renderFrameSlot);
             surfaceGradientDirty = false;
         }
 
         if (generateFluidVolume && fluidVolumeDirty && fluidVolumeReady()) {
-            VkBuffer sourceBuf = VK_NULL_HANDLE;
-            VkDeviceSize sourceOff = 0;
-            if (replayFromHistory && fluidRuntime->getPlayback() && fluidRuntime->getPlayback()->getHistoryBuffer() != VK_NULL_HANDLE) {
-                auto* playback = fluidRuntime->getPlayback();
-                sourceBuf = playback->getHistoryBuffer();
-                sourceOff = playback->getHistoryBufferOffset() + static_cast<VkDeviceSize>(displayFrame) * playback->getFrameStride();
-            } else {
-                sourceBuf = currentIsB ? fluidRuntime->getTempBufferB() : fluidRuntime->getTempBufferA();
-                sourceOff = 0;
-                domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
-            }
+            if (!currentHistoryUnavailable) {
+                VkBuffer sourceBuf = VK_NULL_HANDLE;
+                VkDeviceSize sourceOff = 0;
+                if (replayFromHistory && fluidRuntime->getPlayback() && fluidRuntime->getPlayback()->getHistoryBuffer() != VK_NULL_HANDLE) {
+                    auto* playback = fluidRuntime->getPlayback();
+                    sourceBuf = playback->getHistoryBuffer();
+                    sourceOff = playback->getHistoryBufferOffset() + static_cast<VkDeviceSize>(displayFrame) * playback->getFrameStride();
+                } else {
+                    sourceBuf = currentIsB ? fluidRuntime->getTempBufferB() : fluidRuntime->getTempBufferA();
+                    sourceOff = 0;
+                    domainRuntime.noteTemperatureReader(temperatureBufferAIsCurrent);
+                }
 
-            if (sourceBuf != VK_NULL_HANDLE) {
-                fluidVolumeStage->recordCompute(
-                    commandBuffer,
-                    renderFrameSlot,
-                    domainRuntime.getFragmentIdGridBuffer(),
-                    domainRuntime.getFragmentIdGridBufferOffset(),
-                    sourceBuf,
-                    sourceOff);
-                fluidVolumeDirty = false;
+                if (sourceBuf != VK_NULL_HANDLE) {
+                    fluidVolumeStage->recordCompute(
+                        commandBuffer,
+                        renderFrameSlot,
+                        domainRuntime.getFragmentIdGridBuffer(),
+                        domainRuntime.getFragmentIdGridBufferOffset(),
+                        sourceBuf,
+                        sourceOff);
+                }
             }
+            fluidVolumeDirty = false;
         }
     }
 
@@ -1097,6 +1131,7 @@ void HeatSystem::publishProbeTelemetry(TemperatureTelemetryReceiver& receiver) c
 }
 
 bool HeatSystem::historicalSurfaceTemperaturesAvailable() const {
+    if (currentHistoryUnavailable) return false;
     if (!currentReplayFromHistory) return true;
     if (currentDisplayFrame >= getRecordedTimelineFrames()) return false;
     bool hasModel = false;
@@ -1119,7 +1154,8 @@ bool HeatSystem::readCurrentSurfaceTemperatures(
     std::string& outError) {
     temperaturesByModel.clear();
     outError.clear();
-    if (currentReplayFromHistory && !historicalSurfaceTemperaturesAvailable()) {
+    if (currentHistoryUnavailable ||
+        (currentReplayFromHistory && !historicalSurfaceTemperaturesAvailable())) {
         surfaceTemperatureReadbackRequested = false;
         outError = "Selected historical heat temperature frame is unavailable";
         return false;

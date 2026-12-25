@@ -38,7 +38,6 @@ public:
     ConsoleUiModel* console() { return &consoleModel; }
 
     QString projectPath() const { return currentProjectPath; }
-    Q_INVOKABLE void newProject();
     Q_INVOKABLE void openProjectUrl(const QUrl& url);
     Q_INVOKABLE void saveProject();
     Q_INVOKABLE void saveProjectAsUrl(const QUrl& url);
@@ -47,7 +46,6 @@ public slots:
     void setProjectPath(const QString& path);
 
 signals:
-    void newProjectRequested();
     void openProjectRequested(const QString& path);
     void saveProjectRequested();
     void saveProjectAsRequested(const QString& path);

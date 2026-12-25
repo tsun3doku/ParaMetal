@@ -137,6 +137,7 @@ void RuntimeSystems::tickFrame(float deltaTime, VkCommandBuffer commandBuffer, u
     context.playing = timelineRuntime.isPlaying();
     context.currentFrame = timelineRuntime.getCurrentFrame();
     context.resetEpoch = timelineRuntime.getResetEpoch();
+    context.followLive = timelineRuntime.isFollowingLive();
 
     reclaimRetiredGenerations();
 

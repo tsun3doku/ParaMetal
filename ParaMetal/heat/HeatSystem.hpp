@@ -250,6 +250,7 @@ private:
     bool computeWorkPendingThisFrame = false;
     uint32_t currentDisplayFrame = 0;
     bool currentReplayFromHistory = false;
+    bool currentHistoryUnavailable = false;
 
     heat::DomainBoundaryConditions domainBoundaries = heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC);
 
@@ -259,6 +260,7 @@ private:
     std::unique_ptr<HeatFluidVolumeStage> fluidVolumeStage;
     bool fluidVolumeDirty = true;
     bool lastReplayFromHistory = false;
+    bool lastHistoryUnavailable = false;
     uint32_t lastDisplayFrame = 0;
 
     bool surfaceDataDirty = true;

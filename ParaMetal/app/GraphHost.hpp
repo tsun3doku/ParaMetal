@@ -17,9 +17,7 @@ public:
 public slots:
     void initialize();
     void shutdown();
-    void newProject();
     void newEmptyProject();
-    void resetGraph();
     void addNode(const QString& typeId, float x, float y);
     void removeNode(NodeGraphNodeId nodeId);
     void moveNode(NodeGraphNodeId nodeId, float x, float y);

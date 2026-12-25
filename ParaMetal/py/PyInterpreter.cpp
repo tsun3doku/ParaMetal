@@ -63,9 +63,6 @@ bool PyInterpreter::initialize(NodeGraph& graph) {
         module.attr("_graph") = py::cast(&graph, py::return_value_policy::reference);
         PyRun_SimpleString("import parametal as pm");
         PyRun_SimpleString(R"PY(
-def default_graph():
-    pm.default_graph()
-
 def api():
     print("""
 ParaMetal Python API
@@ -73,7 +70,6 @@ ParaMetal Python API
 
 Module:  import parametal as pm
 Graph:    g = pm.get_graph()
-Sample:   default_graph()
 
 Graph Methods:
   g.add_node(type, name='', x=0, y=0)  -> Node

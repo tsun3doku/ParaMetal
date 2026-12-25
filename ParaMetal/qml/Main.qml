@@ -221,9 +221,8 @@ Rectangle {
             project.newEmptyProject()
             visible = false
         }
-        onDefaultGraphRequested: {
-            project.newProject()
-            visible = false
+        onTemplateRequested: function(templateId) {
+            project.newProjectFromTemplate(templateId)
         }
         onOpenProjectRequested: openProjectDialog.open()
     }
@@ -234,7 +233,6 @@ Rectangle {
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("ParaMetal projects (*.pm)"), qsTr("All files (*)")]
         onAccepted: {
-            welcomeScreen.visible = false
             project.open(selectedFile)
         }
     }
@@ -257,6 +255,7 @@ Rectangle {
     Connections {
         target: project
         function onSaveAsRequired() { saveProjectDialog.open() }
+        function onProjectLoaded() { welcomeScreen.visible = false }
         function onError(message) {
             projectErrorDialog.text = message
             projectErrorDialog.open()

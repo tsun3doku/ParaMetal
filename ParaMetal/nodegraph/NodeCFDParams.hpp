@@ -27,6 +27,7 @@ struct CFDNodeParams {
     double pressureTolerance = DefaultPressureTolerance;
     double simulationDuration = 10.0;
     CFDTimeScheme timeScheme = CFDTimeScheme::SSPRK43;
+    CFDMomentumFlux momentumFlux = CFDMomentumFlux::Upwind;
     CFDReconstructionScheme reconstructionScheme = CFDReconstructionScheme::CWENOZ3;
     CFDPreviewSettings preview{};
 };
@@ -45,6 +46,7 @@ constexpr uint32_t PressureTolerance = 8;
 constexpr uint32_t Duration = 9;
 constexpr uint32_t TimeScheme = 36;
 constexpr uint32_t ReconstructionScheme = 37;
+constexpr uint32_t MomentumFlux = 39;
 constexpr uint32_t ShowDomainBox = 24;
 constexpr uint32_t ShowStreamlines = 28;
 constexpr uint32_t ShowVelocityPalette = 29;
