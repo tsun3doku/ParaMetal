@@ -140,7 +140,13 @@ bool VoronoiSystemBuildStage::buildGlobalDomain(VoronoiRuntime& runtime) {
 
     voronoi::RVDResult result;
     if (!rvd->build(input, config, result)) {
-        std::cerr << "[VoronoiBuild] RVD build failed" << std::endl;
+        if (result.geometryStatus != voronoi::RVDGeometryStatus::Success) {
+            std::cerr << "[VoronoiBuild] RVD build failed: "
+                      << voronoi::rvdGeometryStatusName(result.geometryStatus)
+                      << std::endl;
+        } else {
+            std::cerr << "[VoronoiBuild] RVD build failed" << std::endl;
+        }
         return false;
     }
 
@@ -218,17 +224,32 @@ bool VoronoiSystemBuildStage::buildGlobalDisplayCandidates(VoronoiRuntime& runti
     const uint32_t neighborCount = std::min(uint32_t{50}, outCandidateNodeCount - 1u);
     if (neighborCount == 0) return false;
 
-    std::vector<uint32_t> knnRows;
-    knnRows.reserve(outCandidateNodeCount);
-    for (uint32_t cell = 0; cell < outCandidateNodeCount; ++cell) {
-        knnRows.push_back(cell);
+    cudaCandidateNeighborExternal.cleanup();
+    outCandidateNeighborExternal.cleanup();
+    outCandidateNeighborIndicesBuffer = VK_NULL_HANDLE;
+    outCandidateNeighborIndicesBufferOffset = 0;
+    const VkDeviceSize neighborBytes = VkDeviceSize(outCandidateNodeCount) *
+        VkDeviceSize(neighborCount) * sizeof(uint32_t);
+    if (!outCandidateNeighborExternal.initialize(
+            vulkanDevice, neighborBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+        !cudaCandidateNeighborExternal.ensureMapped(
+            outCandidateNeighborExternal, knn->cudaDeviceOrdinal())) {
+        cudaCandidateNeighborExternal.cleanup();
+        outCandidateNeighborExternal.cleanup();
+        return false;
     }
-    if (!knn->buildNeighbors(neighborCount, knnRows)) return false;
+    auto* mappedNeighbors = reinterpret_cast<uint32_t*>(
+        cudaCandidateNeighborExternal.getPointer());
+    if (mappedNeighbors == nullptr ||
+        !knn->buildNeighbors(neighborCount, mappedNeighbors)) {
+        cudaCandidateNeighborExternal.cleanup();
+        outCandidateNeighborExternal.cleanup();
+        return false;
+    }
+    outCandidateNeighborIndicesBuffer = outCandidateNeighborExternal.getBuffer();
+    outCandidateNeighborIndicesBufferOffset = 0;
 
-    std::vector<uint32_t> neighborIndices;
-    if (!knn->downloadPrefix(neighborCount, neighborIndices)) return false;
-
-    if (!uploadCandidateInputs(seeds, neighborIndices)) return false;
+    if (!uploadCandidateInputs(seeds)) return false;
 
     if (!candidate || !candidate->build(runtimeModelIds, surfacePositions, surfaceTriangleIndices)) {
         return false;
@@ -271,22 +292,15 @@ const std::vector<VkDeviceSize>& VoronoiSystemBuildStage::getGlobalDisplayCandid
     return candidate ? candidate->getCandidateBufferOffsets() : empty;
 }
 
-bool VoronoiSystemBuildStage::uploadCandidateInputs(const std::vector<glm::vec4>& positions, const std::vector<uint32_t>& neighborIndices) {
-    if (positions.empty() || neighborIndices.empty()) return false;
+bool VoronoiSystemBuildStage::uploadCandidateInputs(const std::vector<glm::vec4>& positions) {
+    if (positions.empty()) return false;
     const VkDeviceSize alignment = vulkanDevice.getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment;
-    VkBuffer newNeighborBuffer = VK_NULL_HANDLE;
-    VkDeviceSize newNeighborOffset = 0;
-    if (uploadDeviceBuffer(memoryAllocator, commandPool, neighborIndices.data(),
-                           neighborIndices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           alignment, newNeighborBuffer, newNeighborOffset) != VK_SUCCESS) return false;
-
     VkBuffer newSeedBuffer = VK_NULL_HANDLE;
     VkDeviceSize newSeedOffset = 0;
     if (uploadDeviceBuffer(memoryAllocator, commandPool, positions.data(),
                            positions.size() * sizeof(glm::vec4),
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                            alignment, newSeedBuffer, newSeedOffset) != VK_SUCCESS) {
-        memoryAllocator.free(newNeighborBuffer, newNeighborOffset);
         return false;
     }
 
@@ -306,14 +320,10 @@ bool VoronoiSystemBuildStage::uploadCandidateInputs(const std::vector<glm::vec4>
                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                            alignof(PointRenderer::PointVertex),
                            newPointVertexBuffer, newPointVertexOffset) != VK_SUCCESS) {
-        memoryAllocator.free(newNeighborBuffer, newNeighborOffset);
         memoryAllocator.free(newSeedBuffer, newSeedOffset);
         return false;
     }
 
-    if (outCandidateNeighborIndicesBuffer != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, outCandidateNeighborIndicesBuffer, outCandidateNeighborIndicesBufferOffset);
-    }
     if (outSeedPositionBuffer != VK_NULL_HANDLE) {
         freeBuffer(memoryAllocator, outSeedPositionBuffer, outSeedPositionBufferOffset);
     }
@@ -321,8 +331,6 @@ bool VoronoiSystemBuildStage::uploadCandidateInputs(const std::vector<glm::vec4>
         freeBuffer(memoryAllocator, outCandidatePointVertexBuffer, outCandidatePointVertexBufferOffset);
     }
 
-    outCandidateNeighborIndicesBuffer = newNeighborBuffer;
-    outCandidateNeighborIndicesBufferOffset = newNeighborOffset;
     outSeedPositionBuffer = newSeedBuffer;
     outSeedPositionBufferOffset = newSeedOffset;
     outCandidatePointVertexBuffer = newPointVertexBuffer;
@@ -388,11 +396,10 @@ void VoronoiSystemBuildStage::cleanup() {
     if (knn) knn->cleanup();
     if (rvd) rvd->cleanup();
 
-    if (outCandidateNeighborIndicesBuffer != VK_NULL_HANDLE) {
-        freeBuffer(memoryAllocator, outCandidateNeighborIndicesBuffer, outCandidateNeighborIndicesBufferOffset);
-        outCandidateNeighborIndicesBuffer = VK_NULL_HANDLE;
-        outCandidateNeighborIndicesBufferOffset = 0;
-    }
+    cudaCandidateNeighborExternal.cleanup();
+    outCandidateNeighborExternal.cleanup();
+    outCandidateNeighborIndicesBuffer = VK_NULL_HANDLE;
+    outCandidateNeighborIndicesBufferOffset = 0;
     if (outSeedPositionBuffer != VK_NULL_HANDLE) {
         freeBuffer(memoryAllocator, outSeedPositionBuffer, outSeedPositionBufferOffset);
         outSeedPositionBuffer = VK_NULL_HANDLE;

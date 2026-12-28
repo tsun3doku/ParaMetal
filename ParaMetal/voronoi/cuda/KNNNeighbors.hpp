@@ -23,7 +23,7 @@ public:
     bool initialize(VulkanDevice& vulkanDevice);
     bool initializeCuda(int ordinal = 0);
 
-    bool buildNeighbors(uint32_t k, const std::vector<uint32_t>& queryIds);
+    bool buildNeighbors(uint32_t k, uint32_t* output);
     bool buildSpatialIndex(const std::vector<glm::vec4>& seeds);
 
     void cleanup();
@@ -31,8 +31,8 @@ public:
     DeviceKnn deviceKnn() const;
 
     uint32_t seedCount() const;
+    int cudaDeviceOrdinal() const;
 
-    bool downloadPrefix(uint32_t maxNeighbors, std::vector<uint32_t>& out) const;
 
 private:
     class Implementation;

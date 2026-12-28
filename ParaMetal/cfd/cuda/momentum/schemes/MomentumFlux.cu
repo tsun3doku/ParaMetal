@@ -124,8 +124,10 @@ static __global__ void internalMomentumFluxKernel(
     if (mode == MomentumFluxMode::Central) {
         const float3 integralA = polynomialFaceAverage(
             coefficientsA, momentsA, totalFaceCount, averageA);
+
         const float3 integralB = polynomialFaceAverage(
             coefficientsB, momentsB, totalFaceCount, averageB);
+
         integral = make_float3(
             0.5f * (integralA.x + integralB.x),
             0.5f * (integralA.y + integralB.y),
@@ -292,10 +294,16 @@ static __global__ void boundaryMomentumFluxKernel(
         traction = viscousTraction(gradient, areaVector, viscosity);
     }
 
+    const float momentumFlux =
+        condition.type == BoundaryTypePressureOutlet
+            ? fmaxf(targetFlux, 0.0f)
+            : targetFlux;
+
     faceMomentumFlux[face] = make_float4(
-        fmaf(targetFlux, integral.x, traction.x),
-        fmaf(targetFlux, integral.y, traction.y),
-        fmaf(targetFlux, integral.z, traction.z), 0.0f);
+        fmaf(momentumFlux, integral.x, traction.x),
+        fmaf(momentumFlux, integral.y, traction.y),
+        fmaf(momentumFlux, integral.z, traction.z),
+        0.0f);
 }
 
 void launchMomentumFluxes(

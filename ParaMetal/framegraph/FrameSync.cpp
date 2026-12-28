@@ -84,6 +84,24 @@ bool FrameSync::wasComputePresentedThisLap() const {
     return frameSlots[currentFrame].computeSubmittedThisLap;
 }
 
+FrameSync::FrameSlotStatus FrameSync::queryFrameSlot(uint32_t frameIndex) const {
+    if (device == VK_NULL_HANDLE || frameCount == 0 || frameSlots.empty()) {
+        return FrameSlotStatus::NotSubmitted;
+    }
+    const FrameSlot& slot = frameSlots[frameIndex % frameCount];
+    if (!slot.computeSubmittedThisLap) {
+        return FrameSlotStatus::NotSubmitted;
+    }
+    const VkResult result = vkGetFenceStatus(device, slot.computeFence);
+    if (result == VK_SUCCESS) {
+        return FrameSlotStatus::Signaled;
+    }
+    if (result == VK_NOT_READY) {
+        return FrameSlotStatus::Pending;
+    }
+    return FrameSlotStatus::Failed;
+}
+
 bool FrameSync::waitForAllFrameFences(uint64_t timeoutNs) {
     if (device == VK_NULL_HANDLE || frameSlots.empty()) {
         return true;

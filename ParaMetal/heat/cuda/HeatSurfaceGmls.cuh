@@ -25,6 +25,7 @@ struct ThermalSupportInputs {
 
 struct ThermalSupportTopology {
     cudaUtils::CudaBuffer<glm::vec4> samplePositions;
+    cudaUtils::CudaBuffer<uint32_t> globalCellByLocalNode;
     cudaUtils::CudaBuffer<uint32_t> anchorOffsets;
     cudaUtils::CudaBuffer<uint32_t> anchorIndices;
     cudaUtils::CudaBuffer<uint32_t> adjacencyOffsets;

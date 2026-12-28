@@ -5,7 +5,6 @@
 #include "../../cuda/CudaMath.cuh"
 
 #include <algorithm>
-#include <cfloat>
 #include <cmath>
 #include <iostream>
 
@@ -42,8 +41,6 @@ using rvdDevice::integratePolygonArea;
 
 using cudaMath::cross3;
 using cudaMath::dot3;
-using cudaMath::max3;
-using cudaMath::min3;
 using cudaMath::mul3;
 using cudaMath::sub3;
 
@@ -61,6 +58,7 @@ struct RestrictedDeviceInput {
   cudaGeometry::DeviceModelGeometryView winding;
   double3 domainMin;
   double invBaseScale;
+  const BaseCellBounds *baseCellBounds;
   float3 modelBoundsMin;
   float3 modelBoundsMax;
   const double4 *baseMoments;
@@ -170,22 +168,6 @@ __device__ inline void fillFaceCutKey(
 }
 
 
-
-__device__ bool cellBounds(const ConvexCell &cell, float3 &minimum, float3 &maximum) {
-  minimum = make_float3(FLT_MAX, FLT_MAX, FLT_MAX);
-  maximum = make_float3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
-
-  for (int vertex = 0;
-       vertex < cell.vertexCount && cell.status == RVDStatus::Success;
-       ++vertex) {
-    const double3 point = cell.vertexPosition(cell.vertices[vertex]);
-    const float3 pointF = make_float3(float(point.x), float(point.y), float(point.z));
-    minimum = min3(minimum, pointF);
-    maximum = max3(maximum, pointF);
-  }
-
-  return cell.status == RVDStatus::Success && finite3(minimum) && finite3(maximum);
-}
 
 __device__ void voxelBounds(
     const RestrictedDeviceInput &input,
@@ -381,32 +363,26 @@ __device__ bool prepareCell(
     uint32_t seedId,
     const RestrictedDeviceInput &input,
     RestrictedDeviceOutput output,
-    RestrictedCellStorage &storage,
     RestrictedCellWork &work) {
   if (seedId >= input.knn.seedCount) {
     failCell(seedId, RVDStatus::InvalidIndex, output);
     return false;
   }
 
-  ConvexCell &cell = work.cell;
-  cell.attachStorage(storage.cell, storage.workspace, RVDOverflowPlaneCount, RVDOverflowVertexCount);
-  if (!cell.loadStorage(resolveBaseCell(input.baseCells, seedId))) {
-    failCell(seedId, cell.status == RVDStatus::Success ? RVDStatus::InvalidIndex : cell.status, output);
+  if (input.baseCellBounds == nullptr) {
+    failCell(seedId, RVDStatus::InvalidIndex, output);
     return false;
   }
 
-  work.basePlaneCount = cell.planeCount;
-  work.baseVertexCount = cell.vertexCount;
-
-  float3 cellMinimum;
-  float3 cellMaximum;
-  if (!cellBounds(cell, cellMinimum, cellMaximum)) {
-    failCell(seedId, cell.status == RVDStatus::Success
-        ? RVDStatus::NonFiniteGeometry
-        : cell.status, output);
+  const BaseCellBounds bounds = input.baseCellBounds[seedId];
+  const float3 cellMinimum = bounds.minimum;
+  const float3 cellMaximum = bounds.maximum;
+  if (cellMinimum.x > cellMaximum.x ||
+      cellMinimum.y > cellMaximum.y ||
+      cellMinimum.z > cellMaximum.z) {
+    failCell(seedId, RVDStatus::NonFiniteGeometry, output);
     return false;
   }
-
   if (isOutsideModel(cellMinimum, cellMaximum, input)) {
     if (!work.surfaceOnly) {
       output.moments[seedId] = make_double4(0.0, 0.0, 0.0, 0.0);
@@ -415,11 +391,41 @@ __device__ bool prepareCell(
     return false;
   }
 
+  const BaseCellArrays base = resolveBaseCell(input.baseCells, seedId);
+  work.basePlaneCount = int(base.planeCount);
+  work.baseVertexCount = int(base.vertexCount);
+
   voxelBounds(input, cellMinimum, cellMaximum, work.voxelMinimum, work.voxelMaximum);
 
   const float4 seed = input.knn.seeds[seedId];
   work.seedMomentCenter = cudaGeometry::canonicalFromWorld(
       input.baseGrid, make_float3(seed.x, seed.y, seed.z));
+  return true;
+}
+
+__device__ bool loadRestrictedCell(
+    uint32_t seedId,
+    const RestrictedDeviceInput &input,
+    RestrictedDeviceOutput output,
+    RestrictedCellStorage &storage,
+    RestrictedCellWork &work) {
+  ConvexCell &cell = work.cell;
+
+  cell.attachStorage(
+      storage.cell,
+      storage.workspace,
+      RVDOverflowPlaneCount,
+      RVDOverflowVertexCount);
+
+  if (!cell.loadStorage(resolveBaseCell(input.baseCells, seedId))) {
+    failCell(seedId,
+        cell.status == RVDStatus::Success
+            ? RVDStatus::InvalidIndex
+            : cell.status,
+        output);
+    return false;
+  }
+
   return true;
 }
 
@@ -1117,7 +1123,7 @@ __device__ void processRestrictedCell(
   work.seedId = seedId;
   work.surfaceOnly = surfaceOnly;
 
-  if (!prepareCell(seedId, input, output, storage, work)) return;
+  if (!prepareCell(seedId, input, output, work)) return;
   if (!collectUniqueTriangles(seedId, input, output, storage, work)) return;
 
   if (!surfaceOnly) {
@@ -1125,16 +1131,27 @@ __device__ void processRestrictedCell(
       failCell(seedId, RVDStatus::NonFiniteGeometry, output);
       return;
     }
+
     work.fullCell = input.baseMoments[seedId];
+
     if (!isfinite(work.fullCell.w) || !(work.fullCell.w > 0.0)) {
       failCell(seedId, RVDStatus::NonFiniteGeometry, output);
       return;
     }
+
     if (work.uniqueCount == 0) {
       finalizeRestrictedCell(seedId, input, output, work);
       return;
     }
-    if (!selectCellOrigin(seedId, input, output, work)) return;
+  }
+
+  if (!loadRestrictedCell(seedId, input, output, storage, work))
+    return;
+
+  if (!surfaceOnly) {
+    if (!selectCellOrigin(seedId, input, output, work))
+      return;
+
     initializeWholeCell(seedId, input, storage, work);
   }
 
@@ -1282,6 +1299,7 @@ RestrictedDeviceInput makeDeviceInput(
       double(baseDomain.domainMin.y),
       double(baseDomain.domainMin.z));
   deviceInput.invBaseScale = baseDomain.invBaseScale;
+  deviceInput.baseCellBounds = baseDomain.devBounds.get();
   deviceInput.modelBoundsMin = cudaGeometry::canonicalFromWorld(baseDomain.baseGrid, devGeom.boundsMin);
   deviceInput.modelBoundsMax = cudaGeometry::canonicalFromWorld(baseDomain.baseGrid, devGeom.boundsMax);
   deviceInput.baseMoments = baseDomain.devBaseMoments.get();

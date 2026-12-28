@@ -99,16 +99,22 @@ static HeatSystemComputeController::Config makeRetainedConfig(
 HeatSystemComputeController::HeatSystemComputeController(VulkanDevice& vulkanDevice, MemoryAllocator& memoryAllocator,
     CommandPool& renderCommandPool,
     CommandPool& transferCommandPool,
+    FrameSync& frameSync,
+    SimulationHistoryBudget& historyBudget,
     uint32_t maxFramesInFlight)
     : vulkanDevice(vulkanDevice),
       memoryAllocator(memoryAllocator),
       renderCommandPool(renderCommandPool),
       transferCommandPool(transferCommandPool),
+      frameSync(frameSync),
+      historyBudget(historyBudget),
       maxFramesInFlight(maxFramesInFlight) {
 }
 
 bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const Config& config) {
-    system.clearGlobalVoronoiInput();
+    if (!system.clearGlobalVoronoiInput()) {
+        return false;
+    }
     if (config.hasFluid) {
         system.setHeatFluid(
             config.fluidDensity,
@@ -471,6 +477,8 @@ std::unique_ptr<HeatSystem> HeatSystemComputeController::buildHeatSystem() {
     std::unique_ptr<HeatSystem> system = std::make_unique<HeatSystem>(
         vulkanDevice,
         memoryAllocator,
+        frameSync,
+        historyBudget,
         maxFramesInFlight,
         renderCommandPool,
         transferCommandPool);

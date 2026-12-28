@@ -56,6 +56,16 @@ public:
     void cleanup();
 
     bool hasGlobalDomain() const { return hasGlobalDomainFlag; }
+    bool ensureTemperatureState(VulkanDevice& vulkanDevice, uint32_t cellCount);
+    void cleanupTemperatureState();
+    uint32_t getCellCount() const { return cellCount; }
+    VkBuffer getTempBufferA() const { return tempBufferA.getBuffer(); }
+    VkBuffer getTempBufferB() const { return tempBufferB.getBuffer(); }
+    const CudaExternalBuffer& getCudaTempBufferA() const { return cudaTempBufferA; }
+    const CudaExternalBuffer& getCudaTempBufferB() const { return cudaTempBufferB; }
+    const std::vector<uint32_t>& getGlobalFragmentToThermalCell() const {
+        return globalFragmentToThermalCell;
+    }
     bool configureGlobalDomain(
         const std::vector<uint32_t>& fragmentInstanceIds,
         const std::vector<glm::dvec3>& fragmentCentroids,
@@ -139,17 +149,17 @@ public:
         float fixedTimeStep);
     bool updateGlobalAdvection(float fixedTimeStep);
     bool launchGlobalSolve(bool sourceIsA);
-    bool pollGlobalSolve(bool& completedDestinationIsA);
+    HeatGlobalSolver::SolvePollResult pollGlobalSolve(bool& completedDestinationIsA);
     bool isGlobalSolveInFlight() const { return globalSolveInFlight; }
     void prepareGlobalRenderSynchronization(bool newSolveCompleted);
     void noteTemperatureReader(bool currentIsA);
     void recordAdvectionCopy(VkCommandBuffer commandBuffer);
-    void resetTemperatures(
+    bool resetTemperatures(
         HeatFluidRuntime* fluidRuntime,
         MemoryAllocator& memoryAllocator,
         CommandPool& transferCommandPool);
-    void waitGlobalSolveIdle();
-    void releasePendingSolveWaitOnHost();
+    bool waitGlobalSolveIdle();
+    bool releasePendingSolveWaitOnHost();
     bool hasSolveFailed() const { return globalSolver ? globalSolver->hasSolveFailed() : false; }
 
     void setGlobalSolverParameters(uint32_t maxIterations, float convergenceTolerance) {
@@ -164,8 +174,6 @@ public:
 
     ComputePass::Synchronization getGlobalSynchronization() const { return globalSynchronization; }
     void clearGlobalSynchronization() { globalSynchronization = ComputePass::Synchronization{}; }
-
-    const std::vector<uint32_t>& getGlobalFragmentToFluidNode() const { return globalFragmentToFluidNode; }
 
     VkBuffer getAdvectionFaceFluxBuffer() const { return advectionFaceFlux.getBuffer(); }
     VkBuffer getAdvectionBoundaryFluxBuffer() const { return advectionBoundaryFlux.getBuffer(); }
@@ -216,8 +224,13 @@ private:
     uint64_t completedCudaReadyValue = 0;
     uint64_t pendingSolveReleaseValue = 0;
     uint64_t lastReaderReleaseValue[2] = {0, 0};
-    std::vector<uint32_t> fluidNodeToGlobalFragment;
-    std::vector<uint32_t> globalFragmentToFluidNode;
+
+    VulkanExternalBuffer tempBufferA;
+    VulkanExternalBuffer tempBufferB;
+    CudaExternalBuffer cudaTempBufferA;
+    CudaExternalBuffer cudaTempBufferB;
+    uint32_t cellCount = 0;
+    std::vector<uint32_t> globalFragmentToThermalCell;
 
     AdvectionInput advectionInput{};
     bool advectionConnected = false;

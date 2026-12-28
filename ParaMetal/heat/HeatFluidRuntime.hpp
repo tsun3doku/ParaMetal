@@ -1,13 +1,9 @@
 #pragma once
 
-#include "vulkan/VulkanExternalBuffer.hpp"
-#include "cuda/CudaExternalBuffer.hpp"
 #include "heat/HeatSystemPresets.hpp"
-#include "heat/HeatSystemPlayback.hpp"
 #include <glm/glm.hpp>
 
 #include <cstdint>
-#include <memory>
 #include <vulkan/vulkan.h>
 
 class VulkanDevice;
@@ -31,20 +27,8 @@ public:
 
     uint32_t getNodeCount() const { return nodeCount; }
 
-    bool ensureSimulationBuffers(uint32_t count, VulkanDevice& device);
-    void cleanupSimulationBuffers();
+    bool setNodeCount(uint32_t count);
     void cleanup();
-
-    bool initializePlayback(VulkanDevice& device, MemoryAllocator& allocator, uint32_t frameCapacity);
-    void cleanupPlayback();
-    HeatSystemPlayback* getPlayback() const { return playback.get(); }
-
-    VkBuffer getTempBufferA() const { return tempBufferA.getBuffer(); }
-    VkBuffer getTempBufferB() const { return tempBufferB.getBuffer(); }
-    const VulkanExternalBuffer& getExternalTempBufferA() const { return tempBufferA; }
-    const VulkanExternalBuffer& getExternalTempBufferB() const { return tempBufferB; }
-    CudaExternalBuffer& getCudaTempBufferA() { return cudaTempBufferA; }
-    CudaExternalBuffer& getCudaTempBufferB() { return cudaTempBufferB; }
 
 private:
     float density = HeatSimDefaults::fluidDensity;
@@ -53,11 +37,4 @@ private:
     float initialTemperatureC = HeatSimDefaults::ambientTemperatureC;
 
     uint32_t nodeCount = 0;
-
-    VulkanExternalBuffer tempBufferA;
-    VulkanExternalBuffer tempBufferB;
-    CudaExternalBuffer cudaTempBufferA;
-    CudaExternalBuffer cudaTempBufferB;
-
-    std::unique_ptr<HeatSystemPlayback> playback;
 };

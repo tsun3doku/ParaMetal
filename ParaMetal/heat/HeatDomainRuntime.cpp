@@ -22,7 +22,7 @@
 
 
 HeatDomainRuntime::~HeatDomainRuntime() {
-    waitGlobalSolveIdle();
+    cleanupTemperatureState();
 }
 
 HeatModelRuntime* HeatDomainRuntime::getModelByRuntimeId(uint32_t runtimeModelId) const {
@@ -70,8 +70,12 @@ bool HeatDomainRuntime::configureGlobalDomain(
     VkBuffer newFragmentIdGridBuffer,
     VkDeviceSize newFragmentIdGridBufferOffset,
     const glm::ivec3& newVolumeGridDim) {
-    waitGlobalSolveIdle();
+    if (!releasePendingSolveWaitOnHost() || !waitGlobalSolveIdle()) {
+        std::cerr << "[HeatDomainRuntime] configureGlobalDomain: synchronization failed\n";
+        return false;
+    }
     globalSolver.reset();
+    cleanupTemperatureState();
 
     const size_t fragmentCount = fragmentInstanceIds.size();
     const size_t faceCount = faceFragmentA.size();
@@ -166,8 +170,82 @@ bool HeatDomainRuntime::configureGlobalDomain(
     return true;
 }
 
+bool HeatDomainRuntime::ensureTemperatureState(
+    VulkanDevice& vulkanDevice,
+    uint32_t requestedCellCount) {
+    if (!hasGlobalDomainFlag || requestedCellCount == 0 ||
+        size_t(requestedCellCount) != vemMeshCache.cells.size()) {
+        return false;
+    }
+
+    const VkDeviceSize byteSize =
+        static_cast<VkDeviceSize>(requestedCellCount) * sizeof(float);
+    const VkDeviceSize maxStorageRange =
+        vulkanDevice.getPhysicalDeviceProperties().limits.maxStorageBufferRange;
+    if (maxStorageRange > 0 && byteSize > maxStorageRange) {
+        std::cerr << "[HeatDomainRuntime] unified temperature state exceeds"
+                  << " maxStorageBufferRange (bytes=" << byteSize
+                  << ", max=" << maxStorageRange << ")\n";
+        return false;
+    }
+
+    if (cellCount == requestedCellCount &&
+        tempBufferA.isValid() &&
+        tempBufferB.isValid() &&
+        cudaTempBufferA.getPointer() != nullptr &&
+        cudaTempBufferB.getPointer() != nullptr) {
+        globalFragmentToThermalCell.assign(cellCount, UINT32_MAX);
+        for (uint32_t c = 0; c < cellCount; ++c) {
+            if (vemMeshCache.cells[c].ownerModelId == UINT32_MAX) {
+                globalFragmentToThermalCell[c] = c;
+            }
+        }
+        return true;
+    }
+
+    cleanupTemperatureState();
+
+    constexpr VkBufferUsageFlags usage =
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!tempBufferA.initialize(vulkanDevice, byteSize, usage) ||
+        !tempBufferB.initialize(vulkanDevice, byteSize, usage)) {
+        cleanupTemperatureState();
+        return false;
+    }
+
+    const int cudaDevice =
+        cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
+    if (cudaDevice < 0 ||
+        cudaSetDevice(cudaDevice) != cudaSuccess ||
+        !cudaTempBufferA.ensureMapped(tempBufferA, cudaDevice) ||
+        !cudaTempBufferB.ensureMapped(tempBufferB, cudaDevice)) {
+        cleanupTemperatureState();
+        (void)cudaGetLastError();
+        return false;
+    }
+
+    cellCount = requestedCellCount;
+    globalFragmentToThermalCell.assign(cellCount, UINT32_MAX);
+    for (uint32_t c = 0; c < cellCount; ++c) {
+        if (vemMeshCache.cells[c].ownerModelId == UINT32_MAX) {
+            globalFragmentToThermalCell[c] = c;
+        }
+    }
+    return true;
+}
+
+void HeatDomainRuntime::cleanupTemperatureState() {
+    cudaTempBufferA.cleanup();
+    cudaTempBufferB.cleanup();
+    tempBufferA.cleanup();
+    tempBufferB.cleanup();
+    cellCount = 0;
+    globalFragmentToThermalCell.clear();
+}
+
 void HeatDomainRuntime::clearGlobalDomain() {
-    waitGlobalSolveIdle();
     hasGlobalDomainFlag = false;
     deviceTopology = {};
     fragmentIdGridBuffer = VK_NULL_HANDLE;
@@ -177,11 +255,10 @@ void HeatDomainRuntime::clearGlobalDomain() {
     advectionBoundaryFaces.clear();
     vemMeshCache = vem::VEMMesh{};
     globalSolver.reset();
+    cleanupTemperatureState();
     globalTopologyDirtyFlag = false;
     globalValuesDirtyFlag = false;
     globalAdvectionDirtyFlag = false;
-    fluidNodeToGlobalFragment.clear();
-    globalFragmentToFluidNode.clear();
     clearGlobalSynchronization();
     globalSolveInFlight = false;
     pendingDestinationIsA = false;
@@ -335,7 +412,10 @@ bool HeatDomainRuntime::rebuildGlobalSolver(
     HeatFluidRuntime* fluidRuntime,
     VulkanDevice& vulkanDevice,
     float fixedTimeStep) {
-    waitGlobalSolveIdle();
+    if (!releasePendingSolveWaitOnHost() || !waitGlobalSolveIdle()) {
+        std::cerr << "[HeatDomainRuntime] rebuildGlobalSolver: synchronization failed\n";
+        return false;
+    }
     globalSolver.reset();
 
     if (!hasGlobalDomainFlag || vemMeshCache.cells.empty()) {
@@ -386,116 +466,18 @@ bool HeatDomainRuntime::rebuildGlobalSolver(
         return false;
     }
 
-    std::vector<uint32_t> modelIds;
-    modelIds.reserve(models.size());
-    for (const auto& [runtimeModelId, model] : models) {
-        if (model) modelIds.push_back(runtimeModelId);
-    }
-    std::sort(modelIds.begin(), modelIds.end());
-
-    std::vector<HeatGlobalSolver::TemperatureNodes> solverTemperatureNodes;
-
-    std::vector<uint32_t> localGlobalFragmentToFluidNode(cellCount, UINT32_MAX);
-    std::vector<uint32_t> localFluidNodeToGlobalFragment;
-    std::vector<uint32_t> fragmentToModelLocalNode(cellCount, UINT32_MAX);
-
-    for (uint32_t runtimeModelId : modelIds) {
-        uint32_t localNode = 0;
-        for (uint32_t fragment = 0; fragment < cellCount; ++fragment) {
-            if (vemMeshCache.cells[fragment].ownerModelId == runtimeModelId) {
-                fragmentToModelLocalNode[fragment] = localNode++;
-            }
-        }
-    }
-
-    for (uint32_t runtimeModelId : modelIds) {
-        const auto it = models.find(runtimeModelId);
-        if (it == models.end() || !it->second) continue;
-
-        HeatModelRuntime& model = *it->second;
-        HeatGlobalSolver::TemperatureNodes block{};
-        block.externalA = &model.getExternalTempBufferA();
-        block.externalB = &model.getExternalTempBufferB();
-        block.temperatureA = &model.getCudaTempBufferA();
-        block.temperatureB = &model.getCudaTempBufferB();
-
-        block.gatherOffsets.push_back(0);
-        for (uint32_t c = 0; c < cellCount; ++c) {
-            if (vemMeshCache.cells[c].ownerModelId != runtimeModelId) continue;
-            if (fragmentToModelLocalNode[c] == UINT32_MAX) {
-                std::cerr << "[HeatDomainRuntime] invalid solid fragment mapping for VEM cell " << c << '\n';
-                return false;
-            }
-            const uint32_t localNode = fragmentToModelLocalNode[c];
-            block.gatherSolverNodeIds.push_back(c);
-            block.gatherLocalNodeIds.push_back(localNode);
-            block.gatherWeights.push_back(1.0f);
-            block.gatherOffsets.push_back(static_cast<uint32_t>(block.gatherLocalNodeIds.size()));
-            block.scatterLocalNodeIds.push_back(localNode);
-            block.scatterSolverNodeIds.push_back(c);
-        }
-        if (!block.gatherSolverNodeIds.empty()) {
-            solverTemperatureNodes.push_back(std::move(block));
-        }
-    }
-
-    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
-        HeatGlobalSolver::TemperatureNodes fluidBlock{};
-        fluidBlock.externalA = &fluidRuntime->getExternalTempBufferA();
-        fluidBlock.externalB = &fluidRuntime->getExternalTempBufferB();
-        fluidBlock.temperatureA = &fluidRuntime->getCudaTempBufferA();
-        fluidBlock.temperatureB = &fluidRuntime->getCudaTempBufferB();
-
-        fluidBlock.gatherOffsets.push_back(0);
-        uint32_t localFluidIdx = 0;
-        for (uint32_t fragment = 0; fragment < cellCount; ++fragment) {
-            if (vemMeshCache.cells[fragment].ownerModelId != UINT32_MAX) continue;
-            localGlobalFragmentToFluidNode[fragment] = localFluidIdx;
-            localFluidNodeToGlobalFragment.push_back(fragment);
-            ++localFluidIdx;
-        }
-        for (uint32_t c = 0; c < cellCount; ++c) {
-            if (vemMeshCache.cells[c].ownerModelId != UINT32_MAX) continue;
-            if (localGlobalFragmentToFluidNode[c] == UINT32_MAX) {
-                std::cerr << "[HeatDomainRuntime] fluid cells must remain one-to-one with RVD fragments\n";
-                return false;
-            }
-            const uint32_t localNode = localGlobalFragmentToFluidNode[c];
-            fluidBlock.gatherSolverNodeIds.push_back(c);
-            fluidBlock.gatherLocalNodeIds.push_back(localNode);
-            fluidBlock.gatherWeights.push_back(1.0f);
-            fluidBlock.gatherOffsets.push_back(static_cast<uint32_t>(fluidBlock.gatherLocalNodeIds.size()));
-            fluidBlock.scatterLocalNodeIds.push_back(localNode);
-            fluidBlock.scatterSolverNodeIds.push_back(c);
-        }
-        if (!fluidBlock.gatherSolverNodeIds.empty()) {
-            solverTemperatureNodes.push_back(std::move(fluidBlock));
-        }
-    }
-
-    fluidNodeToGlobalFragment = std::move(localFluidNodeToGlobalFragment);
-    globalFragmentToFluidNode = std::move(localGlobalFragmentToFluidNode);
-
-    if (solverTemperatureNodes.empty()) {
-    cudaReadyCounter = 0;
-    vulkanReleaseCounter = 0;
-    pendingCudaReadyValue = 0;
-    completedCudaReadyValue = 0;
-    pendingSolveReleaseValue = 0;
-    lastReaderReleaseValue[0] = 0;
-    lastReaderReleaseValue[1] = 0;
-        globalSolveInFlight = false;
-        globalTopologyDirtyFlag = false;
-        globalValuesDirtyFlag = false;
+    if (!ensureTemperatureState(vulkanDevice, cellCount)) {
+        std::cerr << "[HeatDomainRuntime] unified temperature state unavailable\n";
         clearGlobalSynchronization();
-        return true;
+        return false;
     }
 
     globalSolver = std::make_unique<HeatGlobalSolver>();
     globalSolver->setSolverParameters(solverMaxIterations, solverConvergenceTolerance);
     if (!globalSolver->initialize(
             vulkanDevice, traceSystem, cellCapacityOverDt, cellSourceAdditions,
-            solverTemperatureNodes, fixedCellTemperatures)) {
+            cudaTempBufferA.getPointer(), cudaTempBufferB.getPointer(),
+            fixedCellTemperatures)) {
         globalSolver.reset();
         clearGlobalSynchronization();
         return false;
@@ -595,7 +577,10 @@ bool HeatDomainRuntime::updateGlobalValues(
     if (!globalSolver) {
         return false;
     }
-    waitGlobalSolveIdle();
+    if (!waitGlobalSolveIdle()) {
+        std::cerr << "[HeatDomainRuntime] updateGlobalValues: failed to wait for solve idle\n";
+        return false;
+    }
 
     std::vector<float> cellConductivity;
     std::vector<float> cellCapacityOverDt;
@@ -703,23 +688,22 @@ bool HeatDomainRuntime::launchGlobalSolve(bool sourceIsA) {
     return true;
 }
 
-bool HeatDomainRuntime::pollGlobalSolve(bool& completedDestinationIsA) {
+HeatGlobalSolver::SolvePollResult HeatDomainRuntime::pollGlobalSolve(
+    bool& completedDestinationIsA) {
     if (!globalSolveInFlight || !globalSolver) {
-        return false;
+        return HeatGlobalSolver::SolvePollResult::Pending;
     }
     const auto result = globalSolver->poll();
     if (result == HeatGlobalSolver::SolvePollResult::Complete) {
         globalSolveInFlight = false;
         completedDestinationIsA = pendingDestinationIsA;
-        // Capture completion value for render wait
         completedCudaReadyValue = pendingCudaReadyValue;
-        return true;
+        return result;
     }
     if (result == HeatGlobalSolver::SolvePollResult::Failed) {
         globalSolveInFlight = false;
-        return false;
     }
-    return false;
+    return result;
 }
 
 void HeatDomainRuntime::prepareGlobalRenderSynchronization(bool newSolveCompleted) {
@@ -787,97 +771,135 @@ void HeatDomainRuntime::recordAdvectionCopy(VkCommandBuffer commandBuffer) {
     }
 }
 
-void HeatDomainRuntime::resetTemperatures(
+bool HeatDomainRuntime::resetTemperatures(
     HeatFluidRuntime* fluidRuntime,
     MemoryAllocator& memoryAllocator,
     CommandPool& transferCommandPool) {
-    for (const auto& [runtimeModelId, heatModel] : activeModels) {
-        (void)runtimeModelId;
-        if (!heatModel) continue;
-        const float resetTemperatureC = heatModel->hasPrescribedTemperature()
-            ? heatModel->getPrescribedTemperatureC()
-            : heatModel->getInitialTemperatureC();
-        const uint32_t nodeCount = heatModel->getSimNodeCount();
-        if (nodeCount == 0) continue;
-        const VkDeviceSize bufferSize = nodeCount * sizeof(float);
-        std::vector<float> temps(nodeCount, resetTemperatureC);
-        VkBuffer stagingBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stagingOffset = 0;
-        void* stagingMapped = nullptr;
-        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) != VK_SUCCESS || !stagingMapped) {
+    if (!hasGlobalDomainFlag || cellCount == 0 ||
+        size_t(cellCount) != vemMeshCache.cells.size() ||
+        !tempBufferA.isValid() || !tempBufferB.isValid()) {
+        std::cerr << "[HeatDomainRuntime] resetTemperatures: unified temperature state unavailable\n";
+        return false;
+    }
+
+    const float fluidResetTemperatureC = fluidRuntime
+        ? fluidRuntime->getInitialTemperatureC()
+        : HeatSimDefaults::ambientTemperatureC;
+    std::vector<float> temperatures(cellCount, fluidResetTemperatureC);
+    for (uint32_t c = 0; c < cellCount; ++c) {
+        const uint32_t ownerModelId = vemMeshCache.cells[c].ownerModelId;
+        if (ownerModelId == UINT32_MAX) {
             continue;
         }
-        std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
-        VkCommandBuffer cmd = transferCommandPool.beginCommands();
-        if (cmd != VK_NULL_HANDLE) {
-            VkBufferCopy regionA{};
-            regionA.srcOffset = stagingOffset;
-            regionA.dstOffset = 0;
-            regionA.size = bufferSize;
-            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferA(), 1, &regionA);
-            VkBufferCopy regionB{};
-            regionB.srcOffset = stagingOffset;
-            regionB.dstOffset = 0;
-            regionB.size = bufferSize;
-            vkCmdCopyBuffer(cmd, stagingBuffer, heatModel->getTempBufferB(), 1, &regionB);
-            transferCommandPool.endCommands(cmd);
+        const auto it = activeModels.find(ownerModelId);
+        if (it == activeModels.end() || !it->second) {
+            std::cerr << "[HeatDomainRuntime] resetTemperatures: missing model "
+                      << ownerModelId << " for cell " << c << "\n";
+            return false;
         }
-        memoryAllocator.free(stagingBuffer, stagingOffset);
+        temperatures[c] = it->second->hasPrescribedTemperature()
+            ? it->second->getPrescribedTemperatureC()
+            : it->second->getInitialTemperatureC();
     }
 
-    if (fluidRuntime && fluidRuntime->getNodeCount() > 0) {
-        const float resetTemperatureC = fluidRuntime->getInitialTemperatureC();
-        const uint32_t nodeCount = fluidRuntime->getNodeCount();
-        const VkDeviceSize bufferSize = nodeCount * sizeof(float);
-        std::vector<float> temps(nodeCount, resetTemperatureC);
-        VkBuffer stagingBuffer = VK_NULL_HANDLE;
-        VkDeviceSize stagingOffset = 0;
-        void* stagingMapped = nullptr;
-        if (createStagingBuffer(memoryAllocator, bufferSize, stagingBuffer, stagingOffset, &stagingMapped) == VK_SUCCESS && stagingMapped) {
-            std::memcpy(stagingMapped, temps.data(), static_cast<size_t>(bufferSize));
-            VkCommandBuffer cmd = transferCommandPool.beginCommands();
-            if (cmd != VK_NULL_HANDLE) {
-                VkBufferCopy regionA{};
-                regionA.srcOffset = stagingOffset;
-                regionA.dstOffset = 0;
-                regionA.size = bufferSize;
-                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferA(), 1, &regionA);
-                VkBufferCopy regionB{};
-                regionB.srcOffset = stagingOffset;
-                regionB.dstOffset = 0;
-                regionB.size = bufferSize;
-                vkCmdCopyBuffer(cmd, stagingBuffer, fluidRuntime->getTempBufferB(), 1, &regionB);
-                transferCommandPool.endCommands(cmd);
-            }
-            memoryAllocator.free(stagingBuffer, stagingOffset);
-        }
+    const VkDeviceSize bufferSize =
+        static_cast<VkDeviceSize>(cellCount) * sizeof(float);
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VkDeviceSize stagingOffset = 0;
+    void* stagingMapped = nullptr;
+    if (createStagingBuffer(
+            memoryAllocator, bufferSize, stagingBuffer, stagingOffset,
+            &stagingMapped) != VK_SUCCESS || !stagingMapped) {
+        std::cerr << "[HeatDomainRuntime] resetTemperatures: staging allocation failed\n";
+        return false;
     }
+    std::memcpy(stagingMapped, temperatures.data(),
+                static_cast<size_t>(bufferSize));
+
+    VkCommandBuffer cmd = transferCommandPool.beginCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        memoryAllocator.free(stagingBuffer, stagingOffset);
+        return false;
+    }
+    VkBufferCopy regionA{};
+    regionA.srcOffset = stagingOffset;
+    regionA.dstOffset = 0;
+    regionA.size = bufferSize;
+    vkCmdCopyBuffer(cmd, stagingBuffer, tempBufferA.getBuffer(), 1, &regionA);
+    VkBufferCopy regionB{};
+    regionB.srcOffset = stagingOffset;
+    regionB.dstOffset = 0;
+    regionB.size = bufferSize;
+    vkCmdCopyBuffer(cmd, stagingBuffer, tempBufferB.getBuffer(), 1, &regionB);
+
+    VkBufferMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.buffer = tempBufferA.getBuffer();
+    barrier.offset = 0;
+    barrier.size = bufferSize;
+    VkBufferMemoryBarrier barrierB = barrier;
+    barrierB.buffer = tempBufferB.getBuffer();
+    VkBufferMemoryBarrier barriers[2] = {barrier, barrierB};
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        2, barriers,
+        0, nullptr);
+
+    if (!transferCommandPool.endCommands(cmd)) {
+        memoryAllocator.free(stagingBuffer, stagingOffset);
+        std::cerr << "[HeatDomainRuntime] resetTemperatures: transfer submission failed\n";
+        return false;
+    }
+    memoryAllocator.free(stagingBuffer, stagingOffset);
+    return true;
 }
 
-void HeatDomainRuntime::waitGlobalSolveIdle() {
+bool HeatDomainRuntime::waitGlobalSolveIdle() {
     if (globalSolver) {
-        globalSolver->waitIdle();
+        if (!globalSolver->waitIdle()) {
+            std::cerr << "[HeatDomainRuntime] failed to wait for heat solve idle\n";
+            return false;
+        }
     }
     globalSolveInFlight = false;
+    return true;
 }
 
-void HeatDomainRuntime::releasePendingSolveWaitOnHost() {
-    if (!globalSolver || pendingSolveReleaseValue == 0 || vulkanDeviceHandle == VK_NULL_HANDLE) {
-        return;
+bool HeatDomainRuntime::releasePendingSolveWaitOnHost() {
+    if (!globalSolver || pendingSolveReleaseValue == 0) {
+        return true;
+    }
+    if (vulkanDeviceHandle == VK_NULL_HANDLE) {
+        std::cerr << "[HeatDomainRuntime] cannot release pending solve wait without a Vulkan device\n";
+        return false;
     }
 
     const VkSemaphore semaphore = globalSolver->getVulkanReleaseSemaphore();
     uint64_t current = 0;
-    if (semaphore != VK_NULL_HANDLE &&
-        vkGetSemaphoreCounterValue(vulkanDeviceHandle, semaphore, &current) == VK_SUCCESS &&
-        current < pendingSolveReleaseValue) {
+    if (semaphore == VK_NULL_HANDLE ||
+        vkGetSemaphoreCounterValue(vulkanDeviceHandle, semaphore, &current) != VK_SUCCESS) {
+        std::cerr << "[HeatDomainRuntime] failed to query pending solve release semaphore\n";
+        return false;
+    }
+    if (current < pendingSolveReleaseValue) {
         VkSemaphoreSignalInfo signalInfo{};
         signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
         signalInfo.semaphore = semaphore;
         signalInfo.value = pendingSolveReleaseValue;
-        vkSignalSemaphore(vulkanDeviceHandle, &signalInfo);
+        const VkResult signalResult = vkSignalSemaphore(vulkanDeviceHandle, &signalInfo);
+        if (signalResult != VK_SUCCESS) {
+            std::cerr << "[HeatDomainRuntime] failed to signal pending solve release semaphore VkResult=" << static_cast<int>(signalResult) << "\n";
+            return false;
+        }
     }
     pendingSolveReleaseValue = 0;
+    return true;
 }
 
 

@@ -328,6 +328,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="runtime\SubselectionDisplayController.cpp" />
     <ClCompile Include="runtime\TimelineController.cpp" />
     <ClCompile Include="runtime\TimelineRuntime.cpp" />
+    <ClCompile Include="runtime\SimulationHistory.cpp" />
     <ClCompile Include="runtime\ViewportEditController.cpp" />
     <ClCompile Include="runtime\RuntimeRenderController.cpp" />
     <ClCompile Include="simgraph\SimGraphRuntime.cpp" />
@@ -448,7 +449,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="voronoi\VoronoiRuntime.cpp" />
     <ClCompile Include="voronoi\VoronoiSystemComputeController.cpp" />
     <ClCompile Include="heat\HeatDomainRuntime.cpp" />
-    <ClCompile Include="heat\HeatPlaybackRuntime.cpp" />
     <ClCompile Include="heat\HeatSystemPlayback.cpp" />
     <ClCompile Include="cfd\CFDSystemPlayback.cpp" />
     <ClCompile Include="heat\HeatSystemSurfaceStage.cpp" />
@@ -814,6 +814,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="runtime\SubselectionDisplayController.hpp" />
     <ClInclude Include="runtime\TimelineController.hpp" />
     <ClInclude Include="runtime\TimelineRuntime.hpp" />
+    <ClInclude Include="runtime\SimulationHistory.hpp" />
     <ClInclude Include="runtime\ViewportEditController.hpp" />
     <ClInclude Include="runtime\RuntimeRenderController.hpp" />
     <ClInclude Include="simgraph\SimGraphRuntime.hpp" />
@@ -893,7 +894,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="cfd\CFDSystem.hpp" />
     <ClInclude Include="cfd\CFDStreamlineStage.hpp" />
     <ClInclude Include="cfd\CFDSystemComputeController.hpp" />
-    <ClInclude Include="heat\HeatPlaybackRuntime.hpp" />
     <ClInclude Include="heat\HeatSystemSurfaceStage.hpp" />
     <ClInclude Include="libs\tinyexr\tinyexr.h" />
     <ClInclude Include="scene\IBLSystem.hpp" />

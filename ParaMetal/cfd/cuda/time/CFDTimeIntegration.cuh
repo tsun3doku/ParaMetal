@@ -2,7 +2,11 @@
 
 #include <cstdint>
 
-namespace cfd::timeIntegration {
+namespace cfd {
+
+inline constexpr float ViscousCfl = 0.75f;
+
+namespace timeIntegration {
 
 enum class TimeIntegrationScheme : uint8_t {
     RK35 = 0,
@@ -10,4 +14,5 @@ enum class TimeIntegrationScheme : uint8_t {
     SSPRK43 = 2
 };
 
-} // namespace cfd::timeIntegration
+} // namespace timeIntegration
+} // namespace cfd

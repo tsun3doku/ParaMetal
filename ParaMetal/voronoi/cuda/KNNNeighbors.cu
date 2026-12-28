@@ -2,6 +2,8 @@
 
 #include "KNNNeighbors.cuh"
 
+#include <cub/device/device_scan.cuh>
+
 #include "../../cuda/CudaEvent.cuh"
 #include "../../cuda/CudaVulkanDevice.hpp"
 #include "../../vulkan/VulkanDevice.hpp"
@@ -19,6 +21,37 @@ constexpr double TargetOccupancy = 3.1;
 
 template <class T> using DeviceBuffer = cudaUtils::CudaBuffer<T>;
 constexpr auto cudaOk = cudaUtils::cudaCheck;
+
+static __global__ void countSeedCellsKernel(
+    const float4* seeds, uint32_t seedCount, DeviceGrid grid,
+    uint32_t* cellCounts) {
+  const uint32_t seed = blockIdx.x * blockDim.x + threadIdx.x;
+  if (seed >= seedCount) return;
+  const float4 point = seeds[seed];
+  const int3 index = cellIndexOf(make_double3(point.x, point.y, point.z), grid);
+  atomicAdd(cellCounts + linearCell(index.x, index.y, index.z, grid), 1u);
+}
+
+static __global__ void initializeLastCellOffsetKernel(
+    uint32_t cellCount, uint32_t seedCount, uint32_t* cellStart) {
+  if (blockIdx.x == 0u && threadIdx.x == 0u) cellStart[cellCount] = seedCount;
+}
+
+static __global__ void scatterSeedCellsKernel(
+    const float4* seeds, uint32_t seedCount, DeviceGrid grid,
+    const uint32_t* cellStart, uint32_t* cellCursor,
+    BucketEntry* bucketEntries) {
+  const uint32_t seed = blockIdx.x * blockDim.x + threadIdx.x;
+  if (seed >= seedCount) return;
+  const float4 point = seeds[seed];
+  const int3 index = cellIndexOf(make_double3(point.x, point.y, point.z), grid);
+  const uint32_t cell = linearCell(index.x, index.y, index.z, grid);
+  const uint32_t slot = cellStart[cell] + atomicAdd(cellCursor + cell, 1u);
+  BucketEntry entry{};
+  entry.position = point;
+  entry.id = seed;
+  bucketEntries[slot] = entry;
+}
 
 struct HostAabb {
   double minx, miny, minz, maxx, maxy, maxz;
@@ -76,10 +109,8 @@ static bool computeGrid(const HostAabb &aabb, uint32_t seedCount,
 
 static bool launchKnnChunks(const DeviceKnn &knn, uint32_t *neighbors,
                             double *distanceHeap, uint32_t *searchFailure,
-                            const uint32_t *queryIds, uint32_t queryCount,
-                            uint32_t neighborCount, uint32_t chunkSize,
-                            uint32_t outputStride, bool scatterBySeedId,
-                            cudaStream_t stream) {
+                            uint32_t queryCount, uint32_t neighborCount,
+                            uint32_t chunkSize, cudaStream_t stream) {
   if (queryCount == 0)
     return true;
 
@@ -95,13 +126,9 @@ static bool launchKnnChunks(const DeviceKnn &knn, uint32_t *neighbors,
       return false;
 
     const uint32_t blocks = (chunkCount + KNNBlockSize - 1) / KNNBlockSize;
-    uint32_t outputBase = begin;
-    if (scatterBySeedId)
-      outputBase = 0;
     knnKernel<<<blocks, KNNBlockSize, 0, stream>>>(
         knn, neighbors, distanceHeap, neighborCount, searchFailure,
-        queryIds + begin, chunkCount, outputBase, outputStride,
-        scatterBySeedId);
+        chunkCount, begin);
 
     if (!cudaOk(cudaGetLastError(), "launch KNN kernel") ||
         !chunkEnd.record(stream) || !chunkEnd.synchronize())
@@ -161,13 +188,9 @@ void KNNNeighbors::Implementation::cleanup() {
     cudaSetDevice(cudaDeviceOrdinal);
   }
   seeds.reset();
-  neighbors.reset();
   distanceHeap.reset();
   bucketEntries.reset();
   cellStart.reset();
-  cellOffsets.reset();
-  cellOffsetDistances.reset();
-  prefixBuffer.reset();
   searchFailure.reset();
   if (stream) {
     cudaStreamDestroy(stream);
@@ -176,8 +199,6 @@ void KNNNeighbors::Implementation::cleanup() {
   cudaDeviceOrdinal = -1;
   initialized = false;
   seedCountValue = 0;
-  neighborStrideValue = 0;
-  cellOffsetCount = 0;
 }
 
 bool KNNNeighbors::Implementation::buildSpatialIndex(
@@ -187,7 +208,6 @@ bool KNNNeighbors::Implementation::buildSpatialIndex(
     return false;
 
   seedCountValue = uint32_t(seedsIn.size());
-  neighborStrideValue = 0;
   HostAabb aabb{};
   if (!computeAabb(seedsIn, aabb)) {
     std::cerr << "[KNN] non-finite seed in input" << std::endl;
@@ -212,8 +232,7 @@ bool KNNNeighbors::Implementation::buildSpatialIndex(
     return false;
 
   const bool ok =
-      buildGrid(seedsIn) &&
-      buildCellOffsets() &&
+      buildGrid() &&
       cudaOk(
           cudaStreamSynchronize(stream),
           "synchronize KNN spatial index build");
@@ -221,172 +240,64 @@ bool KNNNeighbors::Implementation::buildSpatialIndex(
   return ok;
 }
 
-bool KNNNeighbors::Implementation::buildCellOffsets() {
-  const int maximumRing =
-      std::max({grid.gridDim.x, grid.gridDim.y, grid.gridDim.z});
-  if (maximumRing <= 0)
-    return false;
+bool KNNNeighbors::Implementation::buildGrid() {
+  DeviceBuffer<uint32_t> cellCounts, cellCursor;
+  DeviceBuffer<uint8_t> scanScratch;
+  if (!cellCounts.allocate(grid.totalCells) || !cellCursor.allocate(grid.totalCells) ||
+      !cudaOk(cudaMemsetAsync(cellCounts.get(), 0,
+              size_t(grid.totalCells) * sizeof(uint32_t), stream),
+              "clear KNN grid histogram") ||
+      !cudaOk(cudaMemsetAsync(cellCursor.get(), 0,
+              size_t(grid.totalCells) * sizeof(uint32_t), stream),
+              "clear KNN grid cursors")) return false;
 
-  std::vector<int3> offsets;
-  std::vector<double> distances;
-  offsets.push_back(make_int3(0, 0, 0));
-  distances.push_back(0.0);
-  for (int ring = 1; ring < maximumRing; ++ring) {
-    const double conservativeCellWidth =
-        std::nextafter(1.0 / double(grid.invCellWidth), 0.0);
-    const double separation = std::max(
-        0.0, std::nextafter((double(ring) - 1.0) * conservativeCellWidth, 0.0));
-    const double lowerBound =
-        separation > 0.0 ? std::nextafter(separation * separation, 0.0) : 0.0;
-    for (int z = -ring; z <= ring; ++z) {
-      for (int y = -ring; y <= ring; ++y) {
-        for (int x = -ring; x <= ring; ++x) {
-          if (std::max({std::abs(x), std::abs(y), std::abs(z)}) != ring)
-            continue;
-          offsets.push_back(make_int3(x, y, z));
-          distances.push_back(lowerBound);
-        }
-      }
-    }
-  }
-
-  if (!cellOffsets.allocate(offsets.size()) ||
-      !cellOffsetDistances.allocate(distances.size()) ||
-      !cellOffsets.uploadAsync(offsets.data(), offsets.size(), stream) ||
-      !cellOffsetDistances.uploadAsync(distances.data(), distances.size(),
-                                       stream) ||
-      !cudaOk(cudaStreamSynchronize(stream),
-              "synchronize KNN cell offset uploads"))
-    return false;
-  cellOffsetCount = uint32_t(offsets.size());
-  return true;
-}
-
-bool KNNNeighbors::Implementation::buildGrid(
-    const std::vector<glm::vec4> &seedsIn) {
-  std::vector<uint32_t> hostCounts(grid.totalCells, 0u);
-  std::vector<uint32_t> hostCellIds(seedCountValue);
-
-  for (uint32_t seed = 0; seed < seedCountValue; ++seed) {
-    const glm::vec4 &point = seedsIn[seed];
-    const int3 cellIndex =
-        cellIndexOf(make_double3(point.x, point.y, point.z), grid);
-    const uint32_t cell =
-        linearCell(cellIndex.x, cellIndex.y, cellIndex.z, grid);
-
-    hostCellIds[seed] = cell;
-
-    ++hostCounts[cell];
-  }
-
-  std::vector<uint32_t> hostStarts(size_t(grid.totalCells) + 1u, 0u);
-  for (uint32_t cell = 0; cell < grid.totalCells; ++cell) {
-    hostStarts[cell + 1] = hostStarts[cell] + hostCounts[cell];
-  }
-  if (hostStarts.back() != seedCountValue) {
-    std::cerr << "[KNN] grid histogram lost seeds: " << hostStarts.back() << "/"
-              << seedCountValue << std::endl;
-    return false;
-  }
-
-  std::vector<uint32_t> hostCursor(hostStarts.begin(), hostStarts.end() - 1);
-  std::vector<BucketEntry> hostEntries(seedCountValue);
-  for (uint32_t seed = 0; seed < seedCountValue; ++seed) {
-    BucketEntry entry{};
-    entry.position = make_float4(seedsIn[seed].x, seedsIn[seed].y,
-                                 seedsIn[seed].z, 0.0f);
-    entry.id = seed;
-    hostEntries[hostCursor[hostCellIds[seed]]++] = entry;
-  }
-
-  if (!cellStart.uploadAsync(hostStarts.data(), hostStarts.size(), stream) ||
-      !bucketEntries.uploadAsync(hostEntries.data(), hostEntries.size(),
-                                 stream) ||
-      !cudaOk(cudaStreamSynchronize(stream), "synchronize KNN grid uploads"))
-    return false;
-  return true;
+  countSeedCellsKernel<<<(seedCountValue + 255u) / 256u, 256u, 0u, stream>>>(
+      seeds.get(), seedCountValue, grid, cellCounts.get());
+  if (!cudaOk(cudaGetLastError(), "launch KNN grid histogram")) return false;
+  size_t scratchBytes = 0u;
+  if (!cudaOk(cub::DeviceScan::ExclusiveSum(
+          nullptr, scratchBytes, cellCounts.get(), cellStart.get(),
+          int(grid.totalCells), stream), "size KNN grid scan") ||
+      !scanScratch.allocate(scratchBytes) ||
+      !cudaOk(cub::DeviceScan::ExclusiveSum(
+          scanScratch.get(), scratchBytes, cellCounts.get(), cellStart.get(),
+          int(grid.totalCells), stream), "scan KNN grid histogram")) return false;
+  initializeLastCellOffsetKernel<<<1u, 1u, 0u, stream>>>(
+      grid.totalCells, seedCountValue, cellStart.get());
+  if (!cudaOk(cudaGetLastError(), "publish KNN terminal cell offset")) return false;
+  scatterSeedCellsKernel<<<(seedCountValue + 255u) / 256u, 256u, 0u, stream>>>(
+      seeds.get(), seedCountValue, grid, cellStart.get(), cellCursor.get(),
+      bucketEntries.get());
+  return cudaOk(cudaGetLastError(), "scatter KNN grid buckets");
 }
 
 DeviceKnn KNNNeighbors::Implementation::makeDeviceKnn() const {
   return {seeds.get(),       seedCountValue,
           cellStart.get(),   bucketEntries.get(),
-          cellOffsets.get(), cellOffsetDistances.get(),
-          cellOffsetCount,   grid};
+          grid};
 }
 
-bool KNNNeighbors::Implementation::buildNeighbors(
-    uint32_t k, const std::vector<uint32_t> &queryIds) {
-  if (!initialized || seedCountValue == 0 || queryIds.empty() || k == 0 ||
-      k >= seedCountValue)
+bool KNNNeighbors::Implementation::buildNeighbors(uint32_t k,
+                                                   uint32_t* output) {
+  if (!initialized || seedCountValue == 0u || k == 0u || k >= seedCountValue)
     return false;
-  for (uint32_t queryId : queryIds) {
-    if (queryId >= seedCountValue)
-      return false;
-  }
+  if (output == nullptr ||
+      !distanceHeap.allocate(size_t(std::min(seedCountValue, 8192u)) * k) ||
+      !searchFailure.allocate(1u) ||
+      !cudaOk(cudaMemsetAsync(searchFailure.get(), 0, sizeof(uint32_t), stream),
+              "clear KNN search status")) return false;
 
-  neighborStrideValue = k;
-  if (!neighbors.allocate(size_t(seedCountValue) * neighborStrideValue) ||
-      !distanceHeap.allocate(
-          size_t(std::min<uint32_t>(uint32_t(queryIds.size()), 8192u)) * k) ||
-      !searchFailure.allocate(1))
-    return false;
-
-  if (!cudaOk(cudaMemsetAsync(neighbors.get(), 0xff,
-                              size_t(seedCountValue) * neighborStrideValue *
-                                  sizeof(uint32_t),
-                              stream),
-              "clear KNN rows"))
-    return false;
-
-  const DeviceKnn knn = makeDeviceKnn();
-  DeviceBuffer<uint32_t> deviceQueryIds;
-  if (!deviceQueryIds.allocate(queryIds.size()) ||
-      !deviceQueryIds.uploadAsync(queryIds.data(), queryIds.size(), stream))
-    return false;
-  if (!cudaOk(cudaMemsetAsync(searchFailure.get(), 0, sizeof(uint32_t), stream),
-              "clear KNN search status"))
-    return false;
-
-  if (!launchKnnChunks(knn, neighbors.get(), distanceHeap.get(),
-                       searchFailure.get(), deviceQueryIds.get(),
-                       uint32_t(queryIds.size()), k, 8192, neighborStrideValue,
-                       true, stream))
-    return false;
-
-  uint32_t failed = 0;
+  if (!launchKnnChunks(makeDeviceKnn(), output, distanceHeap.get(),
+                       searchFailure.get(), seedCountValue, k, 8192u,
+                       stream)) return false;
+  uint32_t failed = 0u;
   if (!cudaOk(cudaMemcpy(&failed, searchFailure.get(), sizeof(failed),
-                         cudaMemcpyDeviceToHost),
-              "read KNN search status"))
-    return false;
-  if (failed != 0) {
-    std::cerr << "[KNN] exact shell search found too few neighbors"
-              << std::endl;
+                         cudaMemcpyDeviceToHost), "read KNN search status")) return false;
+  if (failed != 0u) {
+    std::cerr << "[KNN] exact shell search found too few neighbors" << std::endl;
     return false;
   }
   return true;
-}
-
-bool KNNNeighbors::Implementation::downloadPrefix(
-    uint32_t maxNeighbors, std::vector<uint32_t> &out) const {
-  if (!initialized || seedCountValue == 0 || maxNeighbors == 0 ||
-      maxNeighbors > neighborStrideValue)
-    return false;
-  out.assign(size_t(seedCountValue) * maxNeighbors, InvalidNeighborId);
-  if (!prefixBuffer.allocate(size_t(seedCountValue) * maxNeighbors))
-    return false;
-
-  const uint32_t blocks = (seedCountValue + KNNBlockSize - 1) / KNNBlockSize;
-  gatherPrefixKernel<<<blocks, KNNBlockSize, 0, stream>>>(
-      neighbors.get(), seedCountValue, neighborStrideValue, maxNeighbors,
-      prefixBuffer.get());
-  return cudaOk(cudaGetLastError(), "launch KNN prefix gather") &&
-         cudaOk(cudaStreamSynchronize(stream),
-                "synchronize KNN prefix gather") &&
-         cudaOk(cudaMemcpy(out.data(), prefixBuffer.get(),
-                           size_t(seedCountValue) * maxNeighbors *
-                               sizeof(uint32_t),
-                           cudaMemcpyDeviceToHost),
-                "download KNN prefix");
 }
 
 uint32_t KNNNeighbors::Implementation::seedCount() const {
@@ -403,20 +314,18 @@ bool KNNNeighbors::initializeCuda(int ordinal) {
   return implementation ? implementation->setupDevice(ordinal) : false;
 }
 void KNNNeighbors::cleanup() { implementation->cleanup(); }
-bool KNNNeighbors::buildNeighbors(uint32_t k,
-                                  const std::vector<uint32_t> &queryIds) {
-  return implementation ? implementation->buildNeighbors(k, queryIds) : false;
+bool KNNNeighbors::buildNeighbors(uint32_t k, uint32_t* output) {
+  return implementation ? implementation->buildNeighbors(k, output) : false;
 }
 bool KNNNeighbors::buildSpatialIndex(const std::vector<glm::vec4> &seeds) {
   return implementation ? implementation->buildSpatialIndex(seeds) : false;
-}
-bool KNNNeighbors::downloadPrefix(uint32_t maxNeighbors,
-                                  std::vector<uint32_t> &out) const {
-  return implementation->downloadPrefix(maxNeighbors, out);
 }
 DeviceKnn KNNNeighbors::deviceKnn() const {
   return implementation ? implementation->makeDeviceKnn() : DeviceKnn{};
 }
 uint32_t KNNNeighbors::seedCount() const { return implementation->seedCount(); }
+int KNNNeighbors::cudaDeviceOrdinal() const {
+  return implementation ? implementation->deviceOrdinal() : -1;
+}
 
 } // namespace voronoi

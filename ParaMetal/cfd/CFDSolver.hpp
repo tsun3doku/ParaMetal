@@ -49,7 +49,6 @@ public:
         float* canonicalBoundaryFlux,
         uint32_t canonicalBoundaryFaceCount,
         float4* velocityGradients = nullptr);
-    bool bindReleaseSemaphore(cudaExternalSemaphore_t semaphore);
 
     bool initializeVelocity(const glm::vec3& initialVelocity);
     bool setBoundaryConditions(const DomainBoundaryConditions& conditions);
@@ -66,10 +65,7 @@ public:
     StepOutcome stepCfd(
         float kinematicViscosity,
         float macroDt,
-        float targetCourant = 0.5f,
-        uint64_t releaseWaitValue = 0);
-
-    bool waitForRelease(uint64_t value);
+        float targetCourant = 0.5f);
     int getCudaDevice() const { return cudaDevice; }
     cudaStream_t stream() const { return flowStream; }
     bool hasFailed() const { return failed; }
@@ -147,7 +143,6 @@ private:
     bool buildCompatiblePressureOperator(const CFDRuntime& runtime, cudaStream_t stream);
     bool buildCompatiblePressureGraph();
     bool buildViscousRates(const CFDRuntime& runtime, cudaStream_t stream);
-    bool auditViscousOperator(const CFDRuntime& runtime, cudaStream_t stream);
     bool evaluateMomentum(const glm::vec4* velocity, const float* faceFlux, glm::vec4* residual, float viscosity, cudaStream_t stream);
     bool buildVelocityFaceFlux(const glm::vec4* velocity, float* faceFlux, cudaStream_t stream);
     bool prepareCompatibleVelocityProjection(const glm::vec4* velocity, cudaStream_t stream);
@@ -190,7 +185,6 @@ private:
     uint32_t externalCanonicalFaceCount = 0u;
     float* externalCanonicalBoundaryFlux = nullptr;
     uint32_t externalCanonicalBoundaryFaceCount = 0u;
-    cudaExternalSemaphore_t releaseSemaphore = nullptr;
 
     static constexpr uint32_t MaxCfdSubsteps = 1024u;
     cudaGraphExec_t macrostepExec = nullptr;

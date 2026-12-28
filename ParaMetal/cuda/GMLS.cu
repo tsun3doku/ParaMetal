@@ -450,6 +450,7 @@ __global__ void computeWeightsKernel(
     const double* __restrict__ targetKernelRadii,
     const uint32_t* __restrict__ supportOffsets,
     const uint32_t* __restrict__ supportSampleIndices,
+    const uint32_t* __restrict__ outputSampleIndexMap,
     uint32_t supportCount,
     uint32_t targetCount,
     uint32_t sampleCount,
@@ -761,11 +762,14 @@ __global__ void computeWeightsKernel(
                     return;
                 }
                 effectiveStoredWeight = double(storedWeight);
-                valueWeights[supportIndex].cellIndex = sampleIndex;
+                const uint32_t mappedIndex = outputSampleIndexMap
+                    ? outputSampleIndexMap[sampleIndex]
+                    : sampleIndex;
+                valueWeights[supportIndex].cellIndex = mappedIndex;
                 valueWeights[supportIndex].weight = storedWeight;
                 valueL1 += fabs(double(storedWeight));
                 if (options.computeGradients) {
-                    gradientWeights[supportIndex].cellIndex = sampleIndex;
+                    gradientWeights[supportIndex].cellIndex = mappedIndex;
                 }
             } else {
                 storedWeight = float(rawWeight * inverseRadius);
@@ -874,6 +878,7 @@ bool computeWeightsCuda(
         inputs.targetKernelRadii,
         inputs.supportOffsets,
         inputs.supportSampleIndices,
+        inputs.outputSampleIndexMap,
         inputs.supportCount,
         inputs.targetCount,
         inputs.sampleCount,

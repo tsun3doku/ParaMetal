@@ -1,7 +1,6 @@
 ﻿#include "HeatModelRuntime.hpp"
 
 #include "cuda/CudaVulkanDevice.hpp"
-#include "heat/HeatSystemPlayback.hpp"
 #include "util/GeometryUtils.hpp"
 #include "vulkan/CommandBufferManager.hpp"
 #include "vulkan/VulkanDevice.hpp"
@@ -111,44 +110,14 @@ bool HeatModelRuntime::allocateSurfaceBuffers(CommandPool& uploadPool) {
 void HeatModelRuntime::cleanup() {
     clearSurfaceBuffers();
     clearGMLSSurfaceBuffers();
-    if (playback) {
-        playback->cleanup();
-        playback.reset();
-    }
 
     surfaceComputeSets.fill(VK_NULL_HANDLE);
     surfaceGradientComputeSets.fill(VK_NULL_HANDLE);
     surfaceHistoryComputeSets.fill(VK_NULL_HANDLE);
     surfaceGradientHistorySets.fill(VK_NULL_HANDLE);
 
-    cleanupSimulationBuffers();
+    simNodeCount = 0;
     initialized = false;
-}
-
-void HeatModelRuntime::cleanupPlayback() {
-    if (playback) {
-        playback->cleanup();
-        playback.reset();
-    }
-}
-
-bool HeatModelRuntime::initializePlayback(uint32_t frameCapacity) {
-    if (simNodeCount == 0 || frameCapacity == 0) return true;
-    if (!tempBufferA.isValid() || !tempBufferB.isValid()) return false;
-    if (!playback) {
-        playback = std::make_unique<HeatSystemPlayback>();
-    }
-    if (playback->isValid() &&
-        playback->getFrameCapacity() == frameCapacity &&
-        playback->getNodeCount() == simNodeCount) {
-        return true;
-    }
-    if (!playback->initialize(vulkanDevice, memoryAllocator, simNodeCount, frameCapacity)) {
-        playback->cleanup();
-        playback.reset();
-        return false;
-    }
-    return true;
 }
 
 bool HeatModelRuntime::allocateGMLSSurfaceBuffers(
@@ -219,6 +188,9 @@ bool HeatModelRuntime::updateAllDescriptors(
     VkDescriptorSetLayout surfaceLayout,
     VkDescriptorSetLayout gradientLayout,
     VkDescriptorPool surfacePool,
+    VkBuffer unifiedTempA,
+    VkBuffer unifiedTempB,
+    VkDeviceSize unifiedTempBytes,
     bool forceReallocate) {
     const size_t surfaceVertexCount = getSurfaceVertexCount();
     if (surfaceVertexCount == 0 ||
@@ -227,8 +199,9 @@ bool HeatModelRuntime::updateAllDescriptors(
         gmlsGradientWeightDevice() == nullptr ||
         surfaceBuffer == VK_NULL_HANDLE ||
         surfaceGradientBuffer == VK_NULL_HANDLE ||
-        !tempBufferA.isValid() ||
-        !tempBufferB.isValid() ||
+        unifiedTempA == VK_NULL_HANDLE ||
+        unifiedTempB == VK_NULL_HANDLE ||
+        unifiedTempBytes == 0 ||
         simNodeCount == 0) {
         return false;
     }
@@ -298,10 +271,11 @@ bool HeatModelRuntime::updateAllDescriptors(
     VkDescriptorBufferInfo gmlsGradientWeightInfo{
         gmlsGradientWeightBuffer.getBuffer(), 0,
         gmlsSurfaceGradientWeightCount * sizeof(gmls::GMLSGradientWeight)};
-    const std::array<VkBuffer, 2> tempBuffers{tempBufferA.getBuffer(), tempBufferB.getBuffer()};
+    const std::array<VkBuffer, 2> tempBuffers{unifiedTempA, unifiedTempB};
+    const VkDescriptorBufferInfo historyBufferInfo{unifiedTempA, 0, unifiedTempBytes};
 
     for (uint32_t pass = 0; pass < 2; ++pass) {
-        VkDescriptorBufferInfo nodeTempInfo{tempBuffers[pass], 0, simNodeCount * sizeof(float)};
+        VkDescriptorBufferInfo nodeTempInfo{tempBuffers[pass], 0, unifiedTempBytes};
         const VkDescriptorSet surfaceSet = surfaceComputeSets[pass];
         const VkDescriptorSet gradientSet = surfaceGradientComputeSets[pass];
         const std::array<VkWriteDescriptorSet, 4> sTempWrites{{
@@ -325,14 +299,16 @@ bool HeatModelRuntime::updateAllDescriptors(
     for (uint32_t pass = 0; pass < 2; ++pass) {
         const VkDescriptorSet historySet = surfaceHistoryComputeSets[pass];
         const VkDescriptorSet gradientHistorySet = surfaceGradientHistorySets[pass];
-        const std::array<VkWriteDescriptorSet, 3> hTempWrites{{
+        const std::array<VkWriteDescriptorSet, 4> hTempWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &historyBufferInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, historySet, 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsValueWeightInfo, nullptr}}};
         vkUpdateDescriptorSets(vulkanDevice.getDevice(),
             static_cast<uint32_t>(hTempWrites.size()), hTempWrites.data(), 0, nullptr);
 
-        const std::array<VkWriteDescriptorSet, 4> hGradWrites{{
+        const std::array<VkWriteDescriptorSet, 5> hGradWrites{{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &historyBufferInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &surfaceInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gradientInfo, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, gradientHistorySet, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gmlsStencilInfo, nullptr},
@@ -350,63 +326,27 @@ bool HeatModelRuntime::setVolumetricPowerDensity(float powerDensity) {
 }
 
 
-bool HeatModelRuntime::ensureSimulationBuffers(uint32_t nodeCount) {
-    if (this->simNodeCount == nodeCount && tempBufferA.isValid() && tempBufferB.isValid()) {
-        return true;
-    }
-
-    cleanupSimulationBuffers();
-    this->simNodeCount = nodeCount;
-
-    if (nodeCount == 0) return true;
-
-    const VkDeviceSize byteSize = nodeCount * sizeof(float);
-    const VkBufferUsageFlags usage =
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    if (!tempBufferA.initialize(vulkanDevice, byteSize, usage)) {
-        std::cerr << "[HeatSystem] ensureSimulationBuffers FAILED: tempBufferA.initialize"
-                  << " nodeCount=" << nodeCount << " byteSize=" << byteSize << std::endl;
-        return false;
-    }
-    if (!tempBufferB.initialize(vulkanDevice, byteSize, usage)) {
-        std::cerr << "[HeatSystem] ensureSimulationBuffers FAILED: tempBufferB.initialize"
-                  << " nodeCount=" << nodeCount << " byteSize=" << byteSize << std::endl;
-        return false;
-    }
-    return true;
-}
-
-void HeatModelRuntime::cleanupSimulationBuffers() {
-    cudaTempBufferA.cleanup();
-    cudaTempBufferB.cleanup();
-    tempBufferA.cleanup();
-    tempBufferB.cleanup();
-}
-
-void HeatModelRuntime::updateHistoryDescriptorOffset(uint32_t displayFrame, uint32_t currentFrame) {
-    const bool useB = (currentFrame % 2) == 1;
+void HeatModelRuntime::updateHistoryDescriptorBuffer(
+    VkBuffer buffer,
+    VkDeviceSize offset,
+    VkDeviceSize bufferRange,
+    uint32_t renderFrameSlot) {
+    const bool useB = (renderFrameSlot % 2) == 1;
     const VkDescriptorSet historySet = surfaceHistoryComputeSets[useB ? 1u : 0u];
     const VkDescriptorSet gradientSet = surfaceGradientHistorySets[useB ? 1u : 0u];
 
     if (historySet == VK_NULL_HANDLE ||
         gradientSet == VK_NULL_HANDLE ||
-        !playback || !playback->isValid() ||
-        simNodeCount == 0 ||
-        displayFrame >= playback->getRecordedFrameCount()) {
+        buffer == VK_NULL_HANDLE ||
+        bufferRange == 0 ||
+        simNodeCount == 0) {
         return;
     }
 
-    VkDeviceSize offset =
-        playback->getHistoryBufferOffset() +
-        static_cast<VkDeviceSize>(displayFrame) * playback->getFrameStride();
-    VkDeviceSize size = static_cast<VkDeviceSize>(simNodeCount) * sizeof(float);
-
     VkDescriptorBufferInfo bufferInfo{};
-    bufferInfo.buffer = playback->getHistoryBuffer();
+    bufferInfo.buffer = buffer;
     bufferInfo.offset = offset;
-    bufferInfo.range = size;
+    bufferInfo.range = bufferRange;
 
     VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

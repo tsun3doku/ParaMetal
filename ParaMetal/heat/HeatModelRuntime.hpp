@@ -14,7 +14,6 @@
 #include <vulkan/vulkan.h>
 #include <memory>
 
-class HeatSystemPlayback;
 class VulkanDevice;
 class MemoryAllocator;
 class CommandPool;
@@ -65,6 +64,9 @@ public:
         VkDescriptorSetLayout surfaceLayout,
         VkDescriptorSetLayout gradientLayout,
         VkDescriptorPool surfacePool,
+        VkBuffer unifiedTempA,
+        VkBuffer unifiedTempB,
+        VkDeviceSize unifiedTempBytes,
         bool forceReallocate = false);
 
     VkDescriptorSet getSurfaceComputeSet(bool isB) const {
@@ -84,17 +86,7 @@ public:
     const std::vector<glm::vec3>& getSurfaceNormals() const { return surfaceNormals; }
     const std::vector<uint32_t>& getSurfaceTriangleIndices() const { return surfaceTriangleIndices; }
 
-    bool initializePlayback(uint32_t frameCapacity);
-    void cleanupPlayback();
-    HeatSystemPlayback* getPlayback() const { return playback.get(); }
-
-    bool ensureSimulationBuffers(uint32_t nodeCount);
-    VkBuffer getTempBufferA() const { return tempBufferA.getBuffer(); }
-    VkBuffer getTempBufferB() const { return tempBufferB.getBuffer(); }
-    const VulkanExternalBuffer& getExternalTempBufferA() const { return tempBufferA; }
-    const VulkanExternalBuffer& getExternalTempBufferB() const { return tempBufferB; }
-    CudaExternalBuffer& getCudaTempBufferA() { return cudaTempBufferA; }
-    CudaExternalBuffer& getCudaTempBufferB() { return cudaTempBufferB; }
+    void setSimNodeCount(uint32_t nodeCount) { simNodeCount = nodeCount; }
     uint32_t getSimNodeCount() const { return simNodeCount; }
 
     VkBuffer getSurfaceBuffer() const { return surfaceBuffer; }
@@ -103,11 +95,13 @@ public:
     VkDeviceSize getSurfaceGradientBufferOffset() const { return surfaceGradientBufferOffset; }
 
     bool setVolumetricPowerDensity(float powerDensity);
-    void updateHistoryDescriptorOffset(uint32_t displayFrame, uint32_t currentFrame);
+    void updateHistoryDescriptorBuffer(
+        VkBuffer buffer,
+        VkDeviceSize offset,
+        VkDeviceSize bufferRange,
+        uint32_t renderFrameSlot);
 
 private:
-    void cleanupSimulationBuffers();
-
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
     std::vector<glm::vec3> surfacePositions;
@@ -135,10 +129,6 @@ private:
     std::array<VkDescriptorSet, 2> surfaceHistoryComputeSets{};
     std::array<VkDescriptorSet, 2> surfaceGradientHistorySets{};
 
-    VulkanExternalBuffer tempBufferA;
-    VulkanExternalBuffer tempBufferB;
-    CudaExternalBuffer cudaTempBufferA;
-    CudaExternalBuffer cudaTempBufferB;
     uint32_t simNodeCount = 0;
     VkBuffer surfaceBuffer = VK_NULL_HANDLE;
     VkDeviceSize surfaceBufferOffset = 0;
@@ -147,6 +137,4 @@ private:
     bool prescribedTemperatureEnabled = false;
     float prescribedTemperatureC = HeatSimDefaults::ambientTemperatureC;
     bool initialized = false;
-
-    std::unique_ptr<HeatSystemPlayback> playback;
 };

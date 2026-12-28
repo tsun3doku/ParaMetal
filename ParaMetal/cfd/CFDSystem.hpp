@@ -25,7 +25,12 @@ namespace cfd {
 
 class CFDSystem : public SimNode {
 public:
-    CFDSystem(VulkanDevice& vulkanDevice, MemoryAllocator& memoryAllocator, CommandPool& commandPool, uint32_t maxFramesInFlight);
+    CFDSystem(
+        VulkanDevice& vulkanDevice,
+        MemoryAllocator& memoryAllocator,
+        CommandPool& commandPool,
+        uint32_t maxFramesInFlight,
+        SimulationHistoryBudget& playbackBudget);
     ~CFDSystem() override;
 
     bool configure(
@@ -107,7 +112,14 @@ public:
     uint64_t peekPublicationRelease() const override { return cfdVulkanReleaseCounter + 1; }
     void commitPublicationRelease(uint64_t value) override { cfdVulkanReleaseCounter = value; }
     void setPublicationReleaseWait(uint64_t value) override { cfdReleaseWaitValue = value; }
-    void onComputeSubmitted() override { pendingSubmission = false; }
+    void onComputeSubmitted() override {
+        pendingSubmission = false;
+
+        if (displayCopyRecorded) {
+            displayDirty = false;
+            displayCopyRecorded = false;
+        }
+    }
 
     bool isInitialized() const { return initialized; }
 
@@ -118,7 +130,7 @@ public:
 private:
     void onEnteredInactive() override { cfdPublishedValue = 0; }
     bool createSyncObjects();
-    bool resetSimulationState(uint64_t releaseWaitValue);
+    bool resetSimulationState();
     bool createComputeCommandBuffers(uint32_t maxFramesInFlight);
     void cleanupSyncObjects();
     uint32_t computeTimelineFrameCount() const;
@@ -126,7 +138,10 @@ private:
     void updateDisplayFrameState(const SimTickContext& context);
     bool initializePlayback();
     bool waitForPublicationRelease(cudaStream_t stream);
-    bool publishDisplayState(cudaStream_t stream, bool displayChanged);
+    bool captureHistoryFrame(cudaStream_t stream);
+    bool updateStreamlines(cudaStream_t stream);
+    bool signalPublication(cudaStream_t stream);
+    void failCudaWork(const char* operation, bool playing);
 
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
@@ -165,6 +180,7 @@ private:
     bool lastReplayFromHistory = false;
     bool lastHistoryUnavailable = false;
     bool displayDirty = false;
+    bool displayCopyRecorded = false;
 
     std::vector<VkCommandBuffer> computeCommandBuffers;
 
@@ -180,6 +196,7 @@ private:
     uint64_t cfdReleaseWaitValue = 0;
 
     bool initialized = false;
+    bool cudaWorkFailed = false;
     bool pendingSubmission = false;
     uint32_t processedResetEpoch = 0;
 };

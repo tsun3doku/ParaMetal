@@ -265,13 +265,15 @@ void HeatFluidVolumeStage::recordCompute(
     VkBuffer fragmentIdGridBuffer,
     VkDeviceSize fragmentIdGridOffset,
     VkBuffer temperatureSourceBuffer,
-    VkDeviceSize temperatureSourceOffset)
+    VkDeviceSize temperatureSourceOffset,
+    VkDeviceSize temperatureSourceBytes)
 {
     if (!ready ||
         descriptorSets.empty() ||
         fragmentIdGridBuffer == VK_NULL_HANDLE ||
         fragmentToThermalNodeBuffer == VK_NULL_HANDLE ||
         temperatureSourceBuffer == VK_NULL_HANDLE ||
+        temperatureSourceBytes == 0 ||
         temperatureVolumeView == VK_NULL_HANDLE) {
         return;
     }
@@ -292,7 +294,7 @@ void HeatFluidVolumeStage::recordCompute(
     VkDescriptorBufferInfo tempInfo{};
     tempInfo.buffer = temperatureSourceBuffer;
     tempInfo.offset = temperatureSourceOffset;
-    tempInfo.range = VK_WHOLE_SIZE;
+    tempInfo.range = temperatureSourceBytes;
 
     VkDescriptorImageInfo imageInfo{};
     imageInfo.imageView = temperatureVolumeView;

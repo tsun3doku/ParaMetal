@@ -131,21 +131,6 @@ static __global__ void plannerGateKernel(
     cudaGraphSetConditional(handle, ok ? 1u : 0u);
 }
 
-static __global__ void substepSuccessGateKernel(
-    cudaGraphConditionalHandle handle,
-    const SubcycleTimestep* __restrict__ timestep,
-    const int* __restrict__ successFlag,
-    const uint32_t* __restrict__ pressureError,
-    const uint32_t* __restrict__ momentumError) {
-    if (threadIdx.x != 0) return;
-    const bool ok =
-        timestep != nullptr && timestep->status == SubcycleStatus::Ok &&
-        successFlag != nullptr && *successFlag != 0 &&
-        pressureError != nullptr && pressureError[0] == 0u &&
-        momentumError != nullptr && momentumError[0] == 0u;
-    cudaGraphSetConditional(handle, ok ? 1u : 0u);
-}
-
 static __global__ void advanceSubcycleStateKernel(
     float* __restrict__ remaining,
     uint32_t* __restrict__ iteration,
@@ -155,26 +140,6 @@ static __global__ void advanceSubcycleStateKernel(
     if (!(left > 1.0e-9f) || !isfinite(left)) left = 0.0f;
     *remaining = left;
     *iteration += 1u;
-}
-
-static __global__ void continueSubcycleKernel(
-    cudaGraphConditionalHandle handle,
-    const float* __restrict__ remaining,
-    const uint32_t* __restrict__ iteration,
-    uint32_t maxSubsteps,
-    const SubcycleTimestep* __restrict__ timestep,
-    const int* __restrict__ successFlag,
-    const uint32_t* __restrict__ pressureError,
-    const uint32_t* __restrict__ momentumError) {
-    if (threadIdx.x != 0) return;
-    const bool ok =
-        remaining != nullptr && *remaining > 0.0f &&
-        iteration != nullptr && *iteration < maxSubsteps &&
-        timestep != nullptr && timestep->status == SubcycleStatus::Ok &&
-        successFlag != nullptr && *successFlag != 0 &&
-        pressureError != nullptr && pressureError[0] == 0u &&
-        momentumError != nullptr && momentumError[0] == 0u;
-    cudaGraphSetConditional(handle, ok ? 1u : 0u);
 }
 
 // Block max reduction over non-negative rates with invalid-entry flagging

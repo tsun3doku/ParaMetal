@@ -65,6 +65,7 @@ public:
         VulkanDevice& device,
         MemoryAllocator& allocator,
         CommandPool& cmdPool,
+        SimulationHistoryBudget& historyBudget,
         uint32_t maxFramesInFlight);
     ~CFDSystemComputeController();
 
@@ -114,6 +115,7 @@ private:
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
     CommandPool& commandPool;
+    SimulationHistoryBudget& historyBudget;
     uint32_t maxFramesInFlight;
 
     std::unordered_map<uint64_t, GenerationSlot> generationSlots;

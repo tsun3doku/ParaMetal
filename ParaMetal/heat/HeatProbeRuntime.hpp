@@ -14,13 +14,12 @@ class HeatProbeRuntime {
 public:
     struct FragmentCentroid {
         uint32_t runtimeModelId = 0;
-        uint32_t localIndex = 0;
+        uint32_t globalCellIndex = 0;
         glm::vec3 worldCentroid{0.0f};
     };
 
     struct StencilEntry {
-        uint32_t runtimeModelId = 0;
-        uint32_t localIndex = 0;
+        uint32_t globalCellIndex = 0;
         float weight = 0.0f;
     };
 
@@ -48,7 +47,7 @@ public:
     bool rebuildWeights(
         const std::vector<FragmentCentroid>& domainCentroids);
 
-    void sample(const std::unordered_map<uint32_t, std::vector<float>>& temperaturesByModel);
+    void sample(const std::vector<float>& temperatures);
     void updateServer();
 
     void cleanup();

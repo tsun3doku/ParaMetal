@@ -8,35 +8,6 @@
 
 namespace heat::globalsolver {
 
-__global__ void gatherTemperaturesKernel(
-    const float* __restrict__ sourceTemp,
-    const uint32_t* __restrict__ gatherOffsets,
-    const uint32_t* __restrict__ gatherLocalNodeIds,
-    const float* __restrict__ gatherWeights,
-    const uint32_t* __restrict__ gatherSolverNodeIds,
-    uint32_t groupCount,
-    float* __restrict__ cellState) {
-    const uint32_t group = blockIdx.x * blockDim.x + threadIdx.x;
-    if (group >= groupCount) return;
-    float temperature = 0.0f;
-    for (uint32_t i = gatherOffsets[group]; i < gatherOffsets[group + 1]; ++i) {
-        temperature += sourceTemp[gatherLocalNodeIds[i]] * gatherWeights[i];
-    }
-    cellState[gatherSolverNodeIds[group]] = temperature;
-}
-
-
-__global__ void scatterTemperaturesKernel(
-    const float* __restrict__ cellState,
-    const uint32_t* __restrict__ scatterSolverNodeIds,
-    const uint32_t* __restrict__ scatterLocalNodeIds,
-    uint32_t scatterCount,
-    float* __restrict__ destination) {
-    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= scatterCount) return;
-    destination[scatterLocalNodeIds[i]] = cellState[scatterSolverNodeIds[i]];
-}
-
 __global__ void accumulateFineAdvectionOutflowKernel(
     uint32_t faceCount,
     const heat::AdvectionFace* __restrict__ faces,

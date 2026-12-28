@@ -29,6 +29,11 @@ struct BaseCellArrays {
   uint32_t vertexCount = 0;
 };
 
+struct BaseCellBounds {
+  float3 minimum;
+  float3 maximum;
+};
+
 template <typename StorageT>
 __device__ inline BaseCellArrays toBaseCellArrays(const StorageT &storage) {
   BaseCellArrays arrays{};
@@ -73,6 +78,7 @@ struct BaseCellDomain {
   cudaUtils::CudaBuffer<uint32_t> devCellPlaneOffsets;
   cudaUtils::CudaBuffer<rvdDevice::ConvexCellStorage> devBaseStates;
   cudaUtils::CudaBuffer<double4> devBaseMoments;
+  cudaUtils::CudaBuffer<BaseCellBounds> devBounds;
   mutable cudaUtils::CudaBuffer<uint32_t> devGeneratedVertexCursor;
   cudaUtils::CudaBuffer<rvdDevice::ConvexCellOverflowStorage> devOverflowStates;
   cudaUtils::CudaBuffer<int32_t> devOverflowSlots;

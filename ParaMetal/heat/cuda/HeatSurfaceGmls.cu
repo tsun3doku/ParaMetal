@@ -40,6 +40,7 @@ __global__ void buildLocalNodeMapAndSamplesKernel(
     const uint32_t* __restrict__ prefix,
     uint32_t modelNodeCount,
     uint32_t* __restrict__ localNodeByFragment,
+    uint32_t* __restrict__ globalCellByLocalNode,
     glm::vec4* __restrict__ samplePositions,
     uint32_t* __restrict__ error) {
     const uint32_t fragment = blockIdx.x * blockDim.x + threadIdx.x;
@@ -54,6 +55,7 @@ __global__ void buildLocalNodeMapAndSamplesKernel(
         reportTopologyError(error, fragment);
         return;
     }
+    globalCellByLocalNode[localNode] = fragment;
     const glm::dvec3 centroid = centroids[fragment];
     if (!isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
         reportTopologyError(error, fragment);
@@ -316,6 +318,7 @@ bool buildThermalSupportTopology(
         !localNodeByFragment.allocate(inputs.fragmentCount) ||
         !error.allocate(2u) ||
         !outputs.samplePositions.allocate(inputs.modelNodeCount) ||
+        !outputs.globalCellByLocalNode.allocate(inputs.modelNodeCount) ||
         !cudaUtils::cudaCheck(
             cudaMemsetAsync(
                 flags.get(), 0,
@@ -358,6 +361,7 @@ bool buildThermalSupportTopology(
         prefix.get(),
         inputs.modelNodeCount,
         localNodeByFragment.get(),
+        outputs.globalCellByLocalNode.get(),
         outputs.samplePositions.get(),
         error.get());
     uint32_t hostError[2] = {0u, 0u};

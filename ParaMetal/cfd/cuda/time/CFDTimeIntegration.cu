@@ -37,6 +37,45 @@ __global__ void copyFloatForGraphKernel(
 } // namespace
 } // namespace cfd
 
+namespace cfd::timeIntegration {
+
+static __global__ void substepSuccessGateKernel(
+    cudaGraphConditionalHandle handle,
+    const cudaSubcycle::SubcycleTimestep* __restrict__ timestep,
+    const int* __restrict__ successFlag,
+    const uint32_t* __restrict__ pressureError,
+    const uint32_t* __restrict__ momentumError) {
+    if (threadIdx.x != 0) return;
+    const bool ok =
+        timestep != nullptr && timestep->status == cudaSubcycle::SubcycleStatus::Ok &&
+        successFlag != nullptr && *successFlag != 0 &&
+        pressureError != nullptr && pressureError[0] == 0u &&
+        momentumError != nullptr && momentumError[0] == 0u;
+    cudaGraphSetConditional(handle, ok ? 1u : 0u);
+}
+
+static __global__ void continueSubcycleKernel(
+    cudaGraphConditionalHandle handle,
+    const float* __restrict__ remaining,
+    const uint32_t* __restrict__ iteration,
+    uint32_t maxSubsteps,
+    const cudaSubcycle::SubcycleTimestep* __restrict__ timestep,
+    const int* __restrict__ successFlag,
+    const uint32_t* __restrict__ pressureError,
+    const uint32_t* __restrict__ momentumError) {
+    if (threadIdx.x != 0) return;
+    const bool ok =
+        remaining != nullptr && *remaining > 0.0f &&
+        iteration != nullptr && *iteration < maxSubsteps &&
+        timestep != nullptr && timestep->status == cudaSubcycle::SubcycleStatus::Ok &&
+        successFlag != nullptr && *successFlag != 0 &&
+        pressureError != nullptr && pressureError[0] == 0u &&
+        momentumError != nullptr && momentumError[0] == 0u;
+    cudaGraphSetConditional(handle, ok ? 1u : 0u);
+}
+
+} // namespace cfd::timeIntegration
+
 namespace cfd::validation {
 
 __device__ inline void recordFailure(
@@ -89,8 +128,7 @@ __global__ void validateBoundaryStateKernel(
         recordFailure(error, ErrorInvalidBoundaryState, face);
         return;
     }
-    const double tolerance =
-        double(relativeTolerance) * fmax(1.0, fabs(expected)) + 1.0e-8;
+    const double tolerance = double(relativeTolerance) * fmax(1.0, fabs(expected)) + 1.0e-8;
     if (fabs(double(flux) - expected) > tolerance) {
         recordFailure(error, ErrorBoundaryFlux, face);
     }
@@ -99,8 +137,6 @@ __global__ void validateBoundaryStateKernel(
 } // namespace cfd::validation
 
 namespace cfd {
-
-constexpr float ViscousCfl = 0.75f;
 
 bool CFDSolver::submitFlowValidation(cudaStream_t stream) {
     if (runtime == nullptr || flow.uA.get() == nullptr ||
@@ -115,8 +151,7 @@ bool CFDSolver::submitFlowValidation(cudaStream_t stream) {
     constexpr uint32_t BlockSize = 256u;
     const float tolerance = std::max(1.0e-6f, pressureTolerance * 10.0f);
     if (boundaryFaceCount > 0u) {
-        const uint32_t boundaryBlocks =
-            (boundaryFaceCount + BlockSize - 1u) / BlockSize;
+        const uint32_t boundaryBlocks = (boundaryFaceCount + BlockSize - 1u) / BlockSize;
         validation::validateBoundaryStateKernel<<<
             boundaryBlocks, BlockSize, 0u, stream>>>(
             boundaryFaceCount, faceCount, runtime->boundaryFacesCuda(),
@@ -194,31 +229,21 @@ bool CFDSolver::buildMacrostepGraph(
     preOk = preOk && cudaUtils::cudaCheck(
         cudaGetLastError(), "capture substep initial copy");
     if (timeScheme == timeIntegration::TimeIntegrationScheme::RK35) {
-        preOk = preOk && cudaUtils::cudaCheck(
-            cudaMemsetAsync(flow.uB.get(), 0, cellBytes, stream),
-            "capture substep accumulator clear");
+        preOk = preOk && cudaUtils::cudaCheck(cudaMemsetAsync(flow.uB.get(), 0, cellBytes, stream), "capture substep accumulator clear");
     }
-    preOk = preOk && cudaUtils::cudaCheck(
-        cudaMemsetAsync(momentum.error.get(), 0, 2u * sizeof(uint32_t),
-                        stream),
-        "capture substep error clear");
-    preOk = preOk && cudaUtils::cudaCheck(
-        cudaMemsetAsync(momentum.error.get() + 1u, 0xff,
-                        sizeof(uint32_t), stream),
-        "capture substep failure id");
+    preOk = preOk && cudaUtils::cudaCheck(cudaMemsetAsync(momentum.error.get(), 0, 2u * sizeof(uint32_t),stream), "capture substep error clear");
+    preOk = preOk && cudaUtils::cudaCheck(cudaMemsetAsync(momentum.error.get() + 1u, 0xff, sizeof(uint32_t), stream), "capture substep failure id");
     switch (timeScheme) {
     case timeIntegration::TimeIntegrationScheme::RK35:
         for (uint32_t stageIndex = 0u;
              stageIndex < timeIntegration::RK35StageCount && preOk;
              ++stageIndex) {
-            const timeIntegration::RKStage& coefficients =
-                timeIntegration::RK35Stages[stageIndex];
+            const timeIntegration::RKStage& coefficients = timeIntegration::RK35Stages[stageIndex];
             const bool firstStage = stageIndex == 0u;
             const float* stageFlux = firstStage
                 ? flow.acceptedFaceFlux.get()
                 : flow.stageFaceFlux.get();
-            preOk = (firstStage || buildVelocityFaceFlux(
-                          flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
+            preOk = (firstStage || buildVelocityFaceFlux(flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
                     evaluateMomentum(
                         flow.uA.get(), stageFlux,
                         momentum.rhs.get(), viscosity, stream) &&
@@ -236,11 +261,8 @@ bool CFDSolver::buildMacrostepGraph(
             const float* stageFlux = firstStage
                 ? flow.acceptedFaceFlux.get()
                 : flow.stageFaceFlux.get();
-            preOk = (firstStage || buildVelocityFaceFlux(
-                          flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
-                    evaluateMomentum(
-                        flow.uA.get(), stageFlux,
-                        momentum.rhs.get(), viscosity, stream) &&
+            preOk = (firstStage || buildVelocityFaceFlux(flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
+                    evaluateMomentum(flow.uA.get(), stageFlux, momentum.rhs.get(), viscosity, stream) &&
                     timeIntegration::launchSspRk33Stage(
                         cellCount, flow.u0.get(), flow.uA.get(),
                         momentum.rhs.get(), subcycle.timestep.get(),
@@ -255,11 +277,8 @@ bool CFDSolver::buildMacrostepGraph(
             const float* stageFlux = firstStage
                 ? flow.acceptedFaceFlux.get()
                 : flow.stageFaceFlux.get();
-            preOk = (firstStage || buildVelocityFaceFlux(
-                          flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
-                    evaluateMomentum(
-                        flow.uA.get(), stageFlux,
-                        momentum.rhs.get(), viscosity, stream) &&
+            preOk = (firstStage || buildVelocityFaceFlux(flow.uA.get(), flow.stageFaceFlux.get(), stream)) &&
+                    evaluateMomentum(flow.uA.get(), stageFlux, momentum.rhs.get(), viscosity, stream) &&
                     timeIntegration::launchSspRk43Stage(
                         cellCount, flow.u0.get(), flow.uA.get(),
                         momentum.rhs.get(), subcycle.timestep.get(),
@@ -271,8 +290,7 @@ bool CFDSolver::buildMacrostepGraph(
         break;
     }
     if (preOk) {
-        preOk = prepareCompatibleVelocityProjection(
-            flow.uA.get(), stream);
+        preOk = prepareCompatibleVelocityProjection(flow.uA.get(), stream);
     }
     cudaGraph_t preGraph = nullptr;
     const cudaError_t preEnd = cudaStreamEndCapture(stream, &preGraph);
@@ -282,15 +300,12 @@ bool CFDSolver::buildMacrostepGraph(
         return false;
     }
 
-    if (!cudaUtils::cudaCheck(
-            cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed),
-            "begin substep post capture")) {
+    if (!cudaUtils::cudaCheck( cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed), "begin substep post capture")) {
         cudaGraphDestroy(preGraph);
         cudaGraphDestroy(rateGraph);
         return false;
     }
-    bool postOk = finishCompatibleVelocityProjection(
-        flow.uA.get(), flow.stageFaceFlux.get(), stream);
+    bool postOk = finishCompatibleVelocityProjection(flow.uA.get(), flow.stageFaceFlux.get(), stream);
     if (postOk) postOk = submitFlowValidation(stream);
     cudaGraph_t postGraph = nullptr;
     const cudaError_t postEnd = cudaStreamEndCapture(stream, &postGraph);
@@ -302,8 +317,7 @@ bool CFDSolver::buildMacrostepGraph(
     }
 
     cudaGraph_t macroGraph = nullptr;
-    if (!cudaUtils::cudaCheck(cudaGraphCreate(&macroGraph, 0u),
-                              "create macrostep graph")) {
+    if (!cudaUtils::cudaCheck(cudaGraphCreate(&macroGraph, 0u), "create macrostep graph")) {
         cudaGraphDestroy(preGraph);
         cudaGraphDestroy(postGraph);
         cudaGraphDestroy(rateGraph);
@@ -311,30 +325,23 @@ bool CFDSolver::buildMacrostepGraph(
     }
     cudaGraphConditionalHandle whileHandle = {};
     cudaGraphBuilder::WhileLoop loop{};
-    bool ok = cudaGraphBuilder::createConditionalHandle(
-                  macroGraph, 1u, whileHandle) == cudaSuccess &&
-              cudaGraphBuilder::addWhileLoop(
-                  macroGraph, nullptr, whileHandle, loop) == cudaSuccess;
+    bool ok = cudaGraphBuilder::createConditionalHandle(macroGraph, 1u, whileHandle) == cudaSuccess &&
+              cudaGraphBuilder::addWhileLoop(macroGraph, nullptr, whileHandle, loop) == cudaSuccess;
     cudaGraph_t body = loop.body;
     cudaGraphNode_t rateNode = nullptr;
     if (ok) {
-        ok = cudaGraphAddChildGraphNode(
-                 &rateNode, body, nullptr, 0u, rateGraph) == cudaSuccess;
+        ok = cudaGraphAddChildGraphNode(&rateNode, body, nullptr, 0u, rateGraph) == cudaSuccess;
     }
     cudaGraphConditionalHandle plannerHandle = {};
     cudaGraph_t plannerBody = nullptr;
     cudaGraphNode_t plannerIfNode = nullptr;
     if (ok) {
-        ok = cudaGraphBuilder::createConditionalHandle(
-                 body, 0u, plannerHandle) == cudaSuccess &&
+        ok = cudaGraphBuilder::createConditionalHandle(body, 0u, plannerHandle) == cudaSuccess &&
              cudaGraphBuilder::appendKernel(
                  body, rateNode, (void*)cudaSubcycle::plannerGateKernel,
                  dim3(1), dim3(1), plannerHandle,
-                 subcycle.timestep.get(), subcycle.invalidFlag.get()) ==
-                 cudaSuccess &&
-             cudaGraphBuilder::addIf(
-                 body, &rateNode, plannerHandle, plannerBody,
-                 &plannerIfNode) == cudaSuccess;
+                 subcycle.timestep.get(), subcycle.invalidFlag.get()) == cudaSuccess &&
+             cudaGraphBuilder::addIf(body, &rateNode, plannerHandle, plannerBody, &plannerIfNode) == cudaSuccess;
     }
     cudaGraphNode_t preNode = nullptr;
     cudaGraphNode_t pcgNode = nullptr;
@@ -368,7 +375,7 @@ bool CFDSolver::buildMacrostepGraph(
                  plannerBody, 0u, successHandle) == cudaSuccess &&
              cudaGraphBuilder::appendKernel(
                  plannerBody, postNode,
-                 (void*)cudaSubcycle::substepSuccessGateKernel, dim3(1),
+                 (void*)timeIntegration::substepSuccessGateKernel, dim3(1),
                  dim3(1), successHandle, subcycle.timestep.get(),
                  pressure.successFlag.get(), pressure.error.get(),
                  momentum.error.get()) == cudaSuccess &&
@@ -400,7 +407,7 @@ bool CFDSolver::buildMacrostepGraph(
     if (ok) {
         ok = cudaGraphBuilder::appendKernel(
                  body, plannerIfNode,
-                 (void*)cudaSubcycle::continueSubcycleKernel, dim3(1),
+                 (void*)timeIntegration::continueSubcycleKernel, dim3(1),
                  dim3(1), whileHandle, subcycle.macroDt.get(),
                  subcycle.iteration.get(), MaxCfdSubsteps,
                  subcycle.timestep.get(), pressure.successFlag.get(),

@@ -67,11 +67,14 @@ bool ComputeContext::initialize(
         *allocator,
         *commandPool,
         *transferCommandPool,
+        frameSync,
+        simulationHistoryBudget,
         renderconfig::MaxFramesInFlight);
     cfdSystemComputeControllerState = std::make_unique<cfd::CFDSystemComputeController>(
         core.device(),
         *allocator,
         *commandPool,
+        simulationHistoryBudget,
         renderconfig::MaxFramesInFlight);
 
     initialized = true;

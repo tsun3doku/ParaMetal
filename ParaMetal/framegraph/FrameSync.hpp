@@ -11,8 +11,16 @@ public:
     bool initialize(VkDevice device, uint32_t maxFramesInFlight);
     void shutdown();
 
+    enum class FrameSlotStatus {
+        Pending,
+        Signaled,
+        NotSubmitted,
+        Failed,
+    };
+
     VkResult prepareExternalFrame(uint32_t frameIndex);
     bool wasComputePresentedThisLap() const;
+    FrameSlotStatus queryFrameSlot(uint32_t frameIndex) const;
 
     bool waitForAllFrameFences(uint64_t timeoutNs);
 

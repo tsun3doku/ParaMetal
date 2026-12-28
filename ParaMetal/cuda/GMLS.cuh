@@ -110,6 +110,7 @@ struct WeightInputs {
 
     const uint32_t* supportOffsets = nullptr;
     const uint32_t* supportSampleIndices = nullptr;
+    const uint32_t* outputSampleIndexMap = nullptr;
     uint32_t supportCount = 0u;
 
     uint32_t targetCount = 0u;

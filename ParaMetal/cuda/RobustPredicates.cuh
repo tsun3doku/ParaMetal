@@ -6,6 +6,8 @@
 
 namespace cudaRobust {
 
+inline constexpr double Determinant4x4ErrorBound = 3.5e-15;
+
 struct PredicateResult {
     double value = 0.0;
     double errorBound = 0.0;
@@ -48,8 +50,88 @@ __host__ __device__ inline PredicateResult determinant4x4FilteredDouble(T p0, T 
     const double permanent = M234 * fabs(p0w) + M134 * fabs(p1w) + M124 * fabs(p2w) + M123 * fabs(eqw);
     const double det = m234 * p0w - m134 * p1w + m124 * p2w - m123 * eqw;
 
-    constexpr double epsDoubleBound = 3.5e-15;
-    return { det, permanent * epsDoubleBound };
+    return { det, permanent * Determinant4x4ErrorBound };
+}
+
+struct VertexPredicate {
+    double4 cofactors;
+    double4 permanents;
+};
+
+__host__ __device__ inline double2 predicateMinor2(
+    double a, double b,
+    double c, double d) {
+
+    const double u = a * d;
+    const double v = b * c;
+
+    return make_double2(
+        u - v,
+        fabs(u) + fabs(v));
+}
+
+__host__ __device__ inline double2 predicateMinor3(
+    double a, double b, double c,
+    double2 m0, double2 m1, double2 m2) {
+
+    return make_double2(
+        a * m0.x - b * m1.x + c * m2.x,
+        fabs(a) * m0.y +
+        fabs(b) * m1.y +
+        fabs(c) * m2.y);
+}
+
+__host__ __device__ inline VertexPredicate buildVertexPredicate(
+    double4 p0, double4 p1, double4 p2) {
+
+    const double2 xy = predicateMinor2(
+        p1.x, p1.y, p2.x, p2.y);
+    const double2 xz = predicateMinor2(
+        p1.x, p1.z, p2.x, p2.z);
+    const double2 xw = predicateMinor2(
+        p1.x, p1.w, p2.x, p2.w);
+    const double2 yz = predicateMinor2(
+        p1.y, p1.z, p2.y, p2.z);
+    const double2 yw = predicateMinor2(
+        p1.y, p1.w, p2.y, p2.w);
+    const double2 zw = predicateMinor2(
+        p1.z, p1.w, p2.z, p2.w);
+
+    const double2 x = predicateMinor3(
+        p0.y, p0.z, p0.w, zw, yw, yz);
+    const double2 y = predicateMinor3(
+        p0.x, p0.z, p0.w, zw, xw, xz);
+    const double2 z = predicateMinor3(
+        p0.x, p0.y, p0.w, yw, xw, xy);
+    const double2 w = predicateMinor3(
+        p0.x, p0.y, p0.z, yz, xz, xy);
+
+    return {
+        make_double4(-x.x, y.x, -z.x, w.x),
+        make_double4(x.y, y.y, z.y, w.y)
+    };
+}
+
+__host__ __device__ inline PredicateResult evaluateVertexPredicate(
+    const VertexPredicate& predicate,
+    double4 cut) {
+
+    const double4 c = predicate.cofactors;
+    const double4 m = predicate.permanents;
+
+    const double det =
+        c.x * cut.x +
+        c.y * cut.y +
+        c.z * cut.z +
+        c.w * cut.w;
+
+    const double permanent =
+        m.x * fabs(cut.x) +
+        m.y * fabs(cut.y) +
+        m.z * fabs(cut.z) +
+        m.w * fabs(cut.w);
+
+    return {det, permanent * Determinant4x4ErrorBound};
 }
 
 __host__ __device__ inline void twoSum(double a, double b, double& x, double& y) {

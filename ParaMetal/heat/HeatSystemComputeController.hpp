@@ -22,6 +22,7 @@
 class VulkanDevice;
 class MemoryAllocator;
 class CommandPool;
+class FrameSync;
 class HeatModelRuntime;
 class TemperatureTelemetryReceiver;
 class ConnectionTelemetryReceiver;
@@ -126,6 +127,8 @@ public:
         MemoryAllocator& memoryAllocator,
         CommandPool& renderCommandPool,
         CommandPool& transferCommandPool,
+        FrameSync& frameSync,
+        SimulationHistoryBudget& historyBudget,
         uint32_t maxFramesInFlight);
 
     bool apply(uint64_t socketKey, const Config& config);
@@ -175,6 +178,8 @@ private:
     MemoryAllocator& memoryAllocator;
     CommandPool& renderCommandPool;
     CommandPool& transferCommandPool;
+    FrameSync& frameSync;
+    SimulationHistoryBudget& historyBudget;
     uint32_t maxFramesInFlight;
 
     std::unordered_map<uint64_t, GenerationSlot> generationSlots;

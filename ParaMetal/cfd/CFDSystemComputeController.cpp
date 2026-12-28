@@ -12,10 +12,12 @@ CFDSystemComputeController::CFDSystemComputeController(
     VulkanDevice& device,
     MemoryAllocator& allocator,
     CommandPool& cmdPool,
+    SimulationHistoryBudget& historyBudget,
     uint32_t maxFramesInFlight)
     : vulkanDevice(device),
       memoryAllocator(allocator),
       commandPool(cmdPool),
+      historyBudget(historyBudget),
       maxFramesInFlight(maxFramesInFlight) {
 }
 
@@ -62,7 +64,12 @@ bool CFDSystemComputeController::apply(uint64_t socketKey, const Config& config)
         return false;
     }
 
-    auto candidate = std::make_unique<CFDSystem>(vulkanDevice, memoryAllocator, commandPool, maxFramesInFlight);
+    auto candidate = std::make_unique<CFDSystem>(
+        vulkanDevice,
+        memoryAllocator,
+        commandPool,
+        maxFramesInFlight,
+        historyBudget);
 
     if (!candidate->configure(
             config.inFragmentOwnerModelIds,

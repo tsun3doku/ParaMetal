@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <math_constants.h>
 #include <vector>
 
 namespace voronoi {
@@ -15,6 +16,7 @@ using rvdDevice::CellClipWorkspace;
 using rvdDevice::ConvexCell;
 using rvdDevice::ConvexCellOverflowStorage;
 using rvdDevice::ConvexCellStorage;
+using rvdDevice::VertexPredicate;
 using rvdDevice::integrateCell;
 
 constexpr uint32_t BaseCellBlockSize = 32;
@@ -28,6 +30,7 @@ struct BaseDeviceInput {
 struct BaseDeviceOutput {
   double4 *moments = nullptr;
   RVDStatus *statuses = nullptr;
+  BaseCellBounds *bounds = nullptr;
 };
 
 __global__ void countBaseCellPlanesKernel(
@@ -85,55 +88,66 @@ __device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId,
   const double canonicalScale = double(input.grid.scale);
   const double canonicalScaleSq = canonicalScale * canonicalScale;
 
-  for (uint32_t offsetIndex = 0; offsetIndex < input.knn.cellOffsetCount; ++offsetIndex) {
-    const double distSq = input.knn.cellOffsetDistances[offsetIndex];
-    if (distSq > 0.0 && 0.25 * distSq * canonicalScaleSq > maxVertexDistSq) {
-      break;
+  const int maximumRing = max(max(input.knn.grid.gridDim.x,
+                                  input.knn.grid.gridDim.y),
+                              input.knn.grid.gridDim.z);
+  const double conservativeCellWidth = nextafter(
+      1.0 / double(input.knn.grid.invCellWidth), 0.0);
+  bool valid = true;
+  for (int ring = 0; ring < maximumRing; ++ring) {
+    double distSq = 0.0;
+    if (ring > 0) {
+      const double separation = max(
+          0.0, nextafter((double(ring) - 1.0) * conservativeCellWidth, 0.0));
+      distSq = separation > 0.0 ? nextafter(separation * separation, 0.0) : 0.0;
     }
-
-    const int3 offset = input.knn.cellOffsets[offsetIndex];
-    const int x = queryCell.x + offset.x;
-    const int y = queryCell.y + offset.y;
-    const int z = queryCell.z + offset.z;
-    if (x < 0 || x >= input.knn.grid.gridDim.x ||
-        y < 0 || y >= input.knn.grid.gridDim.y ||
-        z < 0 || z >= input.knn.grid.gridDim.z) {
-      continue;
-    }
-
-    const uint32_t gridCell = linearCell(x, y, z, input.knn.grid);
-    const uint32_t begin = min(input.knn.cellStart[gridCell], input.knn.seedCount);
-    const uint32_t end = min(max(input.knn.cellStart[gridCell + 1], begin), input.knn.seedCount);
+    if (distSq > 0.0 && 0.25 * distSq * canonicalScaleSq > maxVertexDistSq) break;
 
     bool bucketChanged = false;
-    for (uint32_t index = begin; index < end; ++index) {
-      const BucketEntry entry = input.knn.bucketEntries[index];
-      const uint32_t neighbor = entry.id;
-      if (neighbor >= input.knn.seedCount || neighbor == cellId) continue;
+    struct RvdShellVisitor {
+      const BaseDeviceInput& input;
+      uint32_t cellId;
+      float4 seedPosition;
+      float3 seedCanonical;
+      ConvexCell& cell;
+      double maxVertexDistance;
+      bool& bucketChanged;
+      bool& valid;
 
-      const double4 plane = canonicalBisectorPlane(cellId, neighbor, seedPosition, entry.position, input.grid);
-      if (!isfinite(plane.x) || !isfinite(plane.y) || !isfinite(plane.z) || !isfinite(plane.w)) {
-        cell.fail(RVDStatus::NonFiniteGeometry);
-        return false;
+      __device__ void visit(const BucketEntry& entry) {
+        if (!valid) return;
+        const uint32_t neighbor = entry.id;
+        if (neighbor >= input.knn.seedCount || neighbor == cellId) return;
+        const double4 plane = canonicalBisectorPlane(
+            cellId, neighbor, seedPosition, entry.position, input.grid);
+        if (!isfinite(plane.x) || !isfinite(plane.y) ||
+            !isfinite(plane.z) || !isfinite(plane.w)) {
+          cell.fail(RVDStatus::NonFiniteGeometry);
+          valid = false;
+          return;
+        }
+        const double planeDistance =
+            double(plane.x) * double(seedCanonical.x) +
+            double(plane.y) * double(seedCanonical.y) +
+            double(plane.z) * double(seedCanonical.z) + double(plane.w);
+        if (planeDistance >= maxVertexDistance) return;
+        if (uint32_t(cell.planeCount) >= cell.planeCapacity &&
+            !cell.compactPlanes()) {
+          valid = false;
+          return;
+        }
+        bool changed = false;
+        if (!cell.addPlane(plane, int(neighbor), &changed) ||
+            cell.status != RVDStatus::Success) {
+          valid = false;
+          return;
+        }
+        bucketChanged |= changed;
       }
-
-      const double planeDistance =
-          double(plane.x) * double(seedCanonical.x) +
-          double(plane.y) * double(seedCanonical.y) +
-          double(plane.z) * double(seedCanonical.z) +
-          double(plane.w);
-      if (planeDistance >= maxVertexDistance) continue;
-
-      if (uint32_t(cell.planeCount) >= cell.planeCapacity && !cell.compactPlanes()) {
-        return false;
-      }
-
-      bool changed = false;
-      if (!cell.addPlane(plane, int(neighbor), &changed)) return false;
-      if (cell.status != RVDStatus::Success) return false;
-      bucketChanged |= changed;
-    }
-
+    } visitor{input, cellId, seedPosition, seedCanonical, cell,
+              maxVertexDistance, bucketChanged, valid};
+    visitKnnShell(input.knn, queryCell, ring, visitor);
+    if (!valid) return false;
     if (bucketChanged) {
       maxVertexDistSq = cell.maximumVertexDistanceSquared(seedCanonical);
       maxVertexDistance = sqrt(maxVertexDistSq);
@@ -147,6 +161,60 @@ __device__ bool buildUnrestrictedCell(const BaseDeviceInput &input, uint32_t cel
 
   const float4 seedPosition = input.knn.seeds[cellId];
   return addNeighborPlanes(input, cellId, seedPosition, seedCanonical, cell);
+}
+
+__device__ inline BaseCellBounds invalidBaseCellBounds() {
+  return BaseCellBounds{
+      make_float3(CUDART_INF_F, CUDART_INF_F, CUDART_INF_F),
+      make_float3(-CUDART_INF_F, -CUDART_INF_F, -CUDART_INF_F)};
+}
+
+__device__ BaseCellBounds baseCellBoundsFromPositions(const ConvexCell &cell) {
+  if (cell.vertices == nullptr || cell.planes == nullptr ||
+      cell.vertexPositions == nullptr || cell.vertexCount <= 0 ||
+      cell.vertexCount > int(RVDOverflowVertexCount)) {
+    return invalidBaseCellBounds();
+  }
+
+  double3 minimum = make_double3(CUDART_INF, CUDART_INF, CUDART_INF);
+  double3 maximum = make_double3(-CUDART_INF, -CUDART_INF, -CUDART_INF);
+  for (int vertex = 0; vertex < cell.vertexCount; ++vertex) {
+    const uint3 triplet = cell.vertices[vertex];
+    if (triplet.x == triplet.y || triplet.x == triplet.z ||
+        triplet.y == triplet.z || triplet.x >= uint32_t(cell.planeCount) ||
+        triplet.y >= uint32_t(cell.planeCount) ||
+        triplet.z >= uint32_t(cell.planeCount)) {
+      return invalidBaseCellBounds();
+    }
+    const double3 point = cell.vertexPositions[vertex];
+    if (!isfinite(point.x) || !isfinite(point.y) || !isfinite(point.z)) {
+      return invalidBaseCellBounds();
+    }
+    minimum.x = fmin(minimum.x, point.x);
+    minimum.y = fmin(minimum.y, point.y);
+    minimum.z = fmin(minimum.z, point.z);
+    maximum.x = fmax(maximum.x, point.x);
+    maximum.y = fmax(maximum.y, point.y);
+    maximum.z = fmax(maximum.z, point.z);
+  }
+
+  const float minX = float(minimum.x);
+  const float minY = float(minimum.y);
+  const float minZ = float(minimum.z);
+  const float maxX = float(maximum.x);
+  const float maxY = float(maximum.y);
+  const float maxZ = float(maximum.z);
+  if (!isfinite(minX) || !isfinite(minY) || !isfinite(minZ) ||
+      !isfinite(maxX) || !isfinite(maxY) || !isfinite(maxZ)) {
+    return invalidBaseCellBounds();
+  }
+  return BaseCellBounds{
+      make_float3(nextafterf(minX, -CUDART_INF_F),
+                  nextafterf(minY, -CUDART_INF_F),
+                  nextafterf(minZ, -CUDART_INF_F)),
+      make_float3(nextafterf(maxX, CUDART_INF_F),
+                  nextafterf(maxY, CUDART_INF_F),
+                  nextafterf(maxZ, CUDART_INF_F))};
 }
 
 template <typename StorageT>
@@ -189,6 +257,7 @@ __device__ void processBaseCell(
   }
 
   output.moments[cellId] = rawMoment;
+  output.bounds[cellId] = baseCellBoundsFromPositions(cell);
 }
 
 __global__ void baseKernel(
@@ -196,6 +265,7 @@ __global__ void baseKernel(
     BaseDeviceOutput output,
     ConvexCellStorage *baseStates,
     CellClipWorkspace *workspaces,
+    VertexPredicate *vertexPredicates,
     uint32_t begin,
     uint32_t count) {
   const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
@@ -207,7 +277,12 @@ __global__ void baseKernel(
   ConvexCellStorage &storage = baseStates[cellId];
   CellClipWorkspace &workspace = workspaces[local];
   ConvexCell cell;
-  cell.attachStorage(storage, workspace);
+  cell.attachStorage(
+      storage,
+      workspace,
+      RVDRetryPlaneCount,
+      RVDRetryVertexCount,
+      vertexPredicates + size_t(local) * RVDRetryVertexCount);
   processBaseCell(cellId, input, output, cell, storage);
 }
 
@@ -219,7 +294,8 @@ __global__ void overflowBaseKernel(
     uint32_t count,
     const int32_t *overflowSlots,
     ConvexCellOverflowStorage *overflowStates,
-    CellClipOverflowWorkspace *workspaces) {
+    CellClipOverflowWorkspace *workspaces,
+    VertexPredicate *vertexPredicates) {
   const uint32_t local = blockIdx.x * blockDim.x + threadIdx.x;
   if (local >= count) return;
 
@@ -232,7 +308,12 @@ __global__ void overflowBaseKernel(
   ConvexCellOverflowStorage &storage = overflowStates[slot];
   CellClipOverflowWorkspace &workspace = workspaces[local];
   ConvexCell cell;
-  cell.attachStorage(storage, workspace, RVDOverflowPlaneCount, RVDOverflowVertexCount);
+  cell.attachStorage(
+      storage,
+      workspace,
+      RVDOverflowPlaneCount,
+      RVDOverflowVertexCount,
+      vertexPredicates + size_t(local) * RVDOverflowVertexCount);
   processBaseCell(cellId, input, output, cell, storage);
 }
 
@@ -319,7 +400,11 @@ bool runUnrestrictedPass(
     cudaStream_t stream) {
   const uint32_t chunkCapacity = std::min(baseDomain.count, std::max(1u, config.baseChunkSize));
   cudaUtils::CudaBuffer<CellClipWorkspace> workspaces;
-  if (chunkCapacity > 0 && !workspaces.allocate(chunkCapacity)) {
+  cudaUtils::CudaBuffer<VertexPredicate> vertexPredicates;
+  if (chunkCapacity > 0 &&
+      (!workspaces.allocate(chunkCapacity) ||
+       !vertexPredicates.allocate(
+           size_t(chunkCapacity) * RVDRetryVertexCount))) {
     return false;
   }
 
@@ -328,7 +413,8 @@ bool runUnrestrictedPass(
       "launch base kernel", "synchronize base pass",
       [&](uint32_t begin, uint32_t count) {
         baseKernel<<<rvdHost::blockCount(count, BaseCellBlockSize), BaseCellBlockSize, 0, stream>>>(
-            deviceInput, deviceOutput, baseDomain.devBaseStates.get(), workspaces.get(), begin, count);
+            deviceInput, deviceOutput, baseDomain.devBaseStates.get(),
+            workspaces.get(), vertexPredicates.get(), begin, count);
       });
   if (!launched) {
     std::cerr << "[RVD] base unrestricted kernel phase failed" << std::endl;
@@ -418,7 +504,11 @@ bool retryOverflowCells(
 
   const uint32_t chunkCapacity = std::min(overflowCount, std::max(1u, config.baseChunkSize));
   cudaUtils::CudaBuffer<CellClipOverflowWorkspace> workspaces;
-  if (chunkCapacity > 0 && !workspaces.allocate(chunkCapacity)) {
+  cudaUtils::CudaBuffer<VertexPredicate> vertexPredicates;
+  if (chunkCapacity > 0 &&
+      (!workspaces.allocate(chunkCapacity) ||
+       !vertexPredicates.allocate(
+           size_t(chunkCapacity) * RVDOverflowVertexCount))) {
     return false;
   }
 
@@ -434,7 +524,8 @@ bool retryOverflowCells(
             count,
             baseDomain.devOverflowSlots.get(),
             baseDomain.devOverflowStates.get(),
-            workspaces.get());
+            workspaces.get(),
+            vertexPredicates.get());
       });
   if (!launched) std::cerr << "[RVD] overflow base retry pass failed" << std::endl;
 
@@ -548,12 +639,15 @@ bool buildBaseCells(
   cudaUtils::CudaBuffer<double4> deviceMoments;
   if (!deviceMoments.allocate(baseDomain.count) ||
       !deviceStatuses.allocate(baseDomain.count) ||
-      !baseDomain.devBaseStates.allocate(baseDomain.count)) {
+      !baseDomain.devBaseStates.allocate(baseDomain.count) ||
+      !baseDomain.devBounds.allocate(baseDomain.count)) {
     return false;
   }
 
   const BaseDeviceInput deviceInput = makeBaseDeviceInput(input, baseDomain);
-  const BaseDeviceOutput deviceOutput{deviceMoments.get(), deviceStatuses.get()};
+  const BaseDeviceOutput deviceOutput{
+      deviceMoments.get(), deviceStatuses.get(),
+      baseDomain.devBounds.get()};
 
   if (!runUnrestrictedPass(config, baseDomain, deviceInput, deviceOutput, stream)) {
     return false;

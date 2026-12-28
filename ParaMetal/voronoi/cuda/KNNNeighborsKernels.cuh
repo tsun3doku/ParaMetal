@@ -28,9 +28,6 @@ struct DeviceKnn {
     uint32_t seedCount;
     const uint32_t* cellStart;
     const BucketEntry* bucketEntries;
-    const int3* cellOffsets;
-    const double* cellOffsetDistances;
-    uint32_t cellOffsetCount;
     DeviceGrid grid;
 };
 
@@ -64,27 +61,63 @@ template<typename T>
 __host__ __device__ inline T knnMax(T a, T b) { return (a > b) ? a : b; }
 
 template<typename TVisitor>
+__host__ __device__ inline void visitKnnCell(
+    const DeviceKnn& knn, int3 queryCell, int dx, int dy, int dz,
+    TVisitor& visitor) {
+    const int cellX = queryCell.x + dx;
+    const int cellY = queryCell.y + dy;
+    const int cellZ = queryCell.z + dz;
+    if (cellX < 0 || cellX >= knn.grid.gridDim.x ||
+        cellY < 0 || cellY >= knn.grid.gridDim.y ||
+        cellZ < 0 || cellZ >= knn.grid.gridDim.z) return;
+    const uint32_t cell = linearCell(cellX, cellY, cellZ, knn.grid);
+    const uint32_t begin = knnMin(knn.cellStart[cell], knn.seedCount);
+    const uint32_t end = knnMin(knnMax(knn.cellStart[cell + 1], begin), knn.seedCount);
+    for (uint32_t index = begin; index < end; ++index) visitor.visit(knn.bucketEntries[index]);
+}
+
+template<typename TVisitor>
+__host__ __device__ inline void visitKnnShell(
+    const DeviceKnn& knn, int3 queryCell, int ring, TVisitor& visitor) {
+    if (ring == 0) {
+        visitKnnCell(knn, queryCell, 0, 0, 0, visitor);
+        return;
+    }
+    for (int y = -ring; y <= ring; ++y) {
+        for (int x = -ring; x <= ring; ++x) {
+            visitKnnCell(knn, queryCell, x, y, -ring, visitor);
+            visitKnnCell(knn, queryCell, x, y, ring, visitor);
+        }
+    }
+    for (int z = -ring + 1; z < ring; ++z) {
+        for (int x = -ring; x <= ring; ++x) {
+            visitKnnCell(knn, queryCell, x, -ring, z, visitor);
+            visitKnnCell(knn, queryCell, x, ring, z, visitor);
+        }
+    }
+    for (int z = -ring + 1; z < ring; ++z) {
+        for (int y = -ring + 1; y < ring; ++y) {
+            visitKnnCell(knn, queryCell, -ring, y, z, visitor);
+            visitKnnCell(knn, queryCell, ring, y, z, visitor);
+        }
+    }
+}
+
+template<typename TVisitor>
 __host__ __device__ inline void traverseKnnCells(const DeviceKnn& knn, double3 queryPoint, TVisitor&& visitor) {
     const int3 queryCell = cellIndexOf(queryPoint, knn.grid);
-    for (uint32_t offsetIndex = 0; offsetIndex < knn.cellOffsetCount; ++offsetIndex) {
-        if (!visitor.shouldContinue(knn.cellOffsetDistances[offsetIndex])) {
-            break;
+    const int maximumRing = knnMax(knnMax(knn.grid.gridDim.x,
+                                         knn.grid.gridDim.y),
+                                  knn.grid.gridDim.z);
+    for (int ring = 0; ring < maximumRing; ++ring) {
+        double lowerBound = 0.0;
+        if (ring > 0) {
+            const double cellWidth = nextafter(1.0 / double(knn.grid.invCellWidth), 0.0);
+            const double separation = knnMax(0.0, nextafter((double(ring) - 1.0) * cellWidth, 0.0));
+            lowerBound = separation > 0.0 ? nextafter(separation * separation, 0.0) : 0.0;
         }
-
-        const int3 offset = knn.cellOffsets[offsetIndex];
-        const int x = queryCell.x + offset.x;
-        const int y = queryCell.y + offset.y;
-        const int z = queryCell.z + offset.z;
-        if (x < 0 || x >= knn.grid.gridDim.x ||
-            y < 0 || y >= knn.grid.gridDim.y ||
-            z < 0 || z >= knn.grid.gridDim.z) continue;
-
-        const uint32_t cell = linearCell(x, y, z, knn.grid);
-        const uint32_t begin = knnMin(knn.cellStart[cell], knn.seedCount);
-        const uint32_t end = knnMin(knnMax(knn.cellStart[cell + 1], begin), knn.seedCount);
-        for (uint32_t index = begin; index < end; ++index) {
-            visitor.visit(knn.bucketEntries[index]);
-        }
+        if (!visitor.shouldContinue(lowerBound)) break;
+        visitKnnShell(knn, queryCell, ring, visitor);
     }
 }
 
@@ -96,7 +129,7 @@ __device__ inline uint32_t nearestSeed(double3 point, const DeviceKnn& knn) {
         uint32_t& bestSeed;
         double& bestDistanceSq;
         __device__ bool shouldContinue(double cellLowerBoundDistSq) const {
-            return bestDistanceSq > cellLowerBoundDistSq;
+            return bestDistanceSq >= cellLowerBoundDistSq;
         }
         __device__ void visit(const BucketEntry& entry) {
             if (entry.id >= 0xffffffffu) return;
@@ -104,7 +137,8 @@ __device__ inline uint32_t nearestSeed(double3 point, const DeviceKnn& knn) {
             const double dy = query.y - double(entry.position.y);
             const double dz = query.z - double(entry.position.z);
             const double distanceSq = dx * dx + dy * dy + dz * dz;
-            if (distanceSq < bestDistanceSq) {
+            if (distanceSq < bestDistanceSq ||
+                (distanceSq == bestDistanceSq && entry.id < bestSeed)) {
                 bestDistanceSq = distanceSq;
                 bestSeed = entry.id;
             }
@@ -116,12 +150,6 @@ __device__ inline uint32_t nearestSeed(double3 point, const DeviceKnn& knn) {
 
 __global__ void knnKernel(DeviceKnn knn, uint32_t* neighbors, double* distanceHeap,
                           uint32_t k, uint32_t* searchFailure,
-                          const uint32_t* deviceQueryIds, uint32_t queryCount,
-                          uint32_t outputBase,
-                          uint32_t outputStride, bool scatterBySeedId);
-
-__global__ void gatherPrefixKernel(const uint32_t* neighbors, uint32_t seedCount,
-                                   uint32_t neighborStride, uint32_t maxNeighbors,
-                                   uint32_t* out);
+                          uint32_t queryCount, uint32_t queryBase);
 
 } // namespace voronoi

@@ -30,7 +30,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick GuiPrivate)
 find_package(Vulkan REQUIRED)
 find_package(OpenMP REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
-find_package(CUDAToolkit 12.0 REQUIRED)
+find_package(CUDAToolkit 12.4 REQUIRED)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/ParaMetal/libs/pybind11 ${CMAKE_CURRENT_BINARY_DIR}/libs/pybind11)
 
 if(WIN32)

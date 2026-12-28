@@ -186,6 +186,9 @@
     <ClCompile Include="runtime\TimelineRuntime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="runtime\SimulationHistory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="runtime\ViewportEditController.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -250,9 +253,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="heat\HeatDomainRuntime.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="heat\HeatPlaybackRuntime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="heat\HeatSystemPlayback.cpp">
@@ -1256,6 +1256,9 @@
     <ClInclude Include="runtime\TimelineRuntime.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="runtime\SimulationHistory.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="runtime\ViewportEditController.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1350,9 +1353,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="heat\HeatDomainRuntime.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="heat\HeatPlaybackRuntime.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="heat\HeatSystemSurfaceStage.hpp">

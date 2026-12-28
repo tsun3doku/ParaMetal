@@ -1,8 +1,10 @@
 #include "../CFDSolver.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 #include "../../cuda/CudaCheck.cuh"
 #include "../../cuda/CudaVulkanDevice.hpp"
@@ -63,10 +65,6 @@ bool CFDSolver::bindOutput(
     return true;
 }
 
-bool CFDSolver::bindReleaseSemaphore(cudaExternalSemaphore_t semaphore) {
-    releaseSemaphore = semaphore;
-    return true;
-}
 void CFDSolver::clearTopology() {
     reconstruction.reset();
     runtime = nullptr;
@@ -116,30 +114,11 @@ void CFDSolver::cleanup() {
     externalCanonicalFaceCount = 0u;
     externalCanonicalBoundaryFlux = nullptr;
     externalCanonicalBoundaryFaceCount = 0u;
-    releaseSemaphore = nullptr;
     cudaDevice = -1;
     initialized = false;
     lastStepGpuMs = 0.0f;
 }
 
-bool CFDSolver::waitForRelease(uint64_t value) {
-    if (value == 0u) return true;
-    if (!initialized || flowStream == nullptr || releaseSemaphore == nullptr) {
-        failed = true;
-        return false;
-    }
-    cudaExternalSemaphoreWaitParams waitParams{};
-    waitParams.params.fence.value = value;
-    if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync(
-            &releaseSemaphore, &waitParams, 1u, flowStream),
-            "wait publication release") ||
-        !cudaUtils::cudaCheck(cudaStreamSynchronize(flowStream),
-            "sync publication release")) {
-        failed = true;
-        return false;
-    }
-    return true;
-}
 void CFDSolver::waitForIdle() {
     if (flowStream != nullptr) {
         cudaStreamSynchronize(flowStream);
@@ -262,12 +241,6 @@ bool CFDSolver::buildTopology(
         clearTopology();
         return false;
     }
-    if (!auditViscousOperator(runtime, stream)) {
-        std::cerr << "[CFDSolver] viscous operator audit failed\n";
-        clearTopology();
-        return false;
-    }
-
     if (!cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync topology build")) {
         clearTopology();
         return false;
@@ -315,8 +288,7 @@ bool CFDSolver::setBoundaryConditions(const DomainBoundaryConditions& conditions
             failed = true;
             return false;
         }
-        if (!buildViscousRates(*runtime, flowStream) ||
-            !auditViscousOperator(*runtime, flowStream)) {
+        if (!buildViscousRates(*runtime, flowStream)) {
             std::cerr << "[CFDSolver] viscous rebuild after boundary " "type change failed\n";
             failed = true;
             return false;
@@ -383,12 +355,6 @@ bool CFDSolver::configureNumerics(
         timeScheme = scheme;
         momentumFluxMode = mode;
         reconstruction.setScheme(reconScheme);
-    }
-    if (reconstructionChanged && runtime != nullptr && fluidNodeCount > 0u) {
-        if (!auditViscousOperator(*runtime, flowStream)) {
-            failed = true;
-            return false;
-        }
     }
     return true;
 }
@@ -644,8 +610,7 @@ bool CFDSolver::publishCompletedState() {
 CFDSolver::StepOutcome CFDSolver::stepCfd(
     float kinematicViscosity,
     float macroDt,
-    float targetCourant,
-    uint64_t releaseWaitValue) {
+    float targetCourant) {
     if (!initialized || runtime == nullptr || fluidNodeCount == 0u ||
         faceCount == 0u || failed) {
         return StepOutcome::Failed;
@@ -665,20 +630,6 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
         std::cerr << "[CFDSolver] step rejected: invalid solver state or inputs" << std::endl;
         failed = true;
         return StepOutcome::Failed;
-    }
-    if (releaseWaitValue > 0u) {
-        if (releaseSemaphore == nullptr) {
-            failed = true;
-            return StepOutcome::Failed;
-        }
-        cudaExternalSemaphoreWaitParams waitParams{};
-        waitParams.params.fence.value = releaseWaitValue;
-        if (!cudaUtils::cudaCheck(cudaWaitExternalSemaphoresAsync(
-                &releaseSemaphore, &waitParams, 1u, flowStream),
-                "wait Vulkan release")) {
-            failed = true;
-            return StepOutcome::Failed;
-        }
     }
     if (!cudaUtils::cudaCheck(cudaEventRecord(stepStart, flowStream), "record step start event")) {
         failed = true;
@@ -738,6 +689,83 @@ CFDSolver::StepOutcome CFDSolver::stepCfd(
                   << " momentumError=" << momentumErrors[0]
                   << " momentumFailureIndex=" << momentumErrors[1]
                   << std::endl;
+
+        cudaSubcycle::SubcycleTimestep timestep{};
+        float maxRate = 0.0f;
+        uint32_t invalidFlag = 0u;
+
+        subcycle.timestep.download(&timestep, 1u);
+        subcycle.maxRate.download(&maxRate, 1u);
+        subcycle.invalidFlag.download(&invalidFlag, 1u);
+
+        std::cerr
+            << "[CFDStability]"
+            << " status=" << uint32_t(timestep.status)
+            << " maxRate=" << maxRate
+            << " invalidFlag=" << invalidFlag
+            << " targetCourant=" << targetCourant
+            << " maxSubsteps=" << MaxCfdSubsteps
+            << std::endl;
+
+        std::vector<float> rates(fluidNodeCount);
+
+        if (subcycle.cellRates.download(
+                rates.data(), rates.size())) {
+
+            const auto worst =
+                std::max_element(rates.begin(), rates.end());
+
+            const uint32_t cell =
+                uint32_t(worst - rates.begin());
+
+            float volume = 0.0f;
+            float viscousRate = 0.0f;
+            glm::vec4 velocity{0.0f};
+            glm::vec4 centroid{0.0f};
+
+            if (cudaMemcpy(
+                    &volume,
+                    runtime->cellVolumesCuda() + cell,
+                    sizeof(float),
+                    cudaMemcpyDeviceToHost) == cudaSuccess &&
+                cudaMemcpy(
+                    &viscousRate,
+                    viscous.cellRate.get() + cell,
+                    sizeof(float),
+                    cudaMemcpyDeviceToHost) == cudaSuccess &&
+                cudaMemcpy(
+                    &velocity,
+                    flow.u0.get() + cell,
+                    sizeof(glm::vec4),
+                    cudaMemcpyDeviceToHost) == cudaSuccess &&
+                cudaMemcpy(
+                    &centroid,
+                    runtime->cellCentroidsCuda() + cell,
+                    sizeof(glm::vec4),
+                    cudaMemcpyDeviceToHost) == cudaSuccess) {
+
+                const double viscous =
+                    double(kinematicViscosity) *
+                    double(viscousRate) / double(ViscousCfl);
+
+                const double advective =
+                    double(*worst) - viscous;
+
+                std::cerr
+                    << "[CFDStabilityCell]"
+                    << " cell=" << cell
+                    << " volume=" << volume
+                    << " advective=" << advective
+                    << " viscous=" << viscous
+                    << " velocity=" << glm::length(glm::vec3(velocity))
+                    << " position=("
+                    << centroid.x << ", "
+                    << centroid.y << ", "
+                    << centroid.z << ")"
+                    << std::endl;
+            }
+        }
+
         failed = true;
         return StepOutcome::Failed;
     }

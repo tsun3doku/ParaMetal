@@ -115,21 +115,18 @@ static __device__ uint32_t queryExactKnn(const DeviceKnn& knn, uint32_t queryId,
 
 __global__ void knnKernel(DeviceKnn knn, uint32_t* neighbors, double* distanceHeap,
                           uint32_t k, uint32_t* searchFailure,
-                          const uint32_t* deviceQueryIds, uint32_t queryCount,
-                          uint32_t outputBase,
-                          uint32_t outputStride, bool scatterBySeedId) {
+                          uint32_t queryCount, uint32_t queryBase) {
     const uint32_t localId = blockIdx.x * blockDim.x + threadIdx.x;
     if (localId >= queryCount) return;
 
-    const uint32_t queryId = deviceQueryIds[localId];
+    const uint32_t queryId = queryBase + localId;
     if (queryId >= knn.seedCount) {
         atomicExch(searchFailure, 1u);
         return;
     }
 
     double* queryDistanceHeap = distanceHeap + size_t(localId) * k;
-    const uint32_t outputRow = scatterBySeedId ? queryId : outputBase + localId;
-    uint32_t* outputIds = neighbors + size_t(outputRow) * outputStride;
+    uint32_t* outputIds = neighbors + size_t(queryId) * k;
     const uint32_t neighborCount = queryExactKnn(
         knn, queryId, k, queryDistanceHeap, outputIds);
     if (neighborCount < k) {
@@ -137,18 +134,6 @@ __global__ void knnKernel(DeviceKnn knn, uint32_t* neighbors, double* distanceHe
     }
     for (uint32_t index = neighborCount; index < k; ++index) {
         outputIds[index] = InvalidNeighborId;
-    }
-}
-
-__global__ void gatherPrefixKernel(const uint32_t* neighbors, uint32_t seedCount,
-                                   uint32_t neighborStride, uint32_t maxNeighbors,
-                                   uint32_t* out) {
-    const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (id >= seedCount) return;
-    const uint32_t* row = neighbors + size_t(id) * neighborStride;
-    uint32_t* destination = out + size_t(id) * maxNeighbors;
-    for (uint32_t index = 0; index < maxNeighbors; ++index) {
-        destination[index] = row[index];
     }
 }
 

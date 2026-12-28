@@ -1,36 +1,77 @@
 #pragma once
 
+#include "runtime/SimulationHistory.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 #include <vulkan/vulkan.h>
 
 class VulkanDevice;
 class MemoryAllocator;
+class FrameSync;
 
 class HeatSystemPlayback {
 public:
+    HeatSystemPlayback(FrameSync& frameSync, SimulationHistoryBudget& budget);
     ~HeatSystemPlayback();
 
-    bool initialize(VulkanDevice& device, MemoryAllocator& allocator, uint32_t nodeCount, uint32_t frameCapacity);
-    void cleanup();
+    HeatSystemPlayback(const HeatSystemPlayback&) = delete;
+    HeatSystemPlayback& operator=(const HeatSystemPlayback&) = delete;
 
-    void recordFrame(VkCommandBuffer cmd, VkBuffer srcTempBuffer, VkDeviceSize srcOffset);
+    bool initialize(VulkanDevice& device, MemoryAllocator& allocator, uint32_t cellCount, uint32_t frameCapacity, uint32_t maxFramesInFlight);
 
     void reset();
+    void cleanup();
 
-    uint32_t getRecordedFrameCount() const { return recordedFrames; }
-    uint32_t getFrameCapacity() const { return frameCapacity; }
-    uint32_t getNodeCount() const { return nodeCount; }
-    VkDeviceSize getFrameStride() const { return frameStride; }
-    bool isValid() const { return historyBuffer != VK_NULL_HANDLE; }
+    bool beginSubmission(uint32_t renderFrameSlot);
+    bool recordFrame(VkCommandBuffer cmd, uint32_t renderFrameSlot, VkBuffer srcTempBuffer, VkDeviceSize srcOffset);
+    void onComputeSubmitted(uint32_t renderFrameSlot);
+    bool pollCompleted();
 
-    VkBuffer getHistoryBuffer() const { return historyBuffer; }
-    VkDeviceSize getHistoryBufferOffset() const { return historyBufferOffset; }
+    bool stageReplayFrame(VkCommandBuffer cmd, uint32_t displayFrame, uint32_t renderFrameSlot, VkBuffer& outBuffer, VkDeviceSize& outOffset);
+
+    uint32_t getRecordedFrameCount() const { return availableFrames; }
+    uint32_t getFrameCapacity() const { return history.getFrameCapacity(); }
+    uint32_t getNodeCount() const { return cellCount; }
+    bool isValid() const { return initialized; }
 
 private:
+    static constexpr uint32_t MaxFramesPerSubmission = 2u;
+
+    struct DownloadSlot {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
+        void* mapped = nullptr;
+        uint32_t frameCount = 0;
+        uint32_t firstFrame = 0;
+        bool submitted = false;
+    };
+
+    struct ReplaySlot {
+        VkBuffer uploadBuffer = VK_NULL_HANDLE;
+        VkDeviceSize uploadOffset = 0;
+        void* uploadMapped = nullptr;
+        VkBuffer deviceBuffer = VK_NULL_HANDLE;
+        VkDeviceSize deviceOffset = 0;
+    };
+
+    void clearDownloadSlot(DownloadSlot& slot);
+
+    FrameSync& frameSync;
+    SimulationHistory history;
     MemoryAllocator* allocator = nullptr;
-    VkBuffer historyBuffer = VK_NULL_HANDLE;
-    VkDeviceSize historyBufferOffset = 0;
-    uint32_t nodeCount = 0;
-    uint32_t frameCapacity = 0;
-    uint32_t recordedFrames = 0;
-    VkDeviceSize frameStride = 0;
+
+    std::vector<DownloadSlot> downloadSlots;
+    std::vector<ReplaySlot> replaySlots;
+
+    uint32_t cellCount = 0;
+    size_t frameBytes = 0;
+
+    uint32_t submittedFrames = 0;
+    uint32_t availableFrames = 0;
+
+    bool recordingStopped = false;
+    bool initialized = false;
 };

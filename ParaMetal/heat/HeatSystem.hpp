@@ -4,10 +4,10 @@
 #include "simgraph/SimNode.hpp"
 #include "util/Structs.hpp"
 #include "util/Units.hpp"
-#include "HeatPlaybackRuntime.hpp"
 #include "HeatDomainRuntime.hpp"
 #include "HeatFluidRuntime.hpp"
 #include "HeatProbeRuntime.hpp"
+#include "HeatSystemPlayback.hpp"
 #include "heat/HeatProbeConfig.hpp"
 #include "heat/HeatFluidVolumeStage.hpp"
 
@@ -23,13 +23,16 @@
 class MemoryAllocator;
 class VulkanDevice;
 class CommandPool;
+class FrameSync;
 class HeatSystemSurfaceStage;
 class TemperatureTelemetryReceiver;
 
 class HeatSystem : public SimNode {
 public:
     HeatSystem(VulkanDevice& vulkanDevice, MemoryAllocator& memoryAllocator,
-        uint32_t maxFramesInFlight, CommandPool& renderCommandPool, CommandPool& transferCommandPool);
+        FrameSync& frameSync, SimulationHistoryBudget& historyBudget,
+        uint32_t maxFramesInFlight,
+        CommandPool& renderCommandPool, CommandPool& transferCommandPool);
     ~HeatSystem() override;
 
     void update(const SimTickContext& context) override;
@@ -58,7 +61,7 @@ public:
         const std::unordered_map<uint32_t, float>& modelConductivity,
         units::LengthUnit worldUnit);
 
-    void clearGlobalVoronoiInput();
+    bool clearGlobalVoronoiInput();
     void setDeviceTopology(const HeatDomainRuntime::DeviceTopology& topology) {
         domainRuntime.setDeviceTopology(topology);
     }
@@ -115,7 +118,6 @@ public:
         VkDeviceSize fragmentIdGridBufferOffset,
         const glm::ivec3& volumeGridDim);
 
-    void resetSimulationState();
     void setDomainBoundaryConditions(
         const uint32_t types[6],
         const float temperaturesC[6],
@@ -126,8 +128,8 @@ public:
     void setGlobalSolverParameters(uint32_t maxIterations, float convergenceTolerance) {
         domainRuntime.setGlobalSolverParameters(maxIterations, convergenceTolerance);
     }
-    void waitForSolvesIdle() { domainRuntime.waitGlobalSolveIdle(); }
-    void releasePendingSolveWaitOnHost() { domainRuntime.releasePendingSolveWaitOnHost(); }
+    bool waitForSolvesIdle() { return domainRuntime.waitGlobalSolveIdle(); }
+    bool releasePendingSolveWaitOnHost() { return domainRuntime.releasePendingSolveWaitOnHost(); }
     void setInitialTemperatures(const std::unordered_map<uint32_t, float>& temperatures);
     bool setRuntimeFluidInitialTemperature(float temperatureC);
     bool setRuntimeVolumetricPowerDensity(uint32_t runtimeModelId, float powerDensity);
@@ -136,6 +138,7 @@ public:
     bool isInitialized() const { return initialized; }
     bool isSubmissionReady() const override;
     bool hasPendingSubmission() const override { return computeWorkPendingThisFrame; }
+    void onComputeSubmitted() override;
     float computeGpuMs() const override { return domainRuntime.getLastSolveMs(); }
     uint64_t completedStepCount() const override { return completedSteps; }
     bool advectionStagingCopyScheduled() const { return domainRuntime.advectionStagingCopyScheduled(); }
@@ -172,7 +175,7 @@ public:
     bool readCurrentSurfaceTemperatures(
         std::vector<std::vector<float>>& temperaturesByModel,
         std::string& outError);
-    void updateHeatProbes();
+    bool updateHeatProbes();
 
 private:
     static constexpr float TimelineFPS = 60.0f;
@@ -199,10 +202,14 @@ private:
         surfaceGradientDirty = true;
         fluidVolumeDirty = true;
     }
-    void configureModelSimResources();
+    bool configureThermalCellLayout();
+    bool resetSimulationState();
+    bool synchronizeTemperatureState(const char* operation);
 
     VulkanDevice& vulkanDevice;
     MemoryAllocator& memoryAllocator;
+    FrameSync& frameSync;
+    SimulationHistoryBudget& historyBudget;
     CommandPool& renderCommandPool;
     CommandPool& transferCommandPool;
     std::vector<VkCommandBuffer> computeCommandBuffers;
@@ -211,7 +218,7 @@ private:
     std::unique_ptr<HeatSystemSurfaceStage> surfaceStage;
 
     HeatDomainRuntime domainRuntime;
-    HeatPlaybackRuntime playbackRuntime;
+    HeatSystemPlayback playback;
     std::unique_ptr<HeatFluidRuntime> fluidRuntime;
     std::unordered_map<uint64_t, std::unique_ptr<HeatProbeRuntime>> probeRuntimes;
 
@@ -254,7 +261,6 @@ private:
 
     heat::DomainBoundaryConditions domainBoundaries = heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC);
 
-    std::unordered_map<uint32_t, uint32_t> simNodeCounts;
     std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
 
     std::unique_ptr<HeatFluidVolumeStage> fluidVolumeStage;
@@ -266,6 +272,10 @@ private:
     bool surfaceDataDirty = true;
     bool surfaceGradientDirty = true;
     bool surfaceTemperatureReadbackRequested = false;
+    bool surfaceTemperatureRecorded = false;
+    bool surfaceGradientRecorded = false;
+    bool fluidVolumeRecorded = false;
+    bool initialCaptureRecorded = false;
     bool generateSurfaceTemperatures = false;
     bool generateSurfaceGradients = false;
     bool generateFluidVolume = false;

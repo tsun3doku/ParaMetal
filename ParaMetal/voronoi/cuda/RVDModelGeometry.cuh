@@ -374,17 +374,25 @@ DeviceVoxelGrid makeRVDVoxelGrid(
     const glm::vec3& meshMax,
     uint32_t voxelResolution);
 
+RVDGeometryStatus validateSolidGeometry(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    const DeviceModelGeometry& geometry,
+    cudaStream_t stream);
+
 bool uploadModelGeometry(
     const std::vector<glm::vec3>& positions,
     const std::vector<uint32_t>& indices,
     uint32_t runtimeModelId,
     uint32_t voxelResolution,
     DeviceModelGeometry& geometry,
+    RVDGeometryStatus& geometryStatus,
     cudaStream_t stream = nullptr);
 
 bool uploadGeometries(
     const RVDInput& input,
     std::vector<DeviceModelGeometry>& geometries,
+    RVDGeometryStatus& geometryStatus,
     cudaStream_t stream = nullptr);
 
 bool uploadIntrinsicSurfaceGeometry(

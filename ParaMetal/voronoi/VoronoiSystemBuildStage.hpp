@@ -47,7 +47,7 @@ class VoronoiSystemBuildStage {
     void cleanup();
  
   private:
-    bool uploadCandidateInputs(const std::vector<glm::vec4> &positions, const std::vector<uint32_t> &neighborIndices);
+    bool uploadCandidateInputs(const std::vector<glm::vec4> &positions);
 
     VulkanDevice &vulkanDevice;
     MemoryAllocator &memoryAllocator;
@@ -56,6 +56,8 @@ class VoronoiSystemBuildStage {
     uint32_t outCandidateNodeCount = 0;
     VkBuffer outCandidateNeighborIndicesBuffer = VK_NULL_HANDLE;
     VkDeviceSize outCandidateNeighborIndicesBufferOffset = 0;
+    VulkanExternalBuffer outCandidateNeighborExternal;
+    CudaExternalBuffer cudaCandidateNeighborExternal;
     VkBuffer outSeedPositionBuffer = VK_NULL_HANDLE;
     VkDeviceSize outSeedPositionBufferOffset = 0;
     VkBuffer outCandidatePointVertexBuffer = VK_NULL_HANDLE;

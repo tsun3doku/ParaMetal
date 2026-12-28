@@ -9,24 +9,9 @@
 #include <vulkan/vulkan.h>
 
 class VulkanDevice;
-class VulkanExternalBuffer;
-class CudaExternalBuffer;
 
 class HeatGlobalSolver {
 public:
-    struct TemperatureNodes {
-        std::vector<uint32_t> gatherOffsets;
-        std::vector<uint32_t> gatherLocalNodeIds;
-        std::vector<float> gatherWeights;
-        std::vector<uint32_t> gatherSolverNodeIds;
-        std::vector<uint32_t> scatterLocalNodeIds;
-        std::vector<uint32_t> scatterSolverNodeIds;
-        const VulkanExternalBuffer* externalA = nullptr;
-        const VulkanExternalBuffer* externalB = nullptr;
-        CudaExternalBuffer* temperatureA = nullptr;
-        CudaExternalBuffer* temperatureB = nullptr;
-    };
-
     HeatGlobalSolver();
     ~HeatGlobalSolver();
 
@@ -38,7 +23,8 @@ public:
         const vem::VEMTraceSystem& traceSystem,
         const std::vector<float>& cellCapacityOverDt,
         const std::vector<float>& cellSourceAdditions,
-        const std::vector<TemperatureNodes>& temperatureNodes,
+        float* unifiedStateA,
+        float* unifiedStateB,
         const std::vector<float>& fixedCellTemperatures = {});
 
     enum class SolvePollResult {
@@ -54,7 +40,7 @@ public:
         bool runAdvection);
 
     SolvePollResult poll() const;
-    void waitIdle();
+    bool waitIdle();
 
     bool updateValues(
         const vem::VEMTraceSystem& traceSystem,

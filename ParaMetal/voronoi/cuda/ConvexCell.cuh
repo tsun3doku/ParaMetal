@@ -13,6 +13,9 @@ namespace voronoi::rvdDevice {
 using cudaRobust::PredicateResult;
 using cudaRobust::determinant4x4FilteredDouble;
 using cudaRobust::det4x4ExactSign;
+using cudaRobust::VertexPredicate;
+using cudaRobust::buildVertexPredicate;
+using cudaRobust::evaluateVertexPredicate;
 using cudaMath::add3;
 using cudaMath::sub3;
 using cudaMath::mul3;
@@ -34,6 +37,29 @@ __host__ __device__ inline int domainFaceFromTag(int tag) {
         return -1;
     }
     return DomainFaceBase - tag;
+}
+
+__device__ inline double3 vertexPositionFromPlanes(
+    const double4* planes, int planeCount, uint3 triplet) {
+    if (triplet.x >= uint32_t(planeCount) ||
+        triplet.y >= uint32_t(planeCount) ||
+        triplet.z >= uint32_t(planeCount)) {
+        return make_double3(0.0, 0.0, 0.0);
+    }
+    const double4 p0 = planes[triplet.x];
+    const double4 p1 = planes[triplet.y];
+    const double4 p2 = planes[triplet.z];
+    const double m12 = p1.x * p2.y - p1.y * p2.x;
+    const double m13 = p1.x * p2.z - p1.z * p2.x;
+    const double m14 = p1.x * p2.w - p1.w * p2.x;
+    const double m23 = p1.y * p2.z - p1.z * p2.y;
+    const double m24 = p1.y * p2.w - p1.w * p2.y;
+    const double m34 = p1.z * p2.w - p1.w * p2.z;
+    const double x = -p0.w * m23 - p0.y * m34 + p0.z * m24;
+    const double y = p0.x * m34 + p0.w * m13 - p0.z * m14;
+    const double z = -p0.x * m24 + p0.y * m14 - p0.w * m12;
+    const double w = p0.x * m23 - p0.y * m13 + p0.z * m12;
+    return make_double3(x / w, y / w, z / w);
 }
 
 struct DiscoveryLimits {
@@ -61,6 +87,7 @@ struct ConvexCellStorageT {
 template <class Limits>
 struct CellClipWorkspaceT {
     uint32_t boundaryNext[Limits::P];
+    double3 vertexPositions[Limits::V];
 };
 
 using ConvexCellStorage = ConvexCellStorageT<DiscoveryLimits>;
@@ -75,6 +102,8 @@ struct ConvexCell {
     uint3* vertices = nullptr;
     double* planeAreas = nullptr;
     double* planeAreaAbsSums = nullptr;
+    double3* vertexPositions = nullptr;
+    VertexPredicate* vertexPredicates = nullptr;
     uint32_t planeCapacity = 0;
     uint32_t vertexCapacity = 0;
     int vertexCount = 0;
@@ -85,15 +114,18 @@ struct ConvexCell {
     __device__ void attachStorage(StorageT& storage,
                                   WorkspaceT& workspace,
                                   uint32_t planeLimit = DiscoveryLimits::P,
-                                  uint32_t vertexLimit = DiscoveryLimits::V) {
+                                  uint32_t vertexLimit = DiscoveryLimits::V,
+                                  VertexPredicate* predicates = nullptr) {
         planes = storage.planes;
         planeNeighborIds = storage.planeNeighborIds;
         boundaryNext = workspace.boundaryNext;
         vertices = storage.vertices;
         planeAreas = storage.planeAreas;
         planeAreaAbsSums = storage.planeAreaAbsSums;
+        vertexPositions = workspace.vertexPositions;
         planeCapacity = planeLimit;
         vertexCapacity = vertexLimit;
+        vertexPredicates = predicates;
     }
 
     template <typename SourceT>
@@ -144,6 +176,14 @@ struct ConvexCell {
         }
     }
 
+    __device__ void initializeVertexPredicate(int vertex) {
+        const uint3 t = vertices[vertex];
+        vertexPredicates[vertex] = buildVertexPredicate(
+            planes[t.x],
+            planes[t.y],
+            planes[t.z]);
+    }
+
     __device__ bool initializeDomainBox(const double4* domainPlanes) {
         if (planeCapacity < 6 || vertexCapacity < 8) {
             fail(RVDStatus::InvalidIndex);
@@ -170,6 +210,12 @@ struct ConvexCell {
         vertices[6] = make_uint3(2, 4, 1);
         vertices[7] = make_uint3(4, 3, 1);
 
+        if (vertexPredicates != nullptr) {
+            for (int v = 0; v < vertexCount; ++v) {
+                initializeVertexPredicate(v);
+            }
+        }
+
         return true;
     }
 
@@ -180,40 +226,49 @@ struct ConvexCell {
     }
 
     __device__ double3 vertexPosition(uint3 triplet) const {
-        if (triplet.x >= uint32_t(planeCount) || triplet.y >= uint32_t(planeCount) ||
-            triplet.z >= uint32_t(planeCount)) {
-            return make_double3(0.0, 0.0, 0.0);
-        }
-        const double4 p0 = planes[triplet.x], p1 = planes[triplet.y], p2 = planes[triplet.z];
-        const double m12 = p1.x * p2.y - p1.y * p2.x;
-        const double m13 = p1.x * p2.z - p1.z * p2.x;
-        const double m14 = p1.x * p2.w - p1.w * p2.x;
-        const double m23 = p1.y * p2.z - p1.z * p2.y;
-        const double m24 = p1.y * p2.w - p1.w * p2.y;
-        const double m34 = p1.z * p2.w - p1.w * p2.z;
-        const double x = -p0.w * m23 - p0.y * m34 + p0.z * m24;
-        const double y = p0.x * m34 + p0.w * m13 - p0.z * m14;
-        const double z = -p0.x * m24 + p0.y * m14 - p0.w * m12;
-        const double w = p0.x * m23 - p0.y * m13 + p0.z * m12;
-        return make_double3(x / w, y / w, z / w);
+        return vertexPositionFromPlanes(planes, planeCount, triplet);
     }
 
-    __device__ bool vertexOutside(uint3 triplet, uint32_t newPlane) {
-        if (triplet.x >= uint32_t(planeCount) || triplet.y >= uint32_t(planeCount) ||
-            triplet.z >= uint32_t(planeCount) || newPlane >= uint32_t(planeCount)) {
+    __device__ bool vertexOutside(int vertex, uint32_t newPlane) {
+        if (newPlane >= uint32_t(planeCount)) {
             fail(RVDStatus::InvalidIndex);
             return false;
         }
-        const double4 p0 = planes[triplet.x], p1 = planes[triplet.y], p2 = planes[triplet.z];
+
         const double4 cut = planes[newPlane];
 
-        const PredicateResult res = determinant4x4FilteredDouble(p0, p1, p2, cut);
-        if (fabs(res.value) > res.errorBound) {
-            return res.value > 0.0;
+        if (vertexPredicates != nullptr) {
+            const PredicateResult res =
+                evaluateVertexPredicate(vertexPredicates[vertex], cut);
+
+            if (fabs(res.value) > res.errorBound) {
+                return res.value > 0.0;
+            }
         }
 
-        const int exactSign = det4x4ExactSign(p0, p1, p2, cut);
-        return exactSign > 0;
+        const uint3 triplet = vertices[vertex];
+
+        if (triplet.x >= uint32_t(planeCount) ||
+            triplet.y >= uint32_t(planeCount) ||
+            triplet.z >= uint32_t(planeCount)) {
+            fail(RVDStatus::InvalidIndex);
+            return false;
+        }
+
+        const double4 p0 = planes[triplet.x];
+        const double4 p1 = planes[triplet.y];
+        const double4 p2 = planes[triplet.z];
+
+        if (vertexPredicates == nullptr) {
+            const PredicateResult res =
+                determinant4x4FilteredDouble(p0, p1, p2, cut);
+
+            if (fabs(res.value) > res.errorBound) {
+                return res.value > 0.0;
+            }
+        }
+
+        return det4x4ExactSign(p0, p1, p2, cut) > 0;
     }
 
     __device__ bool newVertex(uint32_t a, uint32_t b, uint32_t c) {
@@ -225,7 +280,11 @@ struct ConvexCell {
             fail(RVDStatus::VertexOverflow);
             return false;
         }
-        vertices[vertexCount++] = make_uint3(a, b, c);
+        vertices[vertexCount] = make_uint3(a, b, c);
+        if (vertexPredicates != nullptr) {
+            initializeVertexPredicate(vertexCount);
+        }
+        ++vertexCount;
         return true;
     }
 
@@ -300,11 +359,20 @@ struct ConvexCell {
         int removedCount = 0;
         int vertex = 0;
         while (vertex < vertexCount) {
-            if (vertexOutside(vertices[vertex], newPlane)) {
+            if (vertexOutside(vertex, newPlane)) {
                 --vertexCount;
-                const uint3 temp = vertices[vertex];
-                vertices[vertex] = vertices[vertexCount];
-                vertices[vertexCount] = temp;
+
+                if (vertex != vertexCount) {
+                    const uint3 temp = vertices[vertex];
+                    vertices[vertex] = vertices[vertexCount];
+                    vertices[vertexCount] = temp;
+
+                    if (vertexPredicates != nullptr) {
+                        vertexPredicates[vertex] =
+                            vertexPredicates[vertexCount];
+                    }
+                }
+
                 ++removedCount;
             } else {
                 ++vertex;
@@ -465,8 +533,18 @@ __device__ inline int findFaceEdgeNeighbor(
 }
 
 // measure active face from cyclic vertex boundary
+__device__ inline void evaluateVertexPositions(
+    const ConvexCell& cell, double3* positions) {
+    for (int vertex = 0; vertex < cell.vertexCount; ++vertex) {
+        positions[vertex] = cell.vertexPosition(cell.vertices[vertex]);
+    }
+}
+
 __device__ inline bool accumulatePlaneMeasures(
-    ConvexCell &cell, int basePlaneCount, double sign) {
+    ConvexCell &cell,
+    const double3* positions,
+    int basePlaneCount,
+    double sign) {
     const int planeLimit = basePlaneCount < 0
         ? cell.planeCount
         : (basePlaneCount < cell.planeCount ? basePlaneCount : cell.planeCount);
@@ -529,7 +607,7 @@ __device__ inline bool accumulatePlaneMeasures(
             return false;
         }
 
-        const double3 anchor = cell.vertexPosition(startTriplet);
+        const double3 anchor = positions[startVertex];
         int currentVertex = findFaceEdgeNeighbor(cell, startEdge, startVertex);
         if (currentVertex < 0) {
             cell.fail(RVDStatus::InconsistentBoundary);
@@ -539,7 +617,7 @@ __device__ inline bool accumulatePlaneMeasures(
         uint32_t incomingEdge = startEdge;
         int visitedVertices = 2;
         double signedArea = 0.0;
-        double3 currentPosition = cell.vertexPosition(cell.vertices[currentVertex]);
+        double3 currentPosition = positions[currentVertex];
         while (currentVertex != startVertex && visitedVertices <= faceVertexCount) {
             const uint3 currentTriplet = cell.vertices[currentVertex];
             const uint32_t outgoingEdge = otherFacePlane(currentTriplet, uint32_t(plane), incomingEdge);
@@ -554,7 +632,7 @@ __device__ inline bool accumulatePlaneMeasures(
             }
 
             if (nextVertex != startVertex) {
-                const double3 nextPosition = cell.vertexPosition(cell.vertices[nextVertex]);
+                const double3 nextPosition = positions[nextVertex];
                 const double3 currentOffset = sub3(currentPosition, anchor);
                 const double3 nextOffset = sub3(nextPosition, anchor);
                 const double triangleArea = 0.5 * dot3(cross3(currentOffset, nextOffset), unitNormal);
@@ -600,11 +678,18 @@ __device__ inline double4 integrateCell(
     const double3 seed = make_double3(seedF3.x, seedF3.y, seedF3.z);
     double4 bary = make_double4(0.0, 0.0, 0.0, 0.0);
 
+    if (cell.status != RVDStatus::Success) return bary;
+    if (cell.vertexPositions == nullptr) {
+        cell.fail(RVDStatus::InvalidIndex);
+        return bary;
+    }
+    evaluateVertexPositions(cell, cell.vertexPositions);
+
     for (int vertex = 0;
          vertex < cell.vertexCount && cell.status == RVDStatus::Success;
          ++vertex) {
 
-        const auto aPos = cell.vertexPosition(cell.vertices[vertex]);
+        const auto aPos = cell.vertexPositions[vertex];
         const double3 a = make_double3(aPos.x, aPos.y, aPos.z);
         const double3 ac = sub3(seed, a);
         const uint3 planeIds = cell.vertices[vertex];
@@ -669,7 +754,8 @@ __device__ inline double4 integrateCell(
     }
 
     if (cell.status == RVDStatus::Success &&
-        !accumulatePlaneMeasures(cell, basePlaneCount, sign)) {
+        !accumulatePlaneMeasures(
+            cell, cell.vertexPositions, basePlaneCount, sign)) {
         return bary;
     }
 

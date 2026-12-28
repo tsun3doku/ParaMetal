@@ -366,11 +366,9 @@ __global__ void validateCellFragmentCsrKernel(
       reportTopologyError(invalid, TopologyErrorCellCsr, index);
       return;
     }
-    for (uint32_t previous = begin; previous < entry; ++previous) {
-      if (cellFragments[previous] == fragment) {
-        reportTopologyError(invalid, TopologyErrorCellCsr, index);
-        return;
-      }
+    if (entry > begin && cellFragments[entry - 1u] >= fragment) {
+      reportTopologyError(invalid, TopologyErrorCellCsr, index);
+      return;
     }
     atomicOr(&seenFragments[fragment], 1u);
   }
@@ -583,7 +581,8 @@ public:
 
     std::vector<cudaGeometry::DeviceModelGeometry> geometries;
     if (!stage([&] {
-          return cudaGeometry::uploadGeometries(input, geometries, stream);
+          return cudaGeometry::uploadGeometries(
+              input, geometries, result.geometryStatus, stream);
         })) {
       return false;
     }
@@ -640,7 +639,8 @@ public:
           }
 
           if (config.lloydIterations > 0) {
-            if (lastMovedCount == 0 && lloydDomain.count == relaxedSeeds.size()) {
+            if (lastMovedCount == 0 &&
+                lloydDomain.count == relaxedSeeds.size()) {
               baseDomain = std::move(lloydDomain);
               baseDomainReady = true;
             } else if (!effectiveInput.seedSpatialIndex->buildSpatialIndex(relaxedSeeds)) {
@@ -655,7 +655,8 @@ public:
 
     if (!baseDomainReady) {
       if (!stage([&] {
-            return prepareBaseDomain(effectiveInput, baseDomain) && buildBaseCells(effectiveInput, config, baseDomain, stream);
+            return prepareBaseDomain(effectiveInput, baseDomain) &&
+                buildBaseCells(effectiveInput, config, baseDomain, stream);
           })) {
         return false;
       }
@@ -682,7 +683,10 @@ public:
 
     std::vector<ModelRestriction> models;
     if (!stage([&] {
-          return restrictModels(effectiveInput, config, geometries, baseDomain, models);
+          const bool restricted =
+              restrictModels(effectiveInput, config, geometries, baseDomain, models);
+          baseDomain.devBounds.reset();
+          return restricted;
         })) {
       return false;
     }
@@ -918,75 +922,45 @@ private:
   bool publishDerivedTopology(uint32_t seedCount) {
     cudaUtils::CudaBuffer<uint8_t> scratch;
 
+    uint32_t boundaryCount = 0u;
+    uint32_t sideCount = 0u;
+    uint32_t spaceFragmentCount = 0u;
+    cudaUtils::CudaBuffer<uint32_t> boundaryFlags, boundaryOffsets;
+    cudaUtils::CudaBuffer<uint32_t> sideCounts, sideOffsets;
+    cudaUtils::CudaBuffer<uint32_t> spaceFlags, spaceOffsets;
+
     if (outFaceCount > 0u) {
-      cudaUtils::CudaBuffer<uint32_t> flags, offsets;
-      if (!flags.allocate(outFaceCount) ||
-          !offsets.allocate(size_t(outFaceCount) + 1u)) {
+      if (!boundaryFlags.allocate(outFaceCount) ||
+          !boundaryOffsets.allocate(size_t(outFaceCount) + 1u)) {
         return false;
       }
       markBoundaryFacesKernel<<<
           rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
-          outFaceCount, outFaceTypes.get(), flags.get());
+          outFaceCount, outFaceTypes.get(), boundaryFlags.get());
       if (!rvdHost::checkLaunch("launch markBoundaryFacesKernel") ||
           !rvdHost::exclusiveSum(
-              flags.get(), offsets.get(), int(outFaceCount), scratch, stream)) {
+              boundaryFlags.get(), boundaryOffsets.get(), int(outFaceCount), scratch, stream)) {
         return false;
       }
-      uint32_t boundaryCount = 0;
-      if (!rvdHost::readLastExclusiveScanTotal(
-              flags.get(), offsets.get(), outFaceCount, stream, boundaryCount,
-              "read boundary face count")) {
-        return false;
-      }
-      if (!outBoundaryFaceIndices.allocate(boundaryCount)) return false;
-      if (boundaryCount > 0u) {
-        scatterBoundaryFacesKernel<<<
-            rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
-            outFaceCount, flags.get(), offsets.get(),
-            outBoundaryFaceIndices.get());
-        if (!rvdHost::checkLaunch("launch scatterBoundaryFacesKernel")) {
-          return false;
-        }
-      }
-      outBoundaryCount = boundaryCount;
     }
 
-    if (outFragmentCount == 0u || seedCount == 0u) return true;
-
-    {
-      cudaUtils::CudaBuffer<uint32_t> counts, offsets, cursor;
-      if (!counts.allocate(outFragmentCount) ||
-          !offsets.allocate(size_t(outFragmentCount) + 1u) ||
-          !rvdHost::zero(counts.get(), size_t(outFragmentCount) * sizeof(uint32_t), stream,
+    if (outFragmentCount > 0u && outFaceCount > 0u) {
+      if (!sideCounts.allocate(outFragmentCount) ||
+          !sideOffsets.allocate(size_t(outFragmentCount) + 1u) ||
+          !rvdHost::zero(sideCounts.get(), size_t(outFragmentCount) * sizeof(uint32_t), stream,
                          "clear fragment face side counts")) {
         return false;
       }
       countFragmentFaceSidesKernel<<<
           rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
           outFaceCount, outFaceFragmentA.get(), outFaceFragmentB.get(),
-          outFragmentCount, counts.get());
+          outFragmentCount, sideCounts.get());
       if (!rvdHost::checkLaunch("launch countFragmentFaceSidesKernel") ||
-          !rvdHost::inclusiveSum(counts.get(), offsets.get() + 1u, int(outFragmentCount), scratch, stream) ||
-          !cudaUtils::cudaCheck(cudaMemsetAsync(offsets.get(), 0, sizeof(uint32_t), stream),
+          !rvdHost::inclusiveSum(sideCounts.get(), sideOffsets.get() + 1u, int(outFragmentCount), scratch, stream) ||
+          !cudaUtils::cudaCheck(cudaMemsetAsync(sideOffsets.get(), 0, sizeof(uint32_t), stream),
                                 "initialize fragment face offsets")) {
         return false;
       }
-      uint32_t sideCount = 0u;
-      if (!rvdHost::readAt(sideCount, offsets.get(), outFragmentCount, stream,
-                           "read fragment face side count") ||
-          !outFragmentFaceSides.allocate(sideCount) ||
-          !cursor.allocate(outFragmentCount)) {
-        return false;
-      }
-      initializeFragmentFaceCursorKernel<<<
-          rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-          outFragmentCount, offsets.get(), cursor.get());
-      scatterFragmentFaceSidesKernel<<<
-          rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
-          outFaceCount, outFaceFragmentA.get(), outFaceFragmentB.get(),
-          outFragmentCount, cursor.get(), outFragmentFaceSides.get());
-      if (!rvdHost::checkLaunch("launch scatterFragmentFaceSidesKernel")) return false;
-      outFragmentFaceOffsets = std::move(offsets);
     }
 
     if (outCellFragmentOffsets.size() != size_t(seedCount) + 1u ||
@@ -996,32 +970,96 @@ private:
       return false;
     }
 
-    cudaUtils::CudaBuffer<uint32_t> flags, offsets;
-    if (!flags.allocate(outFragmentCount) ||
-        !offsets.allocate(size_t(outFragmentCount) + 1u)) {
+    if (outFragmentCount > 0u) {
+      if (!spaceFlags.allocate(outFragmentCount) ||
+          !spaceOffsets.allocate(size_t(outFragmentCount) + 1u)) {
+        return false;
+      }
+      markSpaceFragmentsKernel<<<
+          rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
+          outFragmentCount, outFragmentOwnerModelIds.get(), spaceFlags.get());
+      if (!rvdHost::checkLaunch("launch markSpaceFragmentsKernel") ||
+          !rvdHost::exclusiveSum(
+              spaceFlags.get(), spaceOffsets.get(), int(outFragmentCount), scratch, stream)) {
+        return false;
+      }
+    }
+
+    uint32_t *countReadback = nullptr;
+    if (!cudaUtils::cudaCheck(cudaHostAlloc(
+            reinterpret_cast<void **>(&countReadback), 5u * sizeof(uint32_t),
+            cudaHostAllocPortable), "allocate topology count readback")) return false;
+    std::fill(countReadback, countReadback + 5u, 0u);
+    bool countCopiesQueued = true;
+    if (outFaceCount > 0u) {
+      countCopiesQueued = cudaUtils::cudaCheck(cudaMemcpyAsync(countReadback + 0u,
+                boundaryFlags.get() + outFaceCount - 1u, sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, stream), "read boundary face flag") &&
+          cudaUtils::cudaCheck(cudaMemcpyAsync(countReadback + 1u,
+                boundaryOffsets.get() + outFaceCount - 1u, sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, stream), "read boundary face offset");
+    }
+    if (countCopiesQueued && outFragmentCount > 0u && outFaceCount > 0u) {
+      countCopiesQueued = cudaUtils::cudaCheck(cudaMemcpyAsync(countReadback + 2u,
+            sideOffsets.get() + outFragmentCount, sizeof(uint32_t),
+            cudaMemcpyDeviceToHost, stream), "read fragment face side count");
+    }
+    if (countCopiesQueued && outFragmentCount > 0u) {
+      countCopiesQueued = cudaUtils::cudaCheck(cudaMemcpyAsync(countReadback + 3u,
+                spaceOffsets.get() + outFragmentCount - 1u, sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, stream), "read space fragment offset") &&
+          cudaUtils::cudaCheck(cudaMemcpyAsync(countReadback + 4u,
+                spaceFlags.get() + outFragmentCount - 1u, sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, stream), "read space fragment flag");
+    }
+    if (!countCopiesQueued) {
+      cudaFreeHost(countReadback);
       return false;
     }
-    markSpaceFragmentsKernel<<<
-        rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-        outFragmentCount, outFragmentOwnerModelIds.get(), flags.get());
-    if (!rvdHost::checkLaunch("launch markSpaceFragmentsKernel") ||
-        !rvdHost::exclusiveSum(
-            flags.get(), offsets.get(), int(outFragmentCount), scratch, stream)) {
+    if (!cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "sync topology counts")) {
+      cudaFreeHost(countReadback);
       return false;
     }
-    uint32_t spaceFragmentCount = 0;
-    if (!rvdHost::readLastExclusiveScanTotal(
-            flags.get(), offsets.get(), outFragmentCount, stream,
-            spaceFragmentCount, "read space fragment count")) {
-      return false;
+    if (outFaceCount > 0u) boundaryCount = countReadback[1] + countReadback[0];
+    if (outFragmentCount > 0u) {
+      sideCount = countReadback[2];
+      spaceFragmentCount = countReadback[3] + countReadback[4];
     }
+    cudaFreeHost(countReadback);
+
+    if (!outBoundaryFaceIndices.allocate(boundaryCount)) return false;
+    if (boundaryCount > 0u) {
+      scatterBoundaryFacesKernel<<<
+          rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
+          outFaceCount, boundaryFlags.get(), boundaryOffsets.get(),
+          outBoundaryFaceIndices.get());
+      if (!rvdHost::checkLaunch("launch scatterBoundaryFacesKernel")) return false;
+    }
+    outBoundaryCount = boundaryCount;
+
+    if (outFragmentCount > 0u && outFaceCount > 0u) {
+      cudaUtils::CudaBuffer<uint32_t> cursor;
+      if (!outFragmentFaceSides.allocate(sideCount) || !cursor.allocate(outFragmentCount)) return false;
+      initializeFragmentFaceCursorKernel<<<
+          rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
+          outFragmentCount, sideOffsets.get(), cursor.get());
+      scatterFragmentFaceSidesKernel<<<
+          rvdHost::blockCount(outFaceCount), rvdHost::BlockSize, 0, stream>>>(
+          outFaceCount, outFaceFragmentA.get(), outFaceFragmentB.get(),
+          outFragmentCount, cursor.get(), outFragmentFaceSides.get());
+      if (!rvdHost::checkLaunch("launch scatterFragmentFaceSidesKernel")) return false;
+      outFragmentFaceOffsets = std::move(sideOffsets);
+    }
+
+    if (outFragmentCount == 0u || seedCount == 0u) return true;
+
     if (!outFragmentToSpaceIndex.allocate(outFragmentCount) ||
         !outSpaceToFragmentIndex.allocate(spaceFragmentCount)) {
       return false;
     }
     scatterSpaceFragmentsKernel<<<
         rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-        outFragmentCount, flags.get(), offsets.get(),
+        outFragmentCount, spaceFlags.get(), spaceOffsets.get(),
         outFragmentToSpaceIndex.get(), outSpaceToFragmentIndex.get());
     if (!rvdHost::checkLaunch("launch scatterSpaceFragmentsKernel")) {
       return false;
@@ -1039,6 +1077,11 @@ private:
       return false;
     }
     cudaUtils::CudaBuffer<unsigned long long> invalid;
+    if (outFaceCount > std::numeric_limits<uint32_t>::max() / 2u) return false;
+    const size_t seenCapacity = std::max(
+        size_t(2u) * outFaceCount, size_t(outFragmentCount));
+    cudaUtils::CudaBuffer<uint32_t> seen;
+    if (seenCapacity > 0u && !seen.allocate(seenCapacity)) return false;
     const unsigned long long initial[2] = {0ull, ~0ull};
     if (!invalid.allocate(2u) || !invalid.uploadAsync(initial, 2u, stream)) {
       return false;
@@ -1086,7 +1129,6 @@ private:
           outBoundaryFaceIndices.get(), outFaceTypes.get(), invalid.get());
     }
 
-    cudaUtils::CudaBuffer<uint32_t> seenSides;
     if (outFragmentCount > 0u) {
       if (outFragmentFaceOffsets.size() != size_t(outFragmentCount) + 1u ||
           outFaceCount > std::numeric_limits<uint32_t>::max() / 2u ||
@@ -1099,9 +1141,8 @@ private:
       }
       const uint32_t fragmentFaceSideCount =
           uint32_t(outFragmentFaceSides.size());
-      if (!seenSides.allocate(2u * outFaceCount) ||
-          !rvdHost::zero(
-              seenSides.get(), size_t(2u * outFaceCount) * sizeof(uint32_t),
+      if (!rvdHost::zero(
+              seen.get(), size_t(2u) * outFaceCount * sizeof(uint32_t),
               stream, "clear fragment face validation")) {
         return false;
       }
@@ -1114,7 +1155,7 @@ private:
             rvdHost::blockCount(fragmentFaceSideCount), rvdHost::BlockSize, 0, stream>>>(
             fragmentFaceSideCount, outFaceCount, outFragmentCount,
             outFragmentFaceSides.get(), outFaceFragmentA.get(),
-            outFaceFragmentB.get(), seenSides.get(), invalid.get());
+            outFaceFragmentB.get(), seen.get(), invalid.get());
       }
       validateFragmentFaceCsrKernel<<<
           rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
@@ -1125,15 +1166,14 @@ private:
         validateFragmentFaceCoverageKernel<<<
             rvdHost::blockCount(2u * outFaceCount), rvdHost::BlockSize, 0, stream>>>(
             outFaceCount, outFragmentCount, outFaceFragmentA.get(),
-            outFaceFragmentB.get(), seenSides.get(), invalid.get());
+            outFaceFragmentB.get(), seen.get(), invalid.get());
       }
     }
 
-    cudaUtils::CudaBuffer<uint32_t> seenFragments;
     if (seedCount > 0u && outFragmentCount > 0u) {
-      if (!seenFragments.allocate(outFragmentCount) ||
-          !rvdHost::zero(
-              seenFragments.get(), size_t(outFragmentCount) * sizeof(uint32_t), stream,
+      const size_t fragmentCapacity = size_t(outFragmentCount);
+      if (!rvdHost::zero(
+              seen.get(), fragmentCapacity * sizeof(uint32_t), stream,
               "clear CSR coverage")) {
         return false;
       }
@@ -1141,10 +1181,10 @@ private:
           rvdHost::blockCount(seedCount + 1u), rvdHost::BlockSize, 0, stream>>>(
           seedCount, outFragmentCount, outCellMembershipCount,
           outCellFragmentOffsets.get(), outCellFragments.get(),
-          seenFragments.get(), invalid.get());
+          seen.get(), invalid.get());
       validateCellFragmentCoverageKernel<<<
           rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-          outFragmentCount, seenFragments.get(), invalid.get());
+          outFragmentCount, seen.get(), invalid.get());
     }
 
     if (outSpaceFragmentCount > 0u || outFragmentCount > 0u) {

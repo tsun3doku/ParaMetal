@@ -1,47 +1,81 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <cuda_runtime.h>
 #include <vulkan/vulkan.h>
 
-#include "../vulkan/VulkanExternalBuffer.hpp"
-#include "../cuda/CudaExternalBuffer.hpp"
+#include "../cuda/CudaBuffer.cuh"
+#include "../runtime/SimulationHistory.hpp"
 
-class VulkanDevice;
+class MemoryAllocator;
 
-// Per-step velocity frames stored with aligned frame stride.
 class CFDSystemPlayback {
 public:
+    CFDSystemPlayback(MemoryAllocator& allocator, SimulationHistoryBudget& budget);
+
     ~CFDSystemPlayback();
 
-    bool initialize(VulkanDevice& device, int cudaDevice, uint32_t nodeCount, uint32_t frameCapacity);
-    void cleanup();
+    CFDSystemPlayback(const CFDSystemPlayback&) = delete;
+    CFDSystemPlayback& operator=(const CFDSystemPlayback&) = delete;
 
+    bool initialize(uint32_t nodeCount, uint32_t frameCapacity, uint32_t maxFramesInFlight);
     bool recordFrame(const float4* source, cudaStream_t stream);
+    bool pollCompletedTransfers();
+    bool stageFrameVulkan(uint32_t frame, uint32_t frameSlot, VkBuffer& outBuffer, VkDeviceSize& outOffset);
+
+    const float4* uploadFrameCuda(uint32_t frame, cudaStream_t stream);
 
     void reset();
+    void cleanup();
 
-    const float4* frameCuda(uint32_t frame) const {
-        if (frame >= recordedFrames) return nullptr;
-        const auto* base = reinterpret_cast<const uint8_t*>(historyMapping.getPointer());
-        return reinterpret_cast<const float4*>(base + size_t(frame) * frameStride);
+    uint32_t getRecordedFrameCount() const {
+        return availableFrames;
     }
 
-    uint32_t getRecordedFrameCount() const { return recordedFrames; }
-    uint32_t getFrameCapacity() const { return frameCapacity; }
-    uint32_t getNodeCount() const { return nodeCount; }
-    VkDeviceSize getFrameStride() const { return frameStride; }
-    bool isValid() const { return historyExternal.isValid() && historyMapping.getPointer() != nullptr; }
-
-    VkBuffer getHistoryBuffer() const { return historyExternal.getBuffer(); }
-    VkDeviceSize getHistoryBufferOffset() const { return 0; }
+    bool isValid() const {
+        return initialized;
+    }
 
 private:
-    VulkanExternalBuffer historyExternal;
-    CudaExternalBuffer historyMapping;
+    static constexpr uint32_t RecordingSlotCount = 4u;
+
+    struct RecordingSlot {
+        float4* data = nullptr;
+        cudaEvent_t completion = nullptr;
+    };
+
+    struct StagingSlot {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
+        void* mapped = nullptr;
+    };
+
+    bool completeOldestTransfer(bool wait);
+    bool initializeCudaUpload();
+
+    MemoryAllocator& allocator;
+    SimulationHistory history;
+
+    std::array<RecordingSlot, RecordingSlotCount> recordingSlots{};
+    std::vector<StagingSlot> stagingSlots;
+
+    cudaUtils::CudaBuffer<float4> playbackVelocity;
+
+    float4* uploadData = nullptr;
+    cudaEvent_t uploadCompletion = nullptr;
+    bool uploadPending = false;
+
     uint32_t nodeCount = 0;
-    uint32_t frameCapacity = 0;
-    uint32_t recordedFrames = 0;
-    VkDeviceSize frameStride = 0;
+
+    uint32_t submittedFrames = 0;
+    uint32_t availableFrames = 0;
+
+    size_t frameBytes = 0;
+
+    bool recordingStopped = false;
+    bool initialized = false;
 };

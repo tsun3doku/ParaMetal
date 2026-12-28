@@ -20,19 +20,6 @@
 
 class HeatGlobalSolver::Implementation {
 public:
-    struct DeviceTemperatureNodes {
-        float* d_temperatureA = nullptr;
-        float* d_temperatureB = nullptr;
-        cudaUtils::CudaBuffer<uint32_t> gatherOffsets;
-        cudaUtils::CudaBuffer<uint32_t> gatherLocalNodeIds;
-        cudaUtils::CudaBuffer<float> gatherWeights;
-        cudaUtils::CudaBuffer<uint32_t> gatherSolverNodeIds;
-        cudaUtils::CudaBuffer<uint32_t> scatterLocalNodeIds;
-        cudaUtils::CudaBuffer<uint32_t> scatterSolverNodeIds;
-        uint32_t gatherGroupCount = 0;
-        uint32_t scatterCount = 0;
-    };
-
     ~Implementation() { cleanup(); }
 
     bool initialize(
@@ -40,20 +27,23 @@ public:
         const vem::VEMTraceSystem& traceSystem,
         const std::vector<float>& cellCapacityOverDt,
         const std::vector<float>& cellSourceAdditions,
-        const std::vector<TemperatureNodes>& inputTemperatureNodes,
+        float* unifiedStateA,
+        float* unifiedStateB,
         const std::vector<float>& fixedCellTemperatures = {}) {
         cleanup();
         if (traceSystem.traceCount == 0 || traceSystem.cellCount == 0 ||
             cellCapacityOverDt.size() != traceSystem.cellCount ||
             traceSystem.rowOffsets.size() != traceSystem.traceCount + 1 ||
             traceSystem.columnIndices.size() != traceSystem.values.size() ||
-            inputTemperatureNodes.empty()) {
+            unifiedStateA == nullptr || unifiedStateB == nullptr) {
             return false;
         }
 
         device = vulkanDevice.getDevice();
         cellCount = traceSystem.cellCount;
         traceCount = traceSystem.traceCount;
+        d_unifiedStateA = unifiedStateA;
+        d_unifiedStateB = unifiedStateB;
         matrixValueCount = static_cast<uint32_t>(traceSystem.values.size());
         csrRowOffsetsPattern = traceSystem.rowOffsets;
         csrColumnIndicesPattern = traceSystem.columnIndices;
@@ -81,55 +71,6 @@ public:
                 device, vulkanReleaseVkSemaphore, vulkanReleaseSemaphore)) {
             cleanup();
             return false;
-        }
-
-            temperatureNodes.reserve(inputTemperatureNodes.size());
-        for (const auto& inputNode : inputTemperatureNodes) {
-            if (!inputNode.externalA || !inputNode.externalB || !inputNode.temperatureA || !inputNode.temperatureB) {
-                cleanup();
-                return false;
-            }
-            if (!inputNode.temperatureA->ensureMapped(*inputNode.externalA, cudaDevice) ||
-                !inputNode.temperatureB->ensureMapped(*inputNode.externalB, cudaDevice)) {
-                cleanup();
-                return false;
-            }
-
-            temperatureNodes.emplace_back();
-            auto& devNode = temperatureNodes.back();
-            devNode.d_temperatureA = inputNode.temperatureA->getPointer();
-            devNode.d_temperatureB = inputNode.temperatureB->getPointer();
-            devNode.gatherGroupCount = static_cast<uint32_t>(inputNode.gatherSolverNodeIds.size());
-            devNode.scatterCount = static_cast<uint32_t>(inputNode.scatterLocalNodeIds.size());
-            if (inputNode.gatherOffsets.size() != size_t(devNode.gatherGroupCount) + 1 ||
-                inputNode.gatherLocalNodeIds.size() != inputNode.gatherWeights.size() ||
-                inputNode.gatherLocalNodeIds.empty() ||
-                inputNode.scatterLocalNodeIds.size() != inputNode.scatterSolverNodeIds.size() ||
-                inputNode.gatherOffsets.back() != inputNode.gatherLocalNodeIds.size()) {
-                cleanup();
-                return false;
-            }
-
-            if (devNode.gatherGroupCount > 0 && devNode.scatterCount > 0) {
-                if (!devNode.gatherOffsets.allocate(static_cast<uint32_t>(inputNode.gatherOffsets.size())) ||
-                    !devNode.gatherOffsets.upload(inputNode.gatherOffsets.data(), static_cast<uint32_t>(inputNode.gatherOffsets.size())) ||
-                    !devNode.gatherLocalNodeIds.allocate(static_cast<uint32_t>(inputNode.gatherLocalNodeIds.size())) ||
-                    !devNode.gatherLocalNodeIds.upload(inputNode.gatherLocalNodeIds.data(), static_cast<uint32_t>(inputNode.gatherLocalNodeIds.size())) ||
-                    !devNode.gatherWeights.allocate(static_cast<uint32_t>(inputNode.gatherWeights.size())) ||
-                    !devNode.gatherWeights.upload(inputNode.gatherWeights.data(), static_cast<uint32_t>(inputNode.gatherWeights.size())) ||
-                    !devNode.gatherSolverNodeIds.allocate(devNode.gatherGroupCount) ||
-                    !devNode.gatherSolverNodeIds.upload(inputNode.gatherSolverNodeIds.data(), devNode.gatherGroupCount) ||
-                    !devNode.scatterLocalNodeIds.allocate(devNode.scatterCount) ||
-                    !devNode.scatterLocalNodeIds.upload(inputNode.scatterLocalNodeIds.data(), devNode.scatterCount) ||
-                    !devNode.scatterSolverNodeIds.allocate(devNode.scatterCount) ||
-                    !devNode.scatterSolverNodeIds.upload(inputNode.scatterSolverNodeIds.data(), devNode.scatterCount)) {
-                    cleanup();
-                    return false;
-                }
-            } else if (devNode.gatherGroupCount != 0 || devNode.scatterCount != 0) {
-                cleanup();
-                return false;
-            }
         }
 
             if (!d_traceRhs.allocate(traceCount) ||
@@ -469,16 +410,18 @@ public:
             }
         }
 
-            for (const auto& node : temperatureNodes) {
-            const uint32_t blocks = (node.gatherGroupCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
-            heat::globalsolver::gatherTemperaturesKernel<<<blocks, heat::globalsolver::BlockSize, 0, solveStream>>>(
-                sourceIsA ? node.d_temperatureA : node.d_temperatureB,
-                node.gatherOffsets.get(),
-                node.gatherLocalNodeIds.get(),
-                node.gatherWeights.get(),
-                node.gatherSolverNodeIds.get(),
-                node.gatherGroupCount,
-                d_cellState.get());
+        if (!d_cellState.get() || !d_unifiedStateA || !d_unifiedStateB) {
+            return false;
+        }
+        float* sourceState = sourceIsA ? d_unifiedStateA : d_unifiedStateB;
+        float* destinationState = sourceIsA ? d_unifiedStateB : d_unifiedStateA;
+        if (!cudaUtils::cudaCheck(
+                cudaMemcpyAsync(
+                    d_cellState.get(), sourceState,
+                    size_t(cellCount) * sizeof(float),
+                    cudaMemcpyDeviceToDevice, solveStream),
+                "copy unified heat state into solver")) {
+            return false;
         }
 
         lastSolveRanAdvection = runAdvection && advectionExec != nullptr;
@@ -488,7 +431,7 @@ public:
             }
         }
 
-            if (!preExec || !pcgExec || !postExecAToB || !postExecBToA) {
+            if (!preExec || !pcgExec || !postExec) {
             std::cerr << "[HeatGlobalSolver] solve graphs are not built" << std::endl;
             return false;
         }
@@ -498,7 +441,15 @@ public:
         if (!cudaUtils::cudaCheck(cudaGraphLaunch(pcgExec, solveStream), "launch pcg graph")) {
             return false;
         }
-        if (!cudaUtils::cudaCheck(cudaGraphLaunch(sourceIsA ? postExecAToB : postExecBToA, solveStream), "launch post graph")) {
+        if (!cudaUtils::cudaCheck(cudaGraphLaunch(postExec, solveStream), "launch post graph")) {
+            return false;
+        }
+        if (!cudaUtils::cudaCheck(
+                cudaMemcpyAsync(
+                    destinationState, d_cellState.get(),
+                    size_t(cellCount) * sizeof(float),
+                    cudaMemcpyDeviceToDevice, solveStream),
+                "copy solver result into unified heat state")) {
             return false;
         }
 
@@ -541,10 +492,13 @@ public:
             return SolvePollResult::Failed;
         }
 
-    void waitIdle() {
-        if (solveStream) {
-            cudaStreamSynchronize(solveStream);
+    bool waitIdle() {
+        if (!solveStream) {
+            return true;
         }
+        return cudaUtils::cudaCheck(
+            cudaStreamSynchronize(solveStream),
+            "wait for heat solve stream idle");
     }
 
     bool hasSolveFailed() {
@@ -600,8 +554,7 @@ public:
     void destroyGraphs() {
         if (pcgExec) { cudaGraphExecDestroy(pcgExec); pcgExec = nullptr; }
         if (preExec) { cudaGraphExecDestroy(preExec); preExec = nullptr; }
-        if (postExecAToB) { cudaGraphExecDestroy(postExecAToB); postExecAToB = nullptr; }
-        if (postExecBToA) { cudaGraphExecDestroy(postExecBToA); postExecBToA = nullptr; }
+        if (postExec) { cudaGraphExecDestroy(postExec); postExec = nullptr; }
     }
 
     void cleanup() {
@@ -662,7 +615,8 @@ public:
         d_advectionFaceFlux = nullptr;
         d_advectionBoundaryFlux = nullptr;
 
-        temperatureNodes.clear();
+        d_unifiedStateA = nullptr;
+        d_unifiedStateB = nullptr;
 
         if (cudaReadySemaphore) { cudaDestroyExternalSemaphore(cudaReadySemaphore); cudaReadySemaphore = nullptr; }
         if (vulkanReleaseSemaphore) { cudaDestroyExternalSemaphore(vulkanReleaseSemaphore); vulkanReleaseSemaphore = nullptr; }
@@ -721,8 +675,8 @@ private:
             amg.solverToPhysicalCuda(), traceCount, stream);
     }
 
-    // recovery and scatter destination
-    bool recordPostPcgSequence(bool sourceIsA, cudaStream_t stream) {
+    // recovery into working state (copied to unified destination after graph)
+    bool recordPostPcgSequence(cudaStream_t stream) {
         const uint32_t cellBlocks = (cellCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
 
         if (!cudaAmg::launchGatherPermute(
@@ -743,16 +697,6 @@ private:
             d_fixedCellTemperatures.get(),
             d_cellState.get());
 
-        // scatter solution to alternate destination buffer
-        for (const auto& node : temperatureNodes) {
-            const uint32_t blocks = (node.scatterCount + heat::globalsolver::BlockSize - 1) / heat::globalsolver::BlockSize;
-            heat::globalsolver::scatterTemperaturesKernel<<<blocks, heat::globalsolver::BlockSize, 0, stream>>>(
-                d_cellState.get(),
-                node.scatterSolverNodeIds.get(),
-                node.scatterLocalNodeIds.get(),
-                node.scatterCount,
-                sourceIsA ? node.d_temperatureB : node.d_temperatureA);
-        }
         return cudaUtils::cudaCheck(
             cudaGetLastError(), "launch heat post-PCG sequence");
     }
@@ -812,11 +756,8 @@ private:
                    [&] { return recordPrePcgSequence(solveStream); },
                    preExec, "capture heat pre-PCG graph") &&
                capture(
-                   [&] { return recordPostPcgSequence(true, solveStream); },
-                   postExecAToB, "capture heat post-PCG A->B graph") &&
-               capture(
-                   [&] { return recordPostPcgSequence(false, solveStream); },
-                   postExecBToA, "capture heat post-PCG B->A graph");
+                   [&] { return recordPostPcgSequence(solveStream); },
+                   postExec, "capture heat post-PCG graph");
     }
 
     void disableAdvection() {
@@ -926,8 +867,7 @@ private:
     cudaGraphExec_t pcgExec = nullptr;
 
     cudaGraphExec_t preExec = nullptr;
-    cudaGraphExec_t postExecAToB = nullptr;
-    cudaGraphExec_t postExecBToA = nullptr;
+    cudaGraphExec_t postExec = nullptr;
 
     cudaGraphExec_t advectionExec = nullptr;
     bool lastSolveRanAdvection = false;
@@ -980,7 +920,8 @@ private:
     static constexpr float AdvectionTargetCfl = 1.0f;
     static constexpr uint32_t MaxAdvectionSubsteps = 1024;
 
-    std::vector<DeviceTemperatureNodes> temperatureNodes;
+    float* d_unifiedStateA = nullptr;
+    float* d_unifiedStateB = nullptr;
 
     uint32_t cellCount = 0;
     uint32_t traceCount = 0;
@@ -1001,11 +942,12 @@ bool HeatGlobalSolver::initialize(
     const vem::VEMTraceSystem& traceSystem,
     const std::vector<float>& cellCapacityOverDt,
     const std::vector<float>& cellSourceAdditions,
-    const std::vector<TemperatureNodes>& temperatureNodes,
+    float* unifiedStateA,
+    float* unifiedStateB,
     const std::vector<float>& fixedCellTemperatures) {
     return implementation->initialize(
         vulkanDevice, traceSystem, cellCapacityOverDt, cellSourceAdditions,
-        temperatureNodes, fixedCellTemperatures);
+        unifiedStateA, unifiedStateB, fixedCellTemperatures);
 }
 
 bool HeatGlobalSolver::launch(
@@ -1021,8 +963,8 @@ HeatGlobalSolver::SolvePollResult HeatGlobalSolver::poll() const {
     return implementation->poll();
 }
 
-void HeatGlobalSolver::waitIdle() {
-    implementation->waitIdle();
+bool HeatGlobalSolver::waitIdle() {
+    return implementation->waitIdle();
 }
 
 bool HeatGlobalSolver::updateValues(

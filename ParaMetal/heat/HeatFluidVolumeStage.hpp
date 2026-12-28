@@ -33,7 +33,8 @@ public:
         VkBuffer fragmentIdGridBuffer,
         VkDeviceSize fragmentIdGridOffset,
         VkBuffer temperatureSourceBuffer,
-        VkDeviceSize temperatureSourceOffset);
+        VkDeviceSize temperatureSourceOffset,
+        VkDeviceSize temperatureSourceBytes);
 
     VkImageView getTemperatureVolumeView() const { return temperatureVolumeView; }
     VkSampler getTemperatureVolumeSampler() const { return temperatureVolumeSampler; }

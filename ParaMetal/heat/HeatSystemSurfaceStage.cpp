@@ -6,7 +6,6 @@
 #include "cuda/CudaVulkanDevice.hpp"
 #include "cuda/GMLS.cuh"
 #include "heat/HeatModelRuntime.hpp"
-#include "heat/HeatSystemPlayback.hpp"
 #include "heat/cuda/HeatSurfaceGmls.cuh"
 #include "scene/Model.hpp"
 #include "util/GeometryUtils.hpp"
@@ -64,8 +63,7 @@ HeatSystemSurfaceStage::~HeatSystemSurfaceStage() {
 
 bool HeatSystemSurfaceStage::prepareSurfaceData(
     const HeatDomainRuntime& domainRuntime,
-    const std::vector<uint32_t>& modelRuntimeModelIds,
-    const std::unordered_map<uint32_t, uint32_t>& simNodeCounts) {
+    const std::vector<uint32_t>& modelRuntimeModelIds) {
     if (!createDescriptorPool(static_cast<uint32_t>(modelRuntimeModelIds.size()))) {
         return false;
     }
@@ -73,9 +71,7 @@ bool HeatSystemSurfaceStage::prepareSurfaceData(
     for (size_t i = 0; i < modelRuntimeModelIds.size(); ++i) {
         HeatModelRuntime* model = domainRuntime.getModelByRuntimeId(modelRuntimeModelIds[i]);
         if (!model) continue;
-        const auto countIt = simNodeCounts.find(modelRuntimeModelIds[i]);
-        const uint32_t nodeCount = (countIt != simNodeCounts.end()) ? countIt->second : 0;
-        if (nodeCount == 0) continue;
+        if (model->getSimNodeCount() == 0) continue;
         if (!model->allocateSurfaceBuffers(renderCommandPool)) {
             return false;
         }
@@ -85,13 +81,14 @@ bool HeatSystemSurfaceStage::prepareSurfaceData(
         const uint32_t runtimeModelId = modelRuntimeModelIds[i];
         HeatModelRuntime* heatModel = domainRuntime.getModelByRuntimeId(runtimeModelId);
         if (!heatModel) continue;
-        const auto countIt = simNodeCounts.find(runtimeModelId);
-        const uint32_t nodeCount = (countIt != simNodeCounts.end()) ? countIt->second : 0;
-        if (nodeCount == 0) continue;
+        if (heatModel->getSimNodeCount() == 0) continue;
         if (!heatModel->updateAllDescriptors(
                 descriptorSetLayout,
                 gradientDescriptorSetLayout,
                 descriptorPool,
+                domainRuntime.getTempBufferA(),
+                domainRuntime.getTempBufferB(),
+                static_cast<VkDeviceSize>(domainRuntime.getCellCount()) * sizeof(float),
                 true)) {
             return false;
         }
@@ -315,6 +312,7 @@ bool HeatSystemSurfaceStage::buildGmlsSurfaceWeights(
         weightInputs.samplePositions = topologyOutputs.samplePositions.get();
         weightInputs.supportOffsets = supportOffsets.get();
         weightInputs.supportSampleIndices = supportIndices.get();
+        weightInputs.outputSampleIndexMap = topologyOutputs.globalCellByLocalNode.get();
         weightInputs.supportCount = totalSupport;
         weightInputs.targetCount = surfaceVertexCount;
         weightInputs.sampleCount = nodeCount;

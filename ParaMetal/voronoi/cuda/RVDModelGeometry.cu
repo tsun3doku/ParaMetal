@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -286,7 +287,741 @@ bool computePositionBounds(
          boundsMin.z <= boundsMax.z;
 }
 
+constexpr uint32_t GeometryStatusNone = 0xffffffffu;
+constexpr double GeometryDoubleEpsilon = 2.220446049250313e-16;
+
+__host__ __device__ inline double3 validationSub3(double3 a, double3 b) {
+  return make_double3(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+__host__ __device__ inline double3 validationAdd3(double3 a, double3 b) {
+  return make_double3(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+__host__ __device__ inline double3 validationScale3(double3 a, double s) {
+  return make_double3(a.x * s, a.y * s, a.z * s);
+}
+
+__host__ __device__ inline double3 validationCross3(double3 a, double3 b) {
+  return make_double3(
+      a.y * b.z - a.z * b.y,
+      a.z * b.x - a.x * b.z,
+      a.x * b.y - a.y * b.x);
+}
+
+__host__ __device__ inline double validationDot3(double3 a, double3 b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+__host__ __device__ inline double validationLength3(double3 a) {
+  return sqrt(validationDot3(a, a));
+}
+
+__host__ __device__ inline int orient2DSign(
+    double ax, double ay,
+    double bx, double by,
+    double cx, double cy) {
+  const double p0 = ax * by;
+  const double p1 = bx * cy;
+  const double p2 = cx * ay;
+  const double p3 = ay * bx;
+  const double p4 = by * cx;
+  const double p5 = cy * ax;
+  const double det = (p0 + p1 + p2) - (p3 + p4 + p5);
+  const double permanent =
+      fabs(p0) + fabs(p1) + fabs(p2) + fabs(p3) + fabs(p4) + fabs(p5);
+  const double bound = 64.0 * GeometryDoubleEpsilon * permanent;
+  if (det > bound) return 1;
+  if (det < -bound) return -1;
+  return cudaRobust::det3x3ExactSign(
+      make_double3(ax, ay, 1.0),
+      make_double3(bx, by, 1.0),
+      make_double3(cx, cy, 1.0));
+}
+
+__host__ __device__ inline int orient3DSign(
+    double3 a,
+    double3 b,
+    double3 c,
+    double3 d) {
+  const double4 pa = make_double4(a.x, a.y, a.z, 1.0);
+  const double4 pb = make_double4(b.x, b.y, b.z, 1.0);
+  const double4 pc = make_double4(c.x, c.y, c.z, 1.0);
+  const double4 pd = make_double4(d.x, d.y, d.z, 1.0);
+  const cudaRobust::PredicateResult filtered =
+      cudaRobust::determinant4x4FilteredDouble(pa, pb, pc, pd);
+  if (filtered.value > filtered.errorBound) return -1;
+  if (filtered.value < -filtered.errorBound) return 1;
+  return -cudaRobust::det4x4ExactSign(pa, pb, pc, pd);
+}
+
+__host__ inline double3 toValidationDouble(const glm::vec3& point) {
+  return make_double3(double(point.x), double(point.y), double(point.z));
+}
+
+__host__ inline double maxAbsValidationCoordinate(double3 point) {
+  return std::max(
+      std::max(std::fabs(point.x), std::fabs(point.y)),
+      std::fabs(point.z));
+}
+
+RVDGeometryStatus validateBasicSolidGeometry(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices) {
+  if (positions.empty() || indices.empty() || indices.size() % 3u != 0u ||
+      positions.size() > size_t(UINT32_MAX)) {
+    return RVDGeometryStatus::InvalidIndex;
+  }
+  const size_t triangleCount = indices.size() / 3u;
+  if (triangleCount > size_t(UINT32_MAX)) {
+    return RVDGeometryStatus::InvalidIndex;
+  }
+  const size_t vertexCount = positions.size();
+  for (uint32_t index : indices) {
+    if (size_t(index) >= vertexCount) {
+      return RVDGeometryStatus::InvalidIndex;
+    }
+  }
+  for (const glm::vec3& point : positions) {
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+        !std::isfinite(point.z)) {
+      return RVDGeometryStatus::NonFiniteVertex;
+    }
+  }
+
+  for (size_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 == i1 || i1 == i2 || i2 == i0) {
+      return RVDGeometryStatus::DegenerateTriangle;
+    }
+    const double3 p0 = toValidationDouble(positions[i0]);
+    const double3 p1 = toValidationDouble(positions[i1]);
+    const double3 p2 = toValidationDouble(positions[i2]);
+    const int xy = orient2DSign(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y);
+    const int xz = orient2DSign(p0.x, p0.z, p1.x, p1.z, p2.x, p2.z);
+    const int yz = orient2DSign(p0.y, p0.z, p1.y, p1.z, p2.y, p2.z);
+    if (xy == 0 && xz == 0 && yz == 0) {
+      return RVDGeometryStatus::DegenerateTriangle;
+    }
+  }
+
+  std::vector<std::array<uint32_t, 3>> triangleKeys(triangleCount);
+  for (size_t t = 0u; t < triangleCount; ++t) {
+    uint32_t a = indices[t * 3u];
+    uint32_t b = indices[t * 3u + 1u];
+    uint32_t c = indices[t * 3u + 2u];
+    if (a > b) std::swap(a, b);
+    if (b > c) std::swap(b, c);
+    if (a > b) std::swap(a, b);
+    triangleKeys[t] = {a, b, c};
+  }
+  std::sort(triangleKeys.begin(), triangleKeys.end());
+  for (size_t t = 1u; t < triangleKeys.size(); ++t) {
+    if (triangleKeys[t] == triangleKeys[t - 1u]) {
+      return RVDGeometryStatus::DuplicateTriangle;
+    }
+  }
+  return RVDGeometryStatus::Success;
+}
+
+struct ValidationDisjointSet {
+  std::vector<uint32_t> parent;
+
+  explicit ValidationDisjointSet(size_t count) : parent(count) {
+    for (size_t i = 0u; i < count; ++i) {
+      parent[i] = uint32_t(i);
+    }
+  }
+
+  uint32_t find(uint32_t value) {
+    uint32_t root = value;
+    while (parent[root] != root) root = parent[root];
+    while (parent[value] != root) {
+      const uint32_t next = parent[value];
+      parent[value] = root;
+      value = next;
+    }
+    return root;
+  }
+
+  void unite(uint32_t a, uint32_t b) {
+    a = find(a);
+    b = find(b);
+    if (a != b) parent[b] = a;
+  }
+};
+
+struct SolidShellSamples {
+  std::vector<double3> points;
+  std::vector<int32_t> signs;
+};
+
+void buildSolidShellSamples(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    SolidShellSamples& samples) {
+  samples.points.clear();
+  samples.signs.clear();
+
+  const uint32_t vertexCount = uint32_t(positions.size());
+  const uint32_t triangleCount = uint32_t(indices.size() / 3u);
+  ValidationDisjointSet sets(vertexCount);
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    sets.unite(i0, i1);
+    sets.unite(i1, i2);
+  }
+
+  std::vector<int32_t> rootToShell(vertexCount, -1);
+  std::vector<uint32_t> triangleShell(triangleCount, 0u);
+  std::vector<double3> anchors;
+  std::vector<double> volumes;
+  std::vector<double> volumeCompensations;
+  std::vector<double> absoluteVolumes;
+  std::vector<uint32_t> sampleTriangles;
+  std::vector<double> maximumCrossLengths;
+  std::vector<double> minimumEdgeLengths;
+
+  uint32_t shellCount = 0u;
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t root = sets.find(i0);
+    int32_t shell = rootToShell[root];
+    if (shell < 0) {
+      shell = int32_t(shellCount++);
+      rootToShell[root] = shell;
+      anchors.push_back(toValidationDouble(positions[i0]));
+      volumes.push_back(0.0);
+      volumeCompensations.push_back(0.0);
+      absoluteVolumes.push_back(0.0);
+      sampleTriangles.push_back(0u);
+      maximumCrossLengths.push_back(0.0);
+      minimumEdgeLengths.push_back(std::numeric_limits<double>::max());
+    }
+    triangleShell[t] = uint32_t(shell);
+  }
+
+  for (uint32_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t shell = triangleShell[t];
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    const double3 p0 = toValidationDouble(positions[i0]);
+    const double3 p1 = toValidationDouble(positions[i1]);
+    const double3 p2 = toValidationDouble(positions[i2]);
+    const double3 a = validationSub3(p0, anchors[shell]);
+    const double3 b = validationSub3(p1, anchors[shell]);
+    const double3 c = validationSub3(p2, anchors[shell]);
+    const double term = validationDot3(a, validationCross3(b, c)) / 6.0;
+    const double y = term - volumeCompensations[shell];
+    const double next = volumes[shell] + y;
+    volumeCompensations[shell] = (next - volumes[shell]) - y;
+    volumes[shell] = next;
+    absoluteVolumes[shell] += fabs(term);
+
+    const double3 normal = validationCross3(
+        validationSub3(p1, p0), validationSub3(p2, p0));
+    const double normalLength = validationLength3(normal);
+    if (normalLength > maximumCrossLengths[shell]) {
+      maximumCrossLengths[shell] = normalLength;
+      sampleTriangles[shell] = t;
+    }
+
+    const double edgeLength01 =
+        validationLength3(validationSub3(p1, p0));
+    const double edgeLength12 =
+        validationLength3(validationSub3(p2, p1));
+    const double edgeLength20 =
+        validationLength3(validationSub3(p0, p2));
+    if (edgeLength01 > 0.0) {
+      minimumEdgeLengths[shell] =
+          std::min(minimumEdgeLengths[shell], edgeLength01);
+    }
+    if (edgeLength12 > 0.0) {
+      minimumEdgeLengths[shell] =
+          std::min(minimumEdgeLengths[shell], edgeLength12);
+    }
+    if (edgeLength20 > 0.0) {
+      minimumEdgeLengths[shell] =
+          std::min(minimumEdgeLengths[shell], edgeLength20);
+    }
+  }
+
+  samples.points.resize(shellCount);
+  samples.signs.resize(shellCount);
+  for (uint32_t shell = 0u; shell < shellCount; ++shell) {
+    const double tolerance =
+        64.0 * GeometryDoubleEpsilon * absoluteVolumes[shell] + 1.0e-30;
+    const int32_t sign = volumes[shell] > tolerance
+                             ? 1
+                             : (volumes[shell] < -tolerance ? -1 : 0);
+    samples.signs[shell] = sign;
+
+    const uint32_t triangle = sampleTriangles[shell];
+    const double3 p0 = toValidationDouble(positions[indices[triangle * 3u]]);
+    const double3 p1 = toValidationDouble(positions[indices[triangle * 3u + 1u]]);
+    const double3 p2 = toValidationDouble(positions[indices[triangle * 3u + 2u]]);
+    const double3 centroid = validationScale3(
+        validationAdd3(validationAdd3(p0, p1), p2), 1.0 / 3.0);
+    if (sign == 0) {
+      samples.points[shell] = centroid;
+      continue;
+    }
+    const double3 normal = validationCross3(
+        validationSub3(p1, p0), validationSub3(p2, p0));
+    const double normalLength = validationLength3(normal);
+    if (!(normalLength > 0.0) || !std::isfinite(normalLength)) {
+      samples.signs[shell] = 0;
+      samples.points[shell] = centroid;
+      continue;
+    }
+    const double3 unitNormal = validationScale3(normal, 1.0 / normalLength);
+    const double3 interiorDirection =
+        sign > 0 ? validationScale3(unitNormal, -1.0) : unitNormal;
+    const double maxCoordinate = std::max(
+        std::max(maxAbsValidationCoordinate(centroid),
+                 maxAbsValidationCoordinate(p0)),
+        std::max(maxAbsValidationCoordinate(p1),
+                 maxAbsValidationCoordinate(p2)));
+    const double triangleScale = std::sqrt(maximumCrossLengths[shell]);
+    const double interiorScale = std::min(
+        1.0e-7 * triangleScale,
+        0.25 * minimumEdgeLengths[shell]);
+    const double offset = std::max(
+        interiorScale,
+        128.0 * GeometryDoubleEpsilon * maxCoordinate);
+    samples.points[shell] =
+        validationAdd3(centroid, validationScale3(interiorDirection, offset));
+  }
+}
+
+__device__ inline int directedEdgeSign(
+    const uint3& triangle,
+    uint32_t a,
+    uint32_t b) {
+  if ((triangle.x == a && triangle.y == b) ||
+      (triangle.y == a && triangle.z == b) ||
+      (triangle.z == a && triangle.x == b)) {
+    return 1;
+  }
+  if ((triangle.y == a && triangle.x == b) ||
+      (triangle.z == a && triangle.y == b) ||
+      (triangle.x == a && triangle.z == b)) {
+    return -1;
+  }
+  return 0;
+}
+
+__global__ void validateSolidTopologyKernel(
+    uint32_t edgeCount,
+    const uint32_t* edgeVertexA,
+    const uint32_t* edgeVertexB,
+    const uint32_t* edgeTriangleOffsets,
+    const uint32_t* edgeTriangleIds,
+    const uint3* triangleVertexIds,
+    uint32_t* status) {
+  const uint32_t edge = blockIdx.x * blockDim.x + threadIdx.x;
+  if (edge >= edgeCount) return;
+  const uint32_t begin = edgeTriangleOffsets[edge];
+  const uint32_t end = edgeTriangleOffsets[edge + 1u];
+  const uint32_t incidentCount = end - begin;
+  if (incidentCount == 1u) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::OpenBoundary));
+    return;
+  }
+  if (incidentCount != 2u) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::NonManifoldEdge));
+    return;
+  }
+  const uint32_t triangleA = edgeTriangleIds[begin];
+  const uint32_t triangleB = edgeTriangleIds[begin + 1u];
+  const int signA = directedEdgeSign(
+      triangleVertexIds[triangleA], edgeVertexA[edge], edgeVertexB[edge]);
+  const int signB = directedEdgeSign(
+      triangleVertexIds[triangleB], edgeVertexA[edge], edgeVertexB[edge]);
+  if (signA != 0 && signA == signB) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::InconsistentOrientation));
+  }
+}
+
+__device__ inline int dominantProjectionAxis(double3 a, double3 b, double3 c) {
+  const double3 normal = validationCross3(
+      validationSub3(b, a), validationSub3(c, a));
+  const double nx = fabs(normal.x);
+  const double ny = fabs(normal.y);
+  const double nz = fabs(normal.z);
+  if (nx >= ny && nx >= nz) return 0;
+  if (ny >= nz) return 1;
+  return 2;
+}
+
+__device__ inline double2 projectPoint2D(double3 point, int axis) {
+  if (axis == 0) return make_double2(point.y, point.z);
+  if (axis == 1) return make_double2(point.x, point.z);
+  return make_double2(point.x, point.y);
+}
+
+__device__ inline int orient2DSign(double2 a, double2 b, double2 c) {
+  return orient2DSign(a.x, a.y, b.x, b.y, c.x, c.y);
+}
+
+__device__ inline bool onSegment2D(double2 a, double2 b, double2 point) {
+  return fmin(a.x, b.x) <= point.x && point.x <= fmax(a.x, b.x) &&
+         fmin(a.y, b.y) <= point.y && point.y <= fmax(a.y, b.y);
+}
+
+__device__ inline bool segmentsIntersect2D(
+    double2 a,
+    double2 b,
+    double2 c,
+    double2 d) {
+  const int o1 = orient2DSign(a, b, c);
+  const int o2 = orient2DSign(a, b, d);
+  const int o3 = orient2DSign(c, d, a);
+  const int o4 = orient2DSign(c, d, b);
+  if (o1 == 0 && onSegment2D(a, b, c)) return true;
+  if (o2 == 0 && onSegment2D(a, b, d)) return true;
+  if (o3 == 0 && onSegment2D(c, d, a)) return true;
+  if (o4 == 0 && onSegment2D(c, d, b)) return true;
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+         ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
+
+__device__ inline bool pointInTriangle2D(
+    double2 point,
+    double2 a,
+    double2 b,
+    double2 c) {
+  const int o1 = orient2DSign(a, b, point);
+  const int o2 = orient2DSign(b, c, point);
+  const int o3 = orient2DSign(c, a, point);
+  return (o1 >= 0 && o2 >= 0 && o3 >= 0) ||
+         (o1 <= 0 && o2 <= 0 && o3 <= 0);
+}
+
+__device__ inline bool coplanarSegmentIntersectsTriangle2D(
+    double3 p,
+    double3 q,
+    double3 a,
+    double3 b,
+    double3 c) {
+  const int axis = dominantProjectionAxis(a, b, c);
+  const double2 pp = projectPoint2D(p, axis);
+  const double2 qq = projectPoint2D(q, axis);
+  const double2 aa = projectPoint2D(a, axis);
+  const double2 bb = projectPoint2D(b, axis);
+  const double2 cc = projectPoint2D(c, axis);
+  if (pointInTriangle2D(pp, aa, bb, cc) ||
+      pointInTriangle2D(qq, aa, bb, cc)) {
+    return true;
+  }
+  return segmentsIntersect2D(pp, qq, aa, bb) ||
+         segmentsIntersect2D(pp, qq, bb, cc) ||
+         segmentsIntersect2D(pp, qq, cc, aa);
+}
+
+__device__ inline bool coplanarTrianglesIntersect2D(
+    double3 a,
+    double3 b,
+    double3 c,
+    double3 u,
+    double3 v,
+    double3 w) {
+  const int axis = dominantProjectionAxis(a, b, c);
+  const double2 aa = projectPoint2D(a, axis);
+  const double2 bb = projectPoint2D(b, axis);
+  const double2 cc = projectPoint2D(c, axis);
+  const double2 uu = projectPoint2D(u, axis);
+  const double2 vv = projectPoint2D(v, axis);
+  const double2 ww = projectPoint2D(w, axis);
+  if (segmentsIntersect2D(aa, bb, uu, vv) ||
+      segmentsIntersect2D(aa, bb, vv, ww) ||
+      segmentsIntersect2D(aa, bb, ww, uu) ||
+      segmentsIntersect2D(bb, cc, uu, vv) ||
+      segmentsIntersect2D(bb, cc, vv, ww) ||
+      segmentsIntersect2D(bb, cc, ww, uu) ||
+      segmentsIntersect2D(cc, aa, uu, vv) ||
+      segmentsIntersect2D(cc, aa, vv, ww) ||
+      segmentsIntersect2D(cc, aa, ww, uu)) {
+    return true;
+  }
+  return pointInTriangle2D(aa, uu, vv, ww) ||
+         pointInTriangle2D(bb, uu, vv, ww) ||
+         pointInTriangle2D(cc, uu, vv, ww) ||
+         pointInTriangle2D(uu, aa, bb, cc) ||
+         pointInTriangle2D(vv, aa, bb, cc) ||
+         pointInTriangle2D(ww, aa, bb, cc);
+}
+
+__device__ inline bool segmentIntersectsTriangle3D(
+    double3 p,
+    double3 q,
+    double3 a,
+    double3 b,
+    double3 c) {
+  const int sideP = orient3DSign(a, b, c, p);
+  const int sideQ = orient3DSign(a, b, c, q);
+  if ((sideP > 0 && sideQ > 0) || (sideP < 0 && sideQ < 0)) {
+    return false;
+  }
+  if (sideP == 0 && sideQ == 0) {
+    return coplanarSegmentIntersectsTriangle2D(p, q, a, b, c);
+  }
+  const int o1 = orient3DSign(p, q, a, b);
+  const int o2 = orient3DSign(p, q, b, c);
+  const int o3 = orient3DSign(p, q, c, a);
+  return (o1 >= 0 && o2 >= 0 && o3 >= 0) ||
+         (o1 <= 0 && o2 <= 0 && o3 <= 0);
+}
+
+__device__ inline bool trianglesIntersect3D(
+    double3 a,
+    double3 b,
+    double3 c,
+    double3 u,
+    double3 v,
+    double3 w) {
+  const int su0 = orient3DSign(a, b, c, u);
+  const int su1 = orient3DSign(a, b, c, v);
+  const int su2 = orient3DSign(a, b, c, w);
+  if ((su0 > 0 && su1 > 0 && su2 > 0) ||
+      (su0 < 0 && su1 < 0 && su2 < 0)) {
+    return false;
+  }
+  const int sw0 = orient3DSign(u, v, w, a);
+  const int sw1 = orient3DSign(u, v, w, b);
+  const int sw2 = orient3DSign(u, v, w, c);
+  if ((sw0 > 0 && sw1 > 0 && sw2 > 0) ||
+      (sw0 < 0 && sw1 < 0 && sw2 < 0)) {
+    return false;
+  }
+  if (su0 == 0 && su1 == 0 && su2 == 0) {
+    return coplanarTrianglesIntersect2D(a, b, c, u, v, w);
+  }
+  if (segmentIntersectsTriangle3D(a, b, u, v, w) ||
+      segmentIntersectsTriangle3D(b, c, u, v, w) ||
+      segmentIntersectsTriangle3D(c, a, u, v, w)) {
+    return true;
+  }
+  return segmentIntersectsTriangle3D(u, v, a, b, c) ||
+         segmentIntersectsTriangle3D(v, w, a, b, c) ||
+         segmentIntersectsTriangle3D(w, u, a, b, c);
+}
+
+__device__ inline double3 triangleDoublePoint(const DeviceTriangle& triangle, int vertex) {
+  if (vertex == 0) {
+    return make_double3(double(triangle.v0.x), double(triangle.v0.y), double(triangle.v0.z));
+  }
+  if (vertex == 1) {
+    return make_double3(double(triangle.v1.x), double(triangle.v1.y), double(triangle.v1.z));
+  }
+  return make_double3(double(triangle.v2.x), double(triangle.v2.y), double(triangle.v2.z));
+}
+
+__global__ void validateSolidIntersectionsKernel(
+    uint32_t triangleCount,
+    const DeviceTriangle* triangles,
+    const uint3* triangleVertexIds,
+    const TriangleBvhNode* nodes,
+    uint32_t root,
+    uint32_t* status) {
+  const uint32_t triangleId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (triangleId >= triangleCount || root == InvalidNodeId) return;
+  const DeviceTriangle triangle = triangles[triangleId];
+  const float minimumX = fminf(triangle.v0.x, fminf(triangle.v1.x, triangle.v2.x));
+  const float minimumY = fminf(triangle.v0.y, fminf(triangle.v1.y, triangle.v2.y));
+  const float minimumZ = fminf(triangle.v0.z, fminf(triangle.v1.z, triangle.v2.z));
+  const float maximumX = fmaxf(triangle.v0.x, fmaxf(triangle.v1.x, triangle.v2.x));
+  const float maximumY = fmaxf(triangle.v0.y, fmaxf(triangle.v1.y, triangle.v2.y));
+  const float maximumZ = fmaxf(triangle.v0.z, fmaxf(triangle.v1.z, triangle.v2.z));
+  const uint3 vertices = triangleVertexIds[triangleId];
+  const double3 a = triangleDoublePoint(triangle, 0);
+  const double3 b = triangleDoublePoint(triangle, 1);
+  const double3 c = triangleDoublePoint(triangle, 2);
+
+  uint32_t stack[128];
+  int stackTop = 0;
+  stack[stackTop++] = root;
+  while (stackTop > 0) {
+    const TriangleBvhNode node = nodes[stack[--stackTop]];
+    if (maximumX < node.minimum.x || minimumX > node.maximum.x ||
+        maximumY < node.minimum.y || minimumY > node.maximum.y ||
+        maximumZ < node.minimum.z || minimumZ > node.maximum.z) {
+      continue;
+    }
+    if (node.isLeaf()) {
+      const uint32_t otherId = node.triangleId();
+      if (otherId <= triangleId || otherId >= triangleCount) continue;
+      const uint3 otherVertices = triangleVertexIds[otherId];
+      if (vertices.x == otherVertices.x || vertices.x == otherVertices.y ||
+          vertices.x == otherVertices.z || vertices.y == otherVertices.x ||
+          vertices.y == otherVertices.y || vertices.y == otherVertices.z ||
+          vertices.z == otherVertices.x || vertices.z == otherVertices.y ||
+          vertices.z == otherVertices.z) {
+        continue;
+      }
+      const DeviceTriangle other = triangles[otherId];
+      if (trianglesIntersect3D(
+              a, b, c,
+              triangleDoublePoint(other, 0),
+              triangleDoublePoint(other, 1),
+              triangleDoublePoint(other, 2))) {
+        atomicMin(status, uint32_t(RVDGeometryStatus::SelfIntersection));
+        return;
+      }
+      continue;
+    }
+    if (stackTop + 2 <= 128) {
+      stack[stackTop++] = node.rightChild();
+      stack[stackTop++] = node.leftChild();
+    }
+  }
+}
+
+__global__ void validateSolidWindingKernel(
+    uint32_t shellCount,
+    const DeviceTriangle* triangles,
+    const TriangleBvhNode* nodes,
+    uint32_t root,
+    const double3* samplePoints,
+    const int32_t* sampleSigns,
+    uint32_t* status) {
+  const uint32_t shell = blockIdx.x * blockDim.x + threadIdx.x;
+  if (shell >= shellCount || root == InvalidNodeId) return;
+  const int32_t ownSign = sampleSigns[shell];
+  if (ownSign != 1 && ownSign != -1) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::InvalidWinding));
+    return;
+  }
+  const double winding = computeWinding(
+      triangles, nodes, root, samplePoints[shell]);
+  if (!isfinite(winding) || fabs(winding) > 1.0e6) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::InvalidWinding));
+    return;
+  }
+  const double roundedValue =
+      winding >= 0.0 ? floor(winding + 0.5) : ceil(winding - 0.5);
+  if (fabs(winding - roundedValue) > 0.05) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::InvalidWinding));
+    return;
+  }
+  const long long rounded = static_cast<long long>(roundedValue);
+  int depthParity = int((rounded - ownSign) % 2ll);
+  if (depthParity < 0) depthParity += 2;
+  const int32_t expectedSign = depthParity == 0 ? 1 : -1;
+  if (ownSign != expectedSign) {
+    atomicMin(status, uint32_t(RVDGeometryStatus::InvalidWinding));
+  }
+}
+
 } // namespace
+
+RVDGeometryStatus validateSolidGeometry(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    const DeviceModelGeometry& geometry,
+    cudaStream_t stream) {
+  const RVDGeometryStatus inputStatus =
+      validateBasicSolidGeometry(positions, indices);
+  if (inputStatus != RVDGeometryStatus::Success) {
+    return inputStatus;
+  }
+  if (!geometry.bvh.valid()) {
+    return RVDGeometryStatus::Success;
+  }
+
+  const uint32_t triangleCount = uint32_t(indices.size() / 3u);
+  const uint32_t edgeCount = geometry.edgeCount;
+  if (edgeCount != 0u &&
+      (geometry.edgeVertexA.size() != edgeCount ||
+       geometry.edgeVertexB.size() != edgeCount ||
+       geometry.edgeTriangleOffsets.size() != size_t(edgeCount) + 1u)) {
+    return RVDGeometryStatus::Success;
+  }
+
+  cudaUtils::CudaBuffer<uint32_t> deviceStatus;
+  if (!deviceStatus.allocate(1u)) {
+    return RVDGeometryStatus::Success;
+  }
+  if (!cudaUtils::cudaCheck(
+          cudaMemsetAsync(deviceStatus.get(), 0xFF, sizeof(uint32_t), stream),
+          "initialize geometry validation status")) {
+    return RVDGeometryStatus::Success;
+  }
+
+  if (edgeCount != 0u) {
+    const uint32_t edgeBlocks = (edgeCount + BlockSize - 1u) / BlockSize;
+    validateSolidTopologyKernel<<<edgeBlocks, BlockSize, 0, stream>>>(
+        edgeCount,
+        geometry.edgeVertexA.get(),
+        geometry.edgeVertexB.get(),
+        geometry.edgeTriangleOffsets.get(),
+        geometry.edgeTriangleIds.get(),
+        geometry.triangleVertexIds.get(),
+        deviceStatus.get());
+  }
+  const uint32_t triangleBlocks = (triangleCount + BlockSize - 1u) / BlockSize;
+  validateSolidIntersectionsKernel<<<triangleBlocks, BlockSize, 0, stream>>>(
+      triangleCount,
+      geometry.triangles.get(),
+      geometry.triangleVertexIds.get(),
+      geometry.bvh.nodes.get(),
+      geometry.bvh.root,
+      deviceStatus.get());
+
+  SolidShellSamples shellSamples;
+  buildSolidShellSamples(positions, indices, shellSamples);
+  const uint32_t shellCount = uint32_t(shellSamples.points.size());
+  if (shellCount != 0u) {
+    cudaUtils::CudaBuffer<double3> deviceSamplePoints;
+    cudaUtils::CudaBuffer<int32_t> deviceSampleSigns;
+    if (deviceSamplePoints.allocate(shellCount) &&
+        deviceSampleSigns.allocate(shellCount) &&
+        deviceSamplePoints.uploadAsync(
+            shellSamples.points.data(), shellCount, stream) &&
+        deviceSampleSigns.uploadAsync(
+            shellSamples.signs.data(), shellCount, stream)) {
+      const uint32_t shellBlocks = (shellCount + BlockSize - 1u) / BlockSize;
+      validateSolidWindingKernel<<<shellBlocks, BlockSize, 0, stream>>>(
+          shellCount,
+          geometry.triangles.get(),
+          geometry.bvh.nodes.get(),
+          geometry.bvh.root,
+          deviceSamplePoints.get(),
+          deviceSampleSigns.get(),
+          deviceStatus.get());
+    } else {
+      return RVDGeometryStatus::Success;
+    }
+  }
+
+  if (!cudaUtils::cudaCheck(
+          cudaGetLastError(), "launch solid geometry validation")) {
+    return RVDGeometryStatus::Success;
+  }
+  uint32_t hostStatus = GeometryStatusNone;
+  if (!cudaUtils::cudaCheck(
+          cudaMemcpyAsync(
+              &hostStatus,
+              deviceStatus.get(),
+              sizeof(uint32_t),
+              cudaMemcpyDeviceToHost,
+              stream),
+          "copy solid geometry validation status") ||
+      !cudaUtils::cudaCheck(
+          cudaStreamSynchronize(stream),
+          "synchronize solid geometry validation")) {
+    return RVDGeometryStatus::Success;
+  }
+  if (hostStatus == GeometryStatusNone) {
+    return RVDGeometryStatus::Success;
+  }
+  return static_cast<RVDGeometryStatus>(hostStatus);
+}
 
 void TriangleBvh::reset() {
   nodes.reset();
@@ -657,20 +1392,21 @@ bool uploadModelGeometry(
     uint32_t runtimeModelId,
     uint32_t voxelResolution,
     DeviceModelGeometry& geometry,
+    RVDGeometryStatus& geometryStatus,
     cudaStream_t stream) {
+  geometryStatus = RVDGeometryStatus::Success;
   geometry.reset();
   geometry.runtimeModelId = runtimeModelId;
 
-  if (positions.empty() || indices.empty() || indices.size() % 3 != 0 || voxelResolution == 0) {
+  geometryStatus = validateSolidGeometry(positions, indices, geometry, stream);
+  if (geometryStatus != RVDGeometryStatus::Success) {
+    geometry.reset();
     return false;
   }
+  if (voxelResolution == 0) return false;
 
   const size_t triangleCount64 = indices.size() / 3;
-  if (triangleCount64 > size_t(UINT32_MAX)) return false;
   const uint32_t triangleCount = static_cast<uint32_t>(triangleCount64);
-  for (uint32_t index : indices) {
-    if (size_t(index) >= positions.size()) return false;
-  }
 
   glm::vec3 boundsMin;
   glm::vec3 boundsMax;
@@ -731,13 +1467,20 @@ bool uploadModelGeometry(
     geometry.reset();
     return false;
   }
+  geometryStatus = validateSolidGeometry(positions, indices, geometry, stream);
+  if (geometryStatus != RVDGeometryStatus::Success) {
+    geometry.reset();
+    return false;
+  }
   return true;
 }
 
 bool uploadGeometries(
     const RVDInput& input,
     std::vector<DeviceModelGeometry>& geometries,
+    RVDGeometryStatus& geometryStatus,
     cudaStream_t stream) {
+  geometryStatus = RVDGeometryStatus::Success;
   geometries.clear();
   if (input.geometries == nullptr || input.geometries->empty()) return true;
 
@@ -751,10 +1494,13 @@ bool uploadGeometries(
             source.runtimeModelId,
             source.voxelResolution,
             geometries[i],
+            geometryStatus,
             stream) ||
         !uploadIntrinsicSurfaceGeometry(source, geometries[i], stream)) {
-      std::cerr << "[RVD] failed to upload geometry model="
-                << source.runtimeModelId << std::endl;
+      if (geometryStatus == RVDGeometryStatus::Success) {
+        std::cerr << "[RVD] failed to upload geometry model="
+                  << source.runtimeModelId << std::endl;
+      }
       return false;
     }
   }

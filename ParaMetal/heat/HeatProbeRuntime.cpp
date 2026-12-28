@@ -275,7 +275,7 @@ bool HeatProbeRuntime::rebuildWeights(
 
         struct CandidateFragment {
             uint32_t runtimeModelId = 0;
-            uint32_t localIndex = 0;
+            uint32_t globalCellIndex = 0;
             glm::vec3 worldCentroid{0.0f};
             float distSq = 0.0f;
         };
@@ -299,7 +299,7 @@ bool HeatProbeRuntime::rebuildWeights(
             }
             const glm::vec3 diff = dc.worldCentroid - ch.worldPosition;
             const float distSq = glm::dot(diff, diff);
-            candidates.push_back({dc.runtimeModelId, dc.localIndex, dc.worldCentroid, distSq});
+            candidates.push_back({dc.runtimeModelId, dc.globalCellIndex, dc.worldCentroid, distSq});
         }
 
         constexpr size_t SupportCount = 20;
@@ -345,8 +345,7 @@ bool HeatProbeRuntime::rebuildWeights(
                 }
                 const CandidateFragment& candidate = candidates[weight.cellIndex];
                 ch.stencilWeights.push_back({
-                    candidate.runtimeModelId,
-                    candidate.localIndex,
+                    candidate.globalCellIndex,
                     weight.weight
                 });
             }
@@ -368,7 +367,7 @@ bool HeatProbeRuntime::rebuildWeights(
     return anyRebuilt;
 }
 
-void HeatProbeRuntime::sample(const std::unordered_map<uint32_t, std::vector<float>>& temperaturesByModel) {
+void HeatProbeRuntime::sample(const std::vector<float>& temperatures) {
     if (channels.empty()) {
         temperaturesC.clear();
         return;
@@ -383,9 +382,8 @@ void HeatProbeRuntime::sample(const std::unordered_map<uint32_t, std::vector<flo
             float sampledTemp = 0.0f;
             float weightSum = 0.0f;
             for (const auto& entry : ch.stencilWeights) {
-                auto it = temperaturesByModel.find(entry.runtimeModelId);
-                if (it != temperaturesByModel.end() && entry.localIndex < it->second.size()) {
-                    sampledTemp += entry.weight * it->second[entry.localIndex];
+                if (entry.globalCellIndex < temperatures.size()) {
+                    sampledTemp += entry.weight * temperatures[entry.globalCellIndex];
                     weightSum += entry.weight;
                 }
             }

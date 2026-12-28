@@ -10,23 +10,6 @@ namespace heat::globalsolver {
 
 constexpr uint32_t BlockSize = 256;
 
-__global__ void gatherTemperaturesKernel(
-    const float* __restrict__ sourceTemp,
-    const uint32_t* __restrict__ gatherOffsets,
-    const uint32_t* __restrict__ gatherLocalNodeIds,
-    const float* __restrict__ gatherWeights,
-    const uint32_t* __restrict__ gatherSolverNodeIds,
-    uint32_t groupCount,
-    float* __restrict__ cellState);
-
-
-__global__ void scatterTemperaturesKernel(
-    const float* __restrict__ cellState,
-    const uint32_t* __restrict__ scatterSolverNodeIds,
-    const uint32_t* __restrict__ scatterLocalNodeIds,
-    uint32_t scatterCount,
-    float* __restrict__ destination);
-
 // cell advective outflow rate sum(|phi|)/V
 __global__ void accumulateFineAdvectionOutflowKernel(
     uint32_t faceCount,

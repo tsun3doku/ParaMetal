@@ -13,17 +13,27 @@ __device__ inline double cross2(const double2 &a, const double2 &b,
                                 const double2 &c) {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
-__device__ inline double loopArea(uint32_t begin, uint32_t end,
-                                  const double3 *p, uint32_t axis) {
-  if (end - begin < 3)
-    return 0;
-  double a = 0;
-  for (uint32_t i = begin; i < end; ++i) {
-    uint32_t j = i + 1 < end ? i + 1 : begin;
-    double2 x = projectPoint(p[i], axis), y = projectPoint(p[j], axis);
-    a += x.x * y.y - x.y * y.x;
-  }
-  return .5 * a;
+__device__ inline double loopArea(
+    uint32_t begin,
+    uint32_t end,
+    const double3* p,
+    uint32_t axis) {
+
+    if (end - begin < 3u)
+        return 0.0;
+
+    const double2 origin = projectPoint(p[begin], axis);
+
+    double area = 0.0;
+
+    for (uint32_t i = begin + 1u; i + 1u < end; ++i) {
+        area += cross2(
+            origin,
+            projectPoint(p[i], axis),
+            projectPoint(p[i + 1u], axis));
+    }
+
+    return 0.5 * area;
 }
 __device__ inline bool pointInLoop(uint32_t begin, uint32_t end,
                                    const double2 &t, const double3 *p,

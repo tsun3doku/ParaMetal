@@ -66,8 +66,48 @@ enum class FaceType : uint8_t {
   MaterialBoundary = 2
 };
 
+enum class RVDGeometryStatus : uint32_t {
+  Success,
+  InvalidIndex,
+  NonFiniteVertex,
+  DegenerateTriangle,
+  DuplicateTriangle,
+  OpenBoundary,
+  NonManifoldEdge,
+  InconsistentOrientation,
+  SelfIntersection,
+  InvalidWinding
+};
+
+inline const char *rvdGeometryStatusName(RVDGeometryStatus status) {
+  switch (status) {
+  case RVDGeometryStatus::Success:
+    return "Success";
+  case RVDGeometryStatus::InvalidIndex:
+    return "InvalidIndex";
+  case RVDGeometryStatus::NonFiniteVertex:
+    return "NonFiniteVertex";
+  case RVDGeometryStatus::DegenerateTriangle:
+    return "DegenerateTriangle";
+  case RVDGeometryStatus::DuplicateTriangle:
+    return "DuplicateTriangle";
+  case RVDGeometryStatus::OpenBoundary:
+    return "OpenBoundary";
+  case RVDGeometryStatus::NonManifoldEdge:
+    return "NonManifoldEdge";
+  case RVDGeometryStatus::InconsistentOrientation:
+    return "InconsistentOrientation";
+  case RVDGeometryStatus::SelfIntersection:
+    return "SelfIntersection";
+  case RVDGeometryStatus::InvalidWinding:
+    return "InvalidWinding";
+  }
+  return "Unknown";
+}
+
 struct RVDResult {
   std::vector<glm::vec4> seedPositions;
+  RVDGeometryStatus geometryStatus = RVDGeometryStatus::Success;
 };
 
 class RVD {

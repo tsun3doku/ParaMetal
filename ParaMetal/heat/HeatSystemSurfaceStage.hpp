@@ -32,8 +32,7 @@ public:
 
     bool prepareSurfaceData(
         const HeatDomainRuntime& domainRuntime,
-        const std::vector<uint32_t>& modelRuntimeModelIds,
-        const std::unordered_map<uint32_t, uint32_t>& simNodeCounts);
+        const std::vector<uint32_t>& modelRuntimeModelIds);
     void clearGMLSSurfaceBuffers(
         const HeatDomainRuntime& domainRuntime);
     bool buildGmlsSurfaceWeights(

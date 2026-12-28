@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/SimulationHistory.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -50,6 +52,7 @@ public:
     const cfd::CFDSystemComputeController* cfdSystemComputeController() const { return cfdSystemComputeControllerState.get(); }
 
 private:
+    SimulationHistoryBudget simulationHistoryBudget;
     std::unique_ptr<SimGraphRuntime> simGraphRuntimeState;
     std::unique_ptr<ModelComputeController> modelComputeControllerState;
     std::unique_ptr<PointComputeRuntime> pointComputeRuntimeState;
