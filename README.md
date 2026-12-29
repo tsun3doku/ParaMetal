@@ -3,15 +3,9 @@
 [![Website](https://img.shields.io/badge/web-parametal.com-blue)](https://parametal.com/)
 [![GitHub release](https://img.shields.io/github/v/release/tsun3doku/ParaMetal)](https://github.com/tsun3doku/ParaMetal/releases)
 
-![Heat Transfer](ParaMetal/docs/heat.gif)
+![ParaMetal CFD and thermal simulation](ParaMetal/docs/cfd_banner_poster.jpg)
 
-This project allows the visualization of heat transfer between two or more 3D closed surface geometry. The simulation is deterministic, transient and operates in realtime using stable pre-processing methods. 
-
-![Voronoi](ParaMetal/docs/voronoi.png)
-
-The major pre-processing methods include an intrinsic remeshing operation that preserves the shape of the geometry and a meshless restricted voronoi diagram step that discretizes the volume of the surface boundary.
-
-![Contact](ParaMetal/docs/contact.png)
+ParaMetal is a realtime simulation and visualization tool for heat transfer and computational fluid dynamics on 3D closed surface geometry. The simulation is deterministic and transient, using non-destructive meshing to build the computational domain.
 
 This project is a work in progress. Functionality, performance and physical accuracy will be continuously updated.
 
