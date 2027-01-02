@@ -9,6 +9,7 @@
 #include "RVDModelGeometry.cuh"
 #include "RVDSurfacePartition.cuh"
 #include "RVDSurfacePartition.hpp"
+#include "RVDSurfaceGeometry.cuh"
 #include "RVDContact.cuh"
 #include "RVDLloyd.cuh"
 #include "RVDAgglomeration.cuh"
@@ -272,6 +273,7 @@ __global__ void validatePublishedFaceLoopsKernel(
 
 __global__ void validatePublishedFragmentsKernel(
     uint32_t fragmentCount,
+    const uint32_t *ownerModelIds,
     const double3 *centroids,
     const double *volumes,
     unsigned long long *invalid) {
@@ -280,7 +282,9 @@ __global__ void validatePublishedFragmentsKernel(
   const double volume = volumes[fragment];
   const double3 centroid = centroids[fragment];
   if (!(volume > 0.0) || !isfinite(volume) ||
-      !isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z)) {
+      !isfinite(centroid.x) || !isfinite(centroid.y) || !isfinite(centroid.z) ||
+      ownerModelIds[fragment] == ExteriorRegionId ||
+      ownerModelIds[fragment] == UnresolvedMaterial) {
     reportTopologyError(invalid, TopologyErrorFragment, fragment);
   }
 }
@@ -294,6 +298,8 @@ __global__ void validatePublishedFacesKernel(
     const double3 *areaVectors,
     const double3 *moments,
     const uint8_t *types,
+    const uint32_t *boundaryElements,
+    uint32_t domainElementCount,
     unsigned long long *invalid) {
   const uint32_t face = blockIdx.x * blockDim.x + threadIdx.x;
   if (face >= faceCount) return;
@@ -303,6 +309,7 @@ __global__ void validatePublishedFacesKernel(
   const double3 vector = areaVectors[face];
   const double3 moment = moments[face];
   const uint8_t type = types[face];
+  const uint32_t boundaryElement = boundaryElements[face];
   const bool hasA = a != InvalidId && a < fragmentCount;
   const bool hasB = b != InvalidId && b < fragmentCount;
   const bool finite =
@@ -311,10 +318,12 @@ __global__ void validatePublishedFacesKernel(
       isfinite(moment.x) && isfinite(moment.y) && isfinite(moment.z);
   bool valid = hasA && finite && area > 0.0;
   if (type == uint8_t(FaceType::Shared)) {
-    valid = valid && hasB && a != b;
-  } else if (type == uint8_t(FaceType::DomainBoundary) ||
-             type == uint8_t(FaceType::MaterialBoundary)) {
-    valid = valid && !hasB && b == InvalidId;
+    valid = valid && hasB && a != b && boundaryElement == InvalidId;
+  } else if (type == uint8_t(FaceType::DomainBoundary)) {
+    valid = valid && !hasB && b == InvalidId &&
+        boundaryElement != InvalidId && boundaryElement < domainElementCount;
+  } else if (type == uint8_t(FaceType::MaterialBoundary)) {
+    valid = valid && !hasB && b == InvalidId && boundaryElement == InvalidId;
   } else {
     valid = false;
   }
@@ -579,6 +588,198 @@ public:
       return ok && error == cudaSuccess;
     };
 
+    cudaGeometry::DeviceModelGeometry domainGeometry;
+    outDomainElementCount = 0u;
+    std::vector<uint32_t> domainTriangleComponents;
+    uint32_t domainComponentCount = 0u;
+    std::vector<int32_t> domainComponentSigns;
+    if (!stage([&] {
+          ModelGeometry domainSource = *input.domainGeometry;
+          domainSource.runtimeModelId = ExteriorRegionId;
+          if (!cudaGeometry::uploadDomainGeometry(
+                  domainSource, domainGeometry, result.geometryStatus, stream)) {
+            return false;
+          }
+          if (!cudaGeometry::buildGeometryComponents(
+                  *input.domainGeometry->indices,
+                  domainTriangleComponents,
+                  domainComponentCount)) {
+            std::cerr << "[RVD] failed to construct domain components" << std::endl;
+            return false;
+          }
+          if (!cudaGeometry::computeGeometryComponentVolumeSigns(
+                  *input.domainGeometry->positions,
+                  *input.domainGeometry->indices,
+                  domainTriangleComponents,
+                  domainComponentCount,
+                  domainComponentSigns)) {
+            std::cerr << "[RVD] failed to classify domain component orientation" << std::endl;
+            return false;
+          }
+          if (!cudaGeometry::uploadTriangleComponents(
+                  domainGeometry, domainTriangleComponents,
+                  domainComponentCount, stream)) {
+            return false;
+          }
+          outDomainElementCount = uint32_t(domainGeometry.triangles.size());
+          return true;
+        })) {
+      return false;
+    }
+
+    if (!stage([&] {
+          for (const ModelGeometry &source : *input.embeddedGeometries) {
+            if (source.runtimeModelId == InvalidId ||
+                source.runtimeModelId == UnresolvedMaterial ||
+                source.runtimeModelId == ExteriorRegionId) {
+              std::cerr << "[RVD] embedded geometry uses a reserved model id"
+                        << std::endl;
+              return false;
+            }
+            if (source.positions == nullptr || source.indices == nullptr) {
+              std::cerr << "[RVD] embedded geometry descriptor is incomplete model="
+                        << source.runtimeModelId << std::endl;
+              return false;
+            }
+            const std::vector<glm::vec3> &positions = *source.positions;
+            const std::vector<uint32_t> &indices = *source.indices;
+            if (indices.size() % 3u != 0u) {
+              std::cerr << "[RVD] embedded geometry indices are invalid model="
+                        << source.runtimeModelId << std::endl;
+              return false;
+            }
+            std::vector<glm::vec4> samplePoints;
+            samplePoints.reserve(positions.size() + indices.size() / 3u);
+            for (const glm::vec3 &position : positions) {
+              samplePoints.emplace_back(position.x, position.y, position.z, 1.0f);
+            }
+            for (size_t t = 0u; t < indices.size() / 3u; ++t) {
+              const uint32_t i0 = indices[t * 3u];
+              const uint32_t i1 = indices[t * 3u + 1u];
+              const uint32_t i2 = indices[t * 3u + 2u];
+              if (i0 >= positions.size() || i1 >= positions.size() ||
+                  i2 >= positions.size()) {
+                std::cerr << "[RVD] embedded geometry index out of range model="
+                          << source.runtimeModelId << std::endl;
+                return false;
+              }
+              const glm::vec3 centroid =
+                  (positions[i0] + positions[i1] + positions[i2]) / 3.0f;
+              const glm::vec3 midpoint01 = (positions[i0] + positions[i1]) * 0.5f;
+              const glm::vec3 midpoint12 = (positions[i1] + positions[i2]) * 0.5f;
+              const glm::vec3 midpoint20 = (positions[i2] + positions[i0]) * 0.5f;
+              samplePoints.emplace_back(
+                  centroid.x, centroid.y, centroid.z, 1.0f);
+              samplePoints.emplace_back(
+                  midpoint01.x, midpoint01.y, midpoint01.z, 1.0f);
+              samplePoints.emplace_back(
+                  midpoint12.x, midpoint12.y, midpoint12.z, 1.0f);
+              samplePoints.emplace_back(
+                  midpoint20.x, midpoint20.y, midpoint20.z, 1.0f);
+            }
+            if (samplePoints.empty()) continue;
+            std::vector<uint32_t> classifications;
+            if (!cudaGeometry::classifyGeometryPoints(
+                    domainGeometry, samplePoints, classifications, stream)) {
+              std::cerr << "[RVD] failed to classify embedded geometry against domain model="
+                        << source.runtimeModelId << std::endl;
+              return false;
+            }
+            for (size_t i = 0u; i < classifications.size(); ++i) {
+              if (classifications[i] != cudaGeometry::PointInside) {
+                std::cerr << "[RVD] embedded geometry model="
+                          << source.runtimeModelId
+                          << " is not contained inside the domain (sample="
+                          << i << " class=" << classifications[i] << ")"
+                          << std::endl;
+                return false;
+              }
+            }
+          }
+          return true;
+        })) {
+      return false;
+    }
+
+    std::vector<glm::vec4> compactedSeeds;
+    if (!stage([&] {
+          std::vector<uint32_t> seedClasses;
+          if (!cudaGeometry::classifyGeometryPoints(
+                  domainGeometry, *input.seeds, seedClasses, stream)) {
+            std::cerr << "[RVD] failed to classify seeds against domain" << std::endl;
+            return false;
+          }
+          compactedSeeds.reserve(input.seeds->size());
+          for (size_t i = 0u; i < input.seeds->size(); ++i) {
+            const uint32_t classification = seedClasses[i];
+            if (classification == cudaGeometry::PointInside) {
+              compactedSeeds.push_back((*input.seeds)[i]);
+            } else if (classification == cudaGeometry::PointOutside) {
+              continue;
+            } else {
+              std::cerr << "[RVD] seed " << i
+                        << " is not strictly inside the domain (class="
+                        << classification << ")" << std::endl;
+              return false;
+            }
+          }
+          if (compactedSeeds.empty()) {
+            std::cerr << "[RVD] no seeds lie strictly inside the domain" << std::endl;
+            return false;
+          }
+          if (compactedSeeds.size() < 4u) {
+            std::cerr << "[RVD] domain requires at least 4 seeds strictly inside (retained="
+                      << compactedSeeds.size() << ")" << std::endl;
+            return false;
+          }
+          if (domainComponentCount > 1u) {
+            std::vector<double> windings;
+            if (!cudaGeometry::computeGeometryPointComponentWindings(
+                    domainGeometry, compactedSeeds, windings, stream)) {
+              std::cerr << "[RVD] failed to classify domain component occupancy" << std::endl;
+              return false;
+            }
+            std::vector<uint8_t> covered(domainComponentCount, 0u);
+            for (size_t seed = 0u; seed < compactedSeeds.size(); ++seed) {
+              for (uint32_t component = 0u; component < domainComponentCount; ++component) {
+                const double winding =
+                    windings[seed * size_t(domainComponentCount) + component];
+                const int32_t sign = component < domainComponentSigns.size()
+                    ? domainComponentSigns[component] : 0;
+                if (sign > 0 && winding > 0.5) covered[component] = 1u;
+                else if (sign < 0 && winding < -0.5) covered[component] = 1u;
+                else if (sign == 0 && fabs(winding) > 0.5) covered[component] = 1u;
+              }
+            }
+            bool hasPositiveComponent = false;
+            for (uint32_t component = 0u; component < domainComponentCount; ++component) {
+              const int32_t sign = component < domainComponentSigns.size()
+                  ? domainComponentSigns[component] : 0;
+              if (sign > 0) hasPositiveComponent = true;
+            }
+            for (uint32_t component = 0u; component < domainComponentCount; ++component) {
+              const int32_t sign = component < domainComponentSigns.size()
+                  ? domainComponentSigns[component] : 0;
+              if (hasPositiveComponent && sign <= 0) continue;
+              if (covered[component] == 0u) {
+                std::cerr << "[RVD] disconnected domain component " << component
+                          << " contains no retained seed" << std::endl;
+                return false;
+              }
+            }
+          }
+          return true;
+        })) {
+      return false;
+    }
+
+    if (!stage([&] {
+          return input.seedSpatialIndex->buildSpatialIndex(compactedSeeds);
+        })) {
+      std::cerr << "[RVD] KNN buildSpatialIndex failed" << std::endl;
+      return false;
+    }
+
     std::vector<cudaGeometry::DeviceModelGeometry> geometries;
     if (!stage([&] {
           return cudaGeometry::uploadGeometries(
@@ -587,8 +788,7 @@ public:
       return false;
     }
 
-
-    std::vector<glm::vec4> relaxedSeeds = *input.seeds;
+    std::vector<glm::vec4> relaxedSeeds = compactedSeeds;
     RVDInput effectiveInput = input;
     effectiveInput.seeds = &relaxedSeeds;
 
@@ -682,7 +882,14 @@ public:
     }
 
     std::vector<ModelRestriction> models;
+    ModelRestriction domainRestriction;
     if (!stage([&] {
+          if (!restrictModelGeometry(
+                  effectiveInput, config, domainGeometry, baseDomain,
+                  domainRestriction, stream)) {
+            std::cerr << "[RVD] domain restriction failed" << std::endl;
+            return false;
+          }
           const bool restricted =
               restrictModels(effectiveInput, config, geometries, baseDomain, models);
           baseDomain.devBounds.reset();
@@ -691,7 +898,7 @@ public:
       return false;
     }
     if (!stage([&] {
-          if (!canonicalizeFaceCutVertices(models, stream)) {
+          if (!canonicalizeFaceCutVertices(models, &domainRestriction, stream)) {
             std::cerr << "[RVD] face cut canonicalization failed" << std::endl;
             return false;
           }
@@ -706,10 +913,12 @@ public:
     for (const cudaGeometry::DeviceModelGeometry &geometry : geometries) {
       geometryViews.push_back(geometry.view());
     }
+    const cudaGeometry::DeviceModelGeometryView domainView = domainGeometry.view();
 
     if (!stage([&] {
           return buildFacePartitionsGPU(
-              baseDomain, faceTopology, geometryViews, models, stream);
+              baseDomain, faceTopology, geometryViews, models,
+              domainView, domainRestriction, stream);
         })) {
       std::cerr << "[RVD] face partition failed" << std::endl;
       return false;
@@ -718,12 +927,16 @@ public:
       model.devFaceSegments.reset();
       model.devFaceSegmentOffsets.reset();
     }
+    domainRestriction.devFaceSegments.reset();
+    domainRestriction.devFaceSegmentOffsets.reset();
 
     SurfacePartitionDevice surfacePartition;
     if (!stage([&] {
           return buildSurfacePartition(
               models,
               geometryViews,
+              domainRestriction,
+              domainView,
               baseDomain,
               surfacePartition,
               stream);
@@ -745,6 +958,10 @@ public:
       model.devSurfaceNormals.reset();
       model.devRestrictedVertices.reset();
     }
+    domainRestriction.devSurfaces.reset();
+    domainRestriction.devSurfaceNormals.reset();
+    domainRestriction.devRestrictedVertices.reset();
+    domainRestriction.devRestrictedVertexKeys.reset();
     geometryViews.clear();
     geometries.clear();
 
@@ -755,12 +972,26 @@ public:
               baseDomain,
               faceTopology,
               models,
+              domainRestriction,
               surfacePartition,
               totalBaseFragmentFaces,
               candidate,
               stream);
         })) {
       std::cerr << "[RVD] cell/material fragment assembly failed" << std::endl;
+      return false;
+    }
+
+    if (!stage([&] {
+          return buildCellNeighborCSR(
+              faceTopology,
+              baseDomain.count,
+              result.cellNeighborOffsets,
+              result.cellNeighbors,
+              stream);
+        })) {
+      std::cerr << "[RVD] display neighbor adjacency failed" << std::endl;
+      clearGpuTopology();
       return false;
     }
 
@@ -778,12 +1009,13 @@ public:
     if (!stage([&] {
           if (!agglomerateFragments(
                   baseDomain,
+                  domainRestriction.devMoments.get(),
                   totalBaseFragmentFaces, candidate,
                   fragmentFacesScratch,
                   outFaceFragmentA,
                   outFaceFragmentB,
                   outFaceAreas, outFaceAreaVectors, outFaceMoments, outFaceTypes,
-                  outFaceDomainFaces,
+                  outFaceBoundaryElements,
                   outFaceCount,
                   outFragmentOwnerModelIds,
                   outFragmentCentroids,
@@ -796,6 +1028,7 @@ public:
                   outLoopVertexCount,
                   outCellFragmentOffsets,
                   outCellFragments,
+                  outCellFullyOccupied,
                   outCellMembershipCount,
                   surfaceRegionFinalFragments,
                   stream)) {
@@ -811,8 +1044,8 @@ public:
     }
     if (!stage([&] {
           std::vector<uint32_t> runtimeModelIds;
-          runtimeModelIds.reserve(input.geometries->size());
-          for (const ModelGeometry &geometry : *input.geometries) {
+          runtimeModelIds.reserve(input.embeddedGeometries->size());
+          for (const ModelGeometry &geometry : *input.embeddedGeometries) {
             runtimeModelIds.push_back(geometry.runtimeModelId);
           }
           return finalizeSurfaceIncidence(
@@ -861,6 +1094,47 @@ public:
       clearGpuTopology();
       return false;
     }
+    const SurfaceGeometryStatus displaySurfaceStatus = buildSurfaceVertexGeometry(
+        surfacePartition,
+        uint32_t(input.embeddedGeometries != nullptr ? input.embeddedGeometries->size() : 0u),
+        result.surfaceVertices,
+        result.domainSurfaceVertexCount,
+        result.embeddedSurfaceVertexCounts,
+        stream);
+    const cudaError_t displaySurfaceSync = cudaStreamSynchronize(stream);
+    if (displaySurfaceSync != cudaSuccess ||
+        displaySurfaceStatus == SurfaceGeometryStatus::CudaFailure) {
+      std::cerr << "[RVD] display surface geometry failed"
+                << (displaySurfaceSync != cudaSuccess
+                        ? ": "
+                        : " (CUDA failure)")
+                << (displaySurfaceSync != cudaSuccess
+                        ? cudaGetErrorString(displaySurfaceSync)
+                        : "")
+                << std::endl;
+      clearGpuTopology();
+      return false;
+    }
+    if (displaySurfaceStatus == SurfaceGeometryStatus::GeometryRejected) {
+      std::cerr << "[RVD] display surface geometry rejected; continuing without display surface"
+                << std::endl;
+      result.surfaceVertices.reset();
+      result.domainSurfaceVertexCount = 0u;
+      result.embeddedSurfaceVertexCounts.clear();
+    } else {
+      uint64_t resultVertexTotal = result.domainSurfaceVertexCount;
+      for (uint32_t count : result.embeddedSurfaceVertexCounts) {
+        resultVertexTotal += uint64_t(count);
+      }
+      if (resultVertexTotal != uint64_t(result.surfaceVertices.size()) ||
+          resultVertexTotal > uint64_t(std::numeric_limits<uint32_t>::max())) {
+        std::cerr << "[RVD] display surface vertex counts are inconsistent; clearing display surface"
+                  << std::endl;
+        result.surfaceVertices.reset();
+        result.domainSurfaceVertexCount = 0u;
+        result.embeddedSurfaceVertexCounts.clear();
+      }
+    }
     candidate.devOldFaceToNew.reset();
     surfacePartition = {};
     baseDomain = {};
@@ -888,12 +1162,13 @@ private:
     outFaceAreaVectors.reset();
     outFaceMoments.reset();
     outFaceTypes.reset();
-    outFaceDomainFaces.reset();
+    outFaceBoundaryElements.reset();
     outFaceLoopOffsets.reset();
     outLoopVertexOffsets.reset();
     outLoopVertices.reset();
     outCellFragmentOffsets.reset();
     outCellFragments.reset();
+    outCellFullyOccupied.reset();
     outFragmentFaceOffsets.reset();
     outFragmentFaceSides.reset();
     outBoundaryFaceIndices.reset();
@@ -917,6 +1192,7 @@ private:
     outContactCount = 0;
     outSpaceFragmentCount = 0;
     outSeedCount = 0;
+    outDomainElementCount = 0;
   }
 
   bool publishDerivedTopology(uint32_t seedCount) {
@@ -1113,12 +1389,13 @@ private:
           outFaceAreas.get(),
           reinterpret_cast<const double3 *>(outFaceAreaVectors.get()),
           reinterpret_cast<const double3 *>(outFaceMoments.get()),
-          outFaceTypes.get(), invalid.get());
+          outFaceTypes.get(), outFaceBoundaryElements.get(),
+          outDomainElementCount, invalid.get());
     }
     if (outFragmentCount > 0u) {
       validatePublishedFragmentsKernel<<<
           rvdHost::blockCount(outFragmentCount), rvdHost::BlockSize, 0, stream>>>(
-          outFragmentCount,
+          outFragmentCount, outFragmentOwnerModelIds.get(),
           reinterpret_cast<const double3 *>(outFragmentCentroids.get()),
           outFragmentVolumes.get(), invalid.get());
     }
@@ -1237,8 +1514,9 @@ private:
   }
 
   static bool validateInput(const RVDInput &input, std::string &reason) {
-    if (!input.seeds || !input.seedSpatialIndex || !input.domainCorners ||
-        !input.geometries || input.geometries->empty()) {
+    if (!input.seeds || !input.seedSpatialIndex || !input.domainGeometry ||
+        !input.embeddedGeometries || input.domainGeometry->positions == nullptr ||
+        input.domainGeometry->indices == nullptr) {
       reason = "missing input collection";
       return false;
     }
@@ -1246,11 +1524,6 @@ private:
     const size_t seedCount = input.seeds->size();
     if (seedCount == 0 || seedCount > std::numeric_limits<uint32_t>::max()) {
       reason = "invalid seed count";
-      return false;
-    }
-
-    if (input.seedSpatialIndex->seedCount() != seedCount) {
-      reason = "seed spatial index has the wrong seed count";
       return false;
     }
 
@@ -1295,12 +1568,13 @@ private:
     cudaUtils::CudaBuffer<glm::dvec3> outFaceAreaVectors;
     cudaUtils::CudaBuffer<glm::dvec3> outFaceMoments;
     cudaUtils::CudaBuffer<uint8_t> outFaceTypes;
-  cudaUtils::CudaBuffer<uint32_t> outFaceDomainFaces;
+  cudaUtils::CudaBuffer<uint32_t> outFaceBoundaryElements;
   cudaUtils::CudaBuffer<uint32_t> outFaceLoopOffsets;
   cudaUtils::CudaBuffer<uint32_t> outLoopVertexOffsets;
   cudaUtils::CudaBuffer<glm::dvec3> outLoopVertices;
   cudaUtils::CudaBuffer<uint32_t> outCellFragmentOffsets;
   cudaUtils::CudaBuffer<uint32_t> outCellFragments;
+  cudaUtils::CudaBuffer<uint8_t> outCellFullyOccupied;
   cudaUtils::CudaBuffer<uint32_t> outFragmentFaceOffsets;
   cudaUtils::CudaBuffer<uint32_t> outFragmentFaceSides;
   cudaUtils::CudaBuffer<uint32_t> outBoundaryFaceIndices;
@@ -1321,6 +1595,7 @@ private:
   uint32_t outContactCount = 0;
   uint32_t outSpaceFragmentCount = 0;
   uint32_t outSeedCount = 0;
+  uint32_t outDomainElementCount = 0;
   };
 
 RVD::RVD() : implementation(std::make_unique<Implementation>()) {}
@@ -1374,8 +1649,8 @@ const uint8_t *RVD::faceTypesCuda() const {
   return implementation->outFaceTypes.get();
 }
 
-const uint32_t *RVD::faceDomainFacesCuda() const {
-  return implementation->outFaceDomainFaces.get();
+const uint32_t *RVD::faceBoundaryElementsCuda() const {
+  return implementation->outFaceBoundaryElements.get();
 }
 
 const uint32_t *RVD::faceLoopOffsetsCuda() const {
@@ -1396,6 +1671,10 @@ const uint32_t *RVD::cellFragmentOffsetsCuda() const {
 
 const uint32_t *RVD::cellFragmentsCuda() const {
   return implementation->outCellFragments.get();
+}
+
+const uint8_t *RVD::cellFullyOccupiedCuda() const {
+  return implementation->outCellFullyOccupied.get();
 }
 
 const uint32_t *RVD::fragmentFaceOffsetsCuda() const {

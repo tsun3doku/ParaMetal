@@ -190,10 +190,6 @@ public:
         return modelMatrix;
     }
 
-    uint32_t getRuntimeModelId() const {
-        return runtimeModelId;
-    }
-
     void setGeometryIdentity(uint64_t identity) {
         geometryIdentity = identity;
     }
@@ -225,10 +221,6 @@ public:
         renderIndices = newIndices;
         hasSplitRenderMesh = renderIndices != indices;
     }
-    void setRuntimeModelId(uint32_t id) {
-        runtimeModelId = id;
-    }
-
 private:
     static std::vector<Vertex> makeVertices(
         const std::vector<float>& positions,
@@ -261,6 +253,5 @@ private:
 
     glm::vec3 modelPosition = glm::vec3(0.0f);
     glm::mat4 modelMatrix = glm::mat4(1.0f);
-    uint32_t runtimeModelId = 0;
     uint64_t geometryIdentity = 0;
 }; 

@@ -33,6 +33,8 @@ bool buildFacePartitionsGPU(
     BaseFaceTopology &faceTopology,
     const std::vector<cudaGeometry::DeviceModelGeometryView> &modelViews,
     const std::vector<ModelRestriction> &models,
+    const cudaGeometry::DeviceModelGeometryView &domainView,
+    const ModelRestriction &domainRestriction,
     cudaStream_t stream = nullptr);
 
 } // namespace voronoi

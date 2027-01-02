@@ -21,7 +21,6 @@ class CFDDisplayController {
 public:
     struct Config {
         bool showStreamlines = false;
-        bool showDomainBox = false;
         bool showVelocityPalette = false;
         bool showSlice = false;
         int sliceAxis = 0;
@@ -31,6 +30,7 @@ public:
         const void* boundaryFacesCuda = nullptr;
         const uint32_t* boundarySourceFaceCuda = nullptr;
         uint32_t flowBoundaryFaceCount = 0;
+        uint32_t embeddedWallBoundary = 0;
         uint64_t surfaceGeometryHash = 0;
         const uint32_t* inFaceLoopOffsetsCuda = nullptr;
         const uint32_t* inLoopVertexOffsetsCuda = nullptr;
@@ -48,7 +48,8 @@ public:
         bool active = false;
         float canonicalToWorldScale = 1.0f;
 
-        std::array<glm::vec3, 8> globalDomainCorners{};
+        glm::vec3 domainMin{0.0f};
+        glm::vec3 domainMax{0.0f};
         bool hasGlobalDomain = false;
 
         VkBuffer streamlineVertexBuffer = VK_NULL_HANDLE;
@@ -71,7 +72,7 @@ public:
         uint64_t displayHash = 0;
 
         bool anyVisible() const {
-            return showStreamlines || showDomainBox || showVelocityPalette || showSlice || showEmbeddedWalls;
+            return showStreamlines || showVelocityPalette || showSlice || showEmbeddedWalls;
         }
 
         bool isValid() const {
@@ -93,7 +94,6 @@ private:
 inline uint64_t buildCFDDisplayHash(const CFDDisplayController::Config& config, uint64_t productDisplayHash) {
     uint64_t hash = HashBuilder::start();
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showStreamlines ? 1u : 0u));
-    HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showDomainBox ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showVelocityPalette ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showSlice ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.sliceAxis));
@@ -103,6 +103,7 @@ inline uint64_t buildCFDDisplayHash(const CFDDisplayController::Config& config, 
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.authoredActive ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.active ? 1u : 0u));
     HashBuilder::combinePod(hash, config.canonicalToWorldScale);
+    HashBuilder::combinePod(hash, static_cast<uint64_t>(config.embeddedWallBoundary));
     HashBuilder::combine(hash, productDisplayHash);
     return hash;
 }

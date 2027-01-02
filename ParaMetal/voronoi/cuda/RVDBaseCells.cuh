@@ -94,7 +94,9 @@ struct BaseCellDomain {
   }
 };
 
-bool prepareBaseDomain(const RVDInput &input, BaseCellDomain &baseDomain);
+bool prepareBaseDomain(
+    const RVDInput &input,
+    BaseCellDomain &baseDomain);
 
 bool buildBaseCells(
     const RVDInput &input,

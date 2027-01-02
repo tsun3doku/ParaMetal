@@ -85,7 +85,7 @@ bool CFDSolver::evaluateMomentum(
         momentum.error.get() == nullptr ||
         viscous.cellGradients.get() == nullptr ||
         runtime->viscousFaceGeometryCuda() == nullptr ||
-        boundaryConditionGpu.size() < BoundaryConditionCount) {
+        boundaryConditionGpu.size() < boundaryConditionCount()) {
         return false;
     }
     if (!std::isfinite(viscosity) || viscosity < 0.0f) {
@@ -115,6 +115,7 @@ bool CFDSolver::evaluateMomentum(
         runtime->viscousFaceGeometryCuda(),
         runtime->boundaryFacesCuda(),
         boundaryConditionGpu.get(),
+        boundaryConditionCount(),
         viscous.cellGradients.get(),
         momentum.coefficients.get(),
         velocity,

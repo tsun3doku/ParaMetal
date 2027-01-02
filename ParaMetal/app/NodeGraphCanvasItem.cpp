@@ -70,7 +70,7 @@ static QColor graphBlendColor(const QColor& first, const QColor& second, qreal a
 static QString graphIconFolder(const QString& typeId) {
     if (typeId == QStringLiteral("heat_solve")) return QStringLiteral("HeatSystem");
     if (typeId == QStringLiteral("heat_probe")) return QStringLiteral("HeatProbe");
-    if (typeId == QStringLiteral("model")) return QStringLiteral("Model");
+    if (typeId == QStringLiteral("model") || typeId == QStringLiteral("box")) return QStringLiteral("Model");
     if (typeId == QStringLiteral("heat_model")) return QStringLiteral("HeatModel");
     if (typeId == QStringLiteral("fluid")) return QStringLiteral("Fluid");
     if (typeId == QStringLiteral("cfd")) return QStringLiteral("Cfd");

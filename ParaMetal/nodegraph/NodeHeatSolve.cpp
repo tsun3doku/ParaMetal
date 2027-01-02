@@ -43,7 +43,6 @@ static NodeTypeDefinition buildHeatSolveNode() {
             {nodegraphparams::heatsolve::FluxVectorScale, "Flux Vector Scale", NodeGraphParamType::Float, 1.0, 0, false, "", false},
             {nodegraphparams::heatsolve::RewindFrame, "Rewind Frame", NodeGraphParamType::Int, 0.0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max()), false, "", false},
             {nodegraphparams::heatsolve::SimulationDuration, "Simulation Duration", NodeGraphParamType::Float, 10.0, 0, false, "", false},
-            {nodegraphparams::heatsolve::ShowDomainBox, "Show Domain Box", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
             {nodegraphparams::heatsolve::ShowFluidVolume, "Show Fluid Volume", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
             {nodegraphparams::heatsolve::FluidVolumeOpacity, "Fluid Volume Opacity", NodeGraphParamType::Float, 0.25, 0, false, "", false},
             {nodegraphparams::heatsolve::SolverMaxIterations, "Max PCG Iterations (0=default)", NodeGraphParamType::Int, 100.0, 100, false, "", false},
@@ -138,7 +137,7 @@ void NodeHeatSolve::execute(NodeKernelEval& eval) const {
     }
 
     const bool active = activeNodeId.isValid() && activeNodeId == eval.node.id;
-    const bool hasValidInputs = domainVoronoiHandle.key != 0 && !heatModelHandles.empty();
+    const bool hasValidInputs = domainVoronoiHandle.key != 0 && (!heatModelHandles.empty() || hasFluid);
 
     HeatData heatData{};
     heatData.domainVoronoiHandle = domainVoronoiHandle;

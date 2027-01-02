@@ -175,7 +175,6 @@ Column {
         case "fluid":
         case "heat_fluid": return heatFluidPanel
         case "heat_solve": return heatSolvePanel
-        case "boundary_conditions": return boundaryConditionsPanel
         case "serial_temperature": return serialTemperaturePanel
         case "heat_probe": return heatProbePanel
         case "points": return pointsPanel
@@ -354,7 +353,8 @@ Column {
             InspectorField { width: parent.width; theme: root.theme; editor: "number"; label: qsTr("Lloyd Volume Threshold"); parameter: root.parameter(9); decimals: 8; onValueEdited: value => root.setValue(9, value) }
                 InspectorField { width: parent.width; theme: root.theme; editor: "slider"; label: qsTr("Lloyd Damping"); parameter: root.parameter(10); minimum: .05; maximum: 1; decimals: 2; onValueEdited: value => root.setValue(10, value) }
             }
-            InspectorField { width: parent.width; theme: root.theme; editor: "bool"; label: qsTr("Show Voronoi"); parameter: root.parameter(3); onValueEdited: value => root.setValue(3, value) }
+            InspectorField { width: parent.width; theme: root.theme; editor: "bool"; label: qsTr("Show Domain Voronoi"); parameter: root.parameter(3); onValueEdited: value => root.setValue(3, value) }
+            InspectorField { width: parent.width; theme: root.theme; editor: "bool"; label: qsTr("Show Embedded Voronoi"); parameter: root.parameter(11); onValueEdited: value => root.setValue(11, value) }
             InspectorField { width: parent.width; theme: root.theme; editor: "bool"; label: qsTr("Show Points"); parameter: root.parameter(4); onValueEdited: value => root.setValue(4, value) }
             InspectorField { width: parent.width; theme: root.theme; editor: "bool"; label: qsTr("Show Contact Manifold"); parameter: root.parameter(8); onValueEdited: value => root.setValue(8, value) }
         }
@@ -434,54 +434,6 @@ Column {
                 color: "#ff7a7a"
                 font: root.theme.descriptionFont
                 wrapMode: Text.Wrap
-            }
-        }
-    }
-
-    Component {
-        id: boundaryConditionsPanel
-        Column {
-            width: panelLoader.width; spacing: root.theme.inspectorRowSpacing
-
-            Item {
-                width: 22
-                height: 22
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 4
-                    color: graphModel.boundaryFaceSelectionActive
-                        ? Qt.rgba(root.theme.accent.r, root.theme.accent.g, root.theme.accent.b, 0.2)
-                        : (selectMouse.containsMouse ? root.theme.sourceButtonHover : "transparent")
-                    border.width: 1
-                    border.color: graphModel.boundaryFaceSelectionActive ? root.theme.accent : "transparent"
-                }
-
-                Image {
-                    anchors.centerIn: parent
-                    width: 18
-                    height: 18
-                    source: "../textures/icons/Select/128w/Artboard 1.png"
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
-                    mipmap: true
-                }
-
-                MouseArea {
-                    id: selectMouse
-                    anchors.fill: parent
-                    enabled: root.nodeId > 0 &&
-                        root.graphModel.selectedNodeId === root.nodeId
-                    hoverEnabled: true
-                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    ToolTip.visible: containsMouse
-                    ToolTip.text: enabled
-                        ? (graphModel.boundaryFaceSelectionActive
-                            ? qsTr("Disable boundary face selection")
-                            : qsTr("Enable boundary face selection"))
-                        : qsTr("Select this node in the graph to edit boundary faces")
-                    onClicked: graphModel.setBoundaryFaceSelectionActive(!graphModel.boundaryFaceSelectionActive)
-                }
             }
         }
     }

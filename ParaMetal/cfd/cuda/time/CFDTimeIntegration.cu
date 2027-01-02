@@ -91,6 +91,7 @@ __global__ void validateBoundaryStateKernel(
     uint32_t faceCount,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const float* __restrict__ faceFlux,
     float relativeTolerance,
     uint32_t* __restrict__ error) {
@@ -104,7 +105,7 @@ __global__ void validateBoundaryStateKernel(
         return;
     }
     const uint32_t conditionIndex = boundary.boundaryCondition;
-    if (conditionIndex >= BoundaryConditionCount) {
+    if (conditionIndex >= boundaryConditionCount) {
         recordFailure(error, ErrorInvalidBoundaryState, face);
         return;
     }
@@ -142,7 +143,8 @@ bool CFDSolver::submitFlowValidation(cudaStream_t stream) {
     if (runtime == nullptr || flow.uA.get() == nullptr ||
         flow.stageFaceFlux.get() == nullptr ||
         momentum.error.get() == nullptr ||
-        boundaryConditionGpu.size() < BoundaryConditionCount ||
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
+        boundaryConditionCount() == 0u ||
         stream == nullptr) {
         return false;
     }
@@ -155,7 +157,8 @@ bool CFDSolver::submitFlowValidation(cudaStream_t stream) {
         validation::validateBoundaryStateKernel<<<
             boundaryBlocks, BlockSize, 0u, stream>>>(
             boundaryFaceCount, faceCount, runtime->boundaryFacesCuda(),
-            boundaryConditionGpu.get(), flow.stageFaceFlux.get(), tolerance,
+            boundaryConditionGpu.get(), boundaryConditionCount(),
+            flow.stageFaceFlux.get(), tolerance,
             momentum.error.get());
     }
     return cudaUtils::cudaCheck(

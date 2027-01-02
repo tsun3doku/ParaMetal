@@ -41,7 +41,8 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
     const std::vector<glm::dvec3>& faceAreaVectors,
     const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
-    const std::vector<uint32_t>& faceDomainFaces,
+    const std::vector<uint32_t>& faceBoundaryElements,
+    const std::vector<uint32_t>& boundaryConditionByElement,
     const std::vector<uint32_t>& contactFaceA,
     const std::vector<uint32_t>& contactFragmentA,
     const std::vector<uint32_t>& contactFaceB,
@@ -54,7 +55,7 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
         fragmentVolumes.size() != numFrags || faceFragmentB.size() != numFaces ||faceAreas.size() != numFaces ||
         faceAreaVectors.size() != numFaces ||
         faceMoments.size() != numFaces ||
-        faceTypes.size() != numFaces || faceDomainFaces.size() != numFaces ||
+        faceTypes.size() != numFaces || faceBoundaryElements.size() != numFaces ||
         contactFaceA.size() != contactFaceB.size() ||
         contactFaceA.size() != contactFragmentA.size() ||
         contactFaceA.size() != contactFragmentB.size() ||
@@ -130,6 +131,7 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
     fragFaceOffsets[numFrags] = static_cast<uint32_t>(totalFaces);
 
     mesh.faceIncidences.resize(totalFaces);
+    mesh.faceBoundaryElements.assign(totalFaces, UINT32_MAX);
     std::vector<uint32_t> currentFragOffset = fragFaceOffsets;
 
     for (uint32_t fIdx = 0; fIdx < numFaces; ++fIdx) {
@@ -137,7 +139,19 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
             const uint32_t dst = currentFragOffset[faceFragmentA[fIdx]]++;
             FaceGeometry& geometry = mesh.faceIncidences[dst];
             geometry.traceIndex = mesh.faceSideToTrace[fIdx * 2];
-            geometry.boundaryCondition = (faceTypes[fIdx] == 1u) ? faceDomainFaces[fIdx] : UINT32_MAX;
+            uint32_t boundaryElement = UINT32_MAX;
+            uint32_t boundaryCondition = UINT32_MAX;
+            if (faceTypes[fIdx] == 1u) {
+                const uint32_t element = faceBoundaryElements[fIdx];
+                boundaryElement = element;
+                if (boundaryConditionByElement.empty()) {
+                    boundaryCondition = 0u;
+                } else if (element < boundaryConditionByElement.size()) {
+                    boundaryCondition = boundaryConditionByElement[element];
+                }
+            }
+            geometry.boundaryCondition = boundaryCondition;
+            mesh.faceBoundaryElements[dst] = boundaryElement;
             geometry.area = faceAreas[fIdx];
             geometry.areaVector = faceAreaVectors[fIdx];
             geometry.moment = faceMoments[fIdx];
@@ -148,6 +162,7 @@ VEMMesh VEMMeshBuilder::buildFromArrays(
             FaceGeometry& geometry = mesh.faceIncidences[dst];
             geometry.traceIndex = mesh.faceSideToTrace[fIdx * 2 + 1];
             geometry.boundaryCondition = UINT32_MAX;
+            mesh.faceBoundaryElements[dst] = UINT32_MAX;
             geometry.area = faceAreas[fIdx];
             geometry.areaVector = -faceAreaVectors[fIdx];
             geometry.moment = faceMoments[fIdx];

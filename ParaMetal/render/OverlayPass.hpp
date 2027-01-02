@@ -31,7 +31,7 @@ namespace render {
 class CFDOverlayRenderer;
 class HeatOverlayRenderer;
 class PointOverlayRenderer;
-class VoronoiOverlayRenderer;
+class VoronoiDisplayRenderer;
 class GeometryPass;
 }
 
@@ -47,7 +47,7 @@ public:
         GeometryPass& geometry,
         HeatOverlayRenderer& heatOverlayRenderer,
         CFDOverlayRenderer& cfdOverlayRenderer,
-        VoronoiOverlayRenderer& voronoiOverlayRenderer,
+        VoronoiDisplayRenderer& voronoiDisplayRenderer,
         IntrinsicRenderer& intrinsicRenderer,
         GizmoRenderer& gizmoRenderer,
         ScreenTextRenderer& screenTextRenderer,
@@ -79,7 +79,7 @@ private:
     GeometryPass& geometryPass;
     HeatOverlayRenderer& heatOverlayRenderer;
     CFDOverlayRenderer& cfdOverlayRenderer;
-    VoronoiOverlayRenderer& voronoiOverlayRenderer;
+    VoronoiDisplayRenderer& voronoiDisplayRenderer;
     IntrinsicRenderer& intrinsicRenderer;
     GizmoRenderer& gizmoRenderer;
     ScreenTextRenderer& screenTextRenderer;

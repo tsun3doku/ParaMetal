@@ -51,7 +51,17 @@ public:
         float4* velocityGradients = nullptr);
 
     bool initializeVelocity(const glm::vec3& initialVelocity);
-    bool setBoundaryConditions(const DomainBoundaryConditions& conditions);
+    bool setBoundaryConditions(
+        const DomainBoundaryConditions& conditions,
+        uint64_t mappingHash = 0,
+        uint64_t typeHash = 0,
+        uint64_t valueHash = 0);
+    uint32_t boundaryConditionCount() const {
+        return cfd::boundaryConditionCount(boundaryConditions);
+    }
+    uint32_t embeddedWallBoundary() const {
+        return cfd::embeddedWallBoundaryIndex(boundaryConditions);
+    }
     bool configureNumerics(
         uint8_t timeScheme, uint8_t momentumFlux, uint8_t viscosityModel,
         uint8_t reconstructionScheme = 0u);
@@ -195,7 +205,10 @@ private:
     cudaEvent_t stepStart = nullptr;
     cudaEvent_t stepEnd = nullptr;
 
-    DomainBoundaryConditions boundaryConditions = createDefaultDomainBoundaries();
+    DomainBoundaryConditions boundaryConditions;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
 
 };
 

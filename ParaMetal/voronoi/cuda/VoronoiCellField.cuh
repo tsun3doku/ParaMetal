@@ -23,6 +23,7 @@ bool buildFragmentIdGrid(
     glm::vec3 domainMax,
     const uint32_t* cellFragmentOffsets,
     const uint32_t* cellFragments,
+    const uint8_t* cellFullyOccupied,
     const uint32_t* fragmentOwnerModelIds,
     const fragmentQuery::DeviceFragmentGeometry& geometry,
     uint32_t* outFragmentIds,

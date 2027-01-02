@@ -17,7 +17,7 @@ public:
     PointRenderer(VulkanDevice& device, UniformBufferManager& uniformBufferManager);
     ~PointRenderer();
     
-    void initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight);
+    bool initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight);
     void render(
         VkCommandBuffer cmdBuffer,
         uint32_t frameIndex,

@@ -11,6 +11,7 @@ class LightingSystem;
 class MaterialSystem;
 class SceneRenderer;
 class ModelSelection;
+class SceneController;
 class SubselectionPickService;
 
 class FrameUpdateStage {
@@ -23,7 +24,8 @@ public:
         MaterialSystem& materialSystem,
         SceneRenderer& sceneRenderer,
         ModelSelection& modelSelection,
-        SubselectionPickService& subselectionPickService);
+        SubselectionPickService& subselectionPickService,
+        const SceneController& sceneController);
 
     void setViewportExtent(uint32_t width, uint32_t height);
     void processPicking(uint32_t frameIndex);
@@ -38,5 +40,6 @@ private:
     SceneRenderer& sceneRenderer;
     ModelSelection& modelSelection;
     SubselectionPickService& subselectionPickService;
+    const SceneController& sceneController;
 };
 

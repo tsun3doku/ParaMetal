@@ -8,7 +8,7 @@
 #include "util/file_utils.h"
 #include "render/RenderConfig.hpp"
 #include "util/Structs.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "vulkan/UniformBufferManager.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "vulkan/VulkanImage.hpp"
@@ -1730,7 +1730,8 @@ void IntrinsicRenderer::renderGeometry(
     VkCommandBuffer commandBuffer,
     uint32_t currentFrame,
     int wireframeMode,
-    const ModelSelection* modelSelection) {
+    const ModelSelection* modelSelection,
+    const std::unordered_set<uint32_t>* excludedRuntimeModelIds) {
     if (!surfaceInitialized) {
         return;
     }
@@ -1741,7 +1742,8 @@ void IntrinsicRenderer::renderGeometry(
         wireframeMode,
         true,
         true,
-        modelSelection);
+        modelSelection,
+        excludedRuntimeModelIds);
 }
 
 void IntrinsicRenderer::renderXRayWireframe(
@@ -1768,7 +1770,8 @@ void IntrinsicRenderer::drawIntrinsicSurfaces(
     int mode,
     bool applySelection,
     bool setStencil,
-    const ModelSelection* modelSelection) {
+    const ModelSelection* modelSelection,
+    const std::unordered_set<uint32_t>* excludedRuntimeModelIds) {
     if (pipeline == VK_NULL_HANDLE) {
         return;
     }
@@ -1778,6 +1781,11 @@ void IntrinsicRenderer::drawIntrinsicSurfaces(
 
     for (const auto& [surfaceIdentity, config] : remeshConfigsBySocket) {
         if (!config.isValid()) {
+            continue;
+        }
+        if (excludedRuntimeModelIds &&
+            excludedRuntimeModelIds->find(config.runtimeModelId) !=
+                excludedRuntimeModelIds->end()) {
             continue;
         }
 

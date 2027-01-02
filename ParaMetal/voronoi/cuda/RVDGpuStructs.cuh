@@ -11,6 +11,7 @@ struct FragmentGpu {
   uint32_t ownerModelId;
   double volume;
   double3 centroid;
+  uint8_t fillsBaseCell;
 };
 
 struct FragmentFaceGpu {

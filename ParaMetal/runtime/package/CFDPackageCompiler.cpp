@@ -1,5 +1,6 @@
 #include "CFDPackageCompiler.hpp"
 
+#include "BoundaryPackageCompiler.hpp"
 #include "PackageCompileContext.hpp"
 #include "domain/BoundaryData.hpp"
 #include "domain/CFDData.hpp"
@@ -41,10 +42,12 @@ static void sealCFDPackage(CFDPackage& package, const HashValues& authoredHashes
     HashBuilder::combine(
         simulationHash, static_cast<uint64_t>(package.reconstructionScheme));
     HashBuilder::combine(simulationHash, package.active ? 1u : 0u);
+    HashBuilder::combine(simulationHash, package.boundaryMappingHash);
+    HashBuilder::combine(simulationHash, package.boundaryTypeHash);
+    HashBuilder::combine(simulationHash, package.boundaryValueHash);
 
     uint64_t displayHash = HashBuilder::start();
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showStreamlines ? 1u : 0u));
-    HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showDomainBox ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showVelocityPalette ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showSlice ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.sliceAxis));
@@ -88,7 +91,6 @@ bool compileCFDPackage(const PackageCompileContext& context) {
     package.active = cfd->active;
     package.canonicalToWorldScale = units::canonicalToWorldScale(context.worldUnit);
     package.display.showStreamlines = params.preview.showStreamlines;
-    package.display.showDomainBox = params.preview.showDomainBox;
     package.display.showVelocityPalette = params.preview.showVelocityPalette;
     package.display.showSlice = params.preview.showSlice;
     package.display.sliceAxis = params.preview.sliceAxis;
@@ -99,12 +101,6 @@ bool compileCFDPackage(const PackageCompileContext& context) {
     const BoundaryData* boundary = cfd->boundaryHandle.key != 0
         ? context.payloads.get<BoundaryData>(cfd->boundaryHandle)
         : nullptr;
-    if (boundary) {
-        for (uint32_t i = 0; i < 6; ++i) {
-            package.domainBoundaryTypes[i] = static_cast<uint32_t>(boundary->faces[i].flowType);
-            package.domainBoundaryVelocities[i] = boundary->faces[i].velocity;
-        }
-    }
 
     const bool canResolveDomain = cfd->domainVoronoiHandle.key != 0;
     if (cfd->active) {
@@ -138,10 +134,34 @@ bool compileCFDPackage(const PackageCompileContext& context) {
         domainPackage = nullptr;
     }
 
+    if (domainPackage && boundary) {
+        if (cfd->active || !boundary->assignments.empty()) {
+            const VoronoiData* voronoi = context.payloads.get<VoronoiData>(
+                cfd->domainVoronoiHandle);
+            ResolvedBoundaryConditions resolved{};
+            if (!voronoi || !resolveBoundaryConditions(
+                    context, *voronoi, *domainPackage, boundary,
+                    resolved, context.errors)) {
+                return false;
+            }
+            package.boundaryConditionByElement = std::move(resolved.conditionByElement);
+            package.boundaryMappingHash = resolved.mappingHash;
+            package.boundaryTypeHash = resolved.typeHash;
+            package.boundaryValueHash = resolved.valueHash;
+            package.domainBoundaryTypes.reserve(resolved.conditions.size());
+            package.domainBoundaryVelocities.reserve(resolved.conditions.size());
+            for (const BoundaryData::Face& condition : resolved.conditions) {
+                package.domainBoundaryTypes.push_back(
+                    static_cast<uint32_t>(condition.flowType));
+                package.domainBoundaryVelocities.push_back(condition.velocity);
+            }
+        }
+    }
+
     if (domainPackage) {
         package.domainVoronoiProduct = domainPackage->productHandle;
         package.displayDependencyKeys.push_back(domainPackage->productHandle.outputSocketKey);
-        for (const ProductHandle& handle : domainPackage->globalRemeshProducts) {
+        for (const ProductHandle& handle : domainPackage->embeddedRemeshProducts) {
             package.displayDependencyKeys.push_back(handle.outputSocketKey);
         }
     }

@@ -174,14 +174,6 @@ void HeatOverlayRenderer::rebuildBindings() {
             }
         }
 
-        if (config.hasGlobalDomain) {
-            HeatBoxRenderer::RenderBinding boxBinding{};
-            boxBinding.corners = config.globalDomainCorners;
-            boxBinding.outline = config.showDomainBox;
-
-            boxBindings.push_back(boxBinding);
-        }
-
         for (size_t i = 0; i < config.probePositions.size(); ++i) {
             ProbeMarkerRenderer::RenderBinding probeBinding{};
             probeBinding.worldPosition = config.probePositions[i];
@@ -304,17 +296,6 @@ void HeatOverlayRenderer::setSelectedProbe(uint32_t probeId, int probeIndex) {
     selectedProbeId = probeId;
     selectedProbeIndex = probeIndex;
     rebuildBindings();
-}
-
-void HeatOverlayRenderer::setBoundaryFaceHighlight(
-    int selectedFace,
-    int hoverFace,
-    const std::array<glm::vec3, 8>& corners,
-    bool valid) {
-    boundaryHighlight.selectedFace = selectedFace;
-    boundaryHighlight.hoverFace = hoverFace;
-    boundaryHighlight.corners = corners;
-    boundaryHighlight.boundsValid = valid;
 }
 
 void HeatOverlayRenderer::updateProbePosition(uint32_t probeId, int probeIndex, const glm::vec3& newPos) {

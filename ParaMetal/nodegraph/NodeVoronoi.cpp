@@ -10,7 +10,9 @@
 #include "hash/HashNodeCache.hpp"
 #include "NodePayloadRegistry.hpp"
 #include "NodeVoronoiParams.hpp"
+#include "domain/GeometryData.hpp"
 #include "domain/PointData.hpp"
+#include "domain/RemeshData.hpp"
 #include "voronoi/VoronoiConfig.hpp"
 
 #include <unordered_set>
@@ -23,6 +25,7 @@ static NodeTypeDefinition buildVoronoiNode() {
         {
             makeInputSocket("Remeshes", NodeGraphValueType::Remesh, true, false),
             makeInputSocket("Points", NodeGraphValueType::Points, false, true),
+            makePolymorphicInputSocket("Domain", {NodeGraphValueType::Mesh, NodeGraphValueType::Remesh}),
             makeOutputSocket("Volume", NodeGraphValueType::Volume, payloadtypes::Voronoi, true),
         },
         {
@@ -32,7 +35,8 @@ static NodeTypeDefinition buildVoronoiNode() {
             {nodegraphparams::voronoi::LloydIterations, "Lloyd Iterations", NodeGraphParamType::Int, 0.0, int(voronoi::DefaultLloydIterations), false, "", false},
             {nodegraphparams::voronoi::LloydVolumeThreshold, "Lloyd Volume Threshold", NodeGraphParamType::Float, voronoi::DefaultLloydVolumeThresholdFraction, 0, false, "", false},
             {nodegraphparams::voronoi::LloydDamping, "Lloyd Damping", NodeGraphParamType::Float, voronoi::DefaultLloydDamping, 0, false, "", false},
-            {nodegraphparams::voronoi::ShowVoronoi, "Show Voronoi", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
+            {nodegraphparams::voronoi::ShowDomainVoronoi, "Show Domain Voronoi", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
+            {nodegraphparams::voronoi::ShowEmbeddedVoronoi, "Show Embedded Voronoi", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
             {nodegraphparams::voronoi::ShowPoints, "Show Points", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
         },
     };
@@ -51,10 +55,30 @@ const char* NodeVoronoi::typeId() const {
 }
 
 void NodeVoronoi::execute(NodeKernelEval& eval) const {
-    std::vector<NodeDataHandle> modelMeshHandles;
+    std::vector<NodeDataHandle> embeddedRemeshHandles;
     NodeDataHandle pointsPayloadHandle;
+    NodeDataHandle domainSourceHandle;
     bool active = false;
     NodePayloadRegistry* const payloadRegistry = eval.runtime.payloadRegistry;
+
+    const std::size_t domainSocketIndex = inputIndexOf(eval.node, "Domain");
+    const NodeDataBlock* domainData =
+        (domainSocketIndex < eval.inputs.size() && !eval.inputs[domainSocketIndex].empty())
+            ? eval.inputs[domainSocketIndex].front() : nullptr;
+    if (!payloadRegistry || !domainData || domainData->payloadHandle.key == 0) {
+        eval.error = "Voronoi requires a connected Domain input.";
+        return;
+    }
+    const bool domainIsMesh = payloadRegistry->resolveGeometry(domainData->payloadHandle) != nullptr;
+    const RemeshData* domainRemesh = payloadRegistry->resolveRemesh(domainData->payloadHandle);
+    if (!domainIsMesh &&
+        (!domainRemesh || !domainRemesh->active ||
+         domainRemesh->surfacePositions.empty() ||
+         domainRemesh->surfaceTriangleIndices.empty())) {
+        eval.error = "Voronoi Domain input is not a completed Mesh or Remesh.";
+        return;
+    }
+    domainSourceHandle = domainData->payloadHandle;
 
     const std::size_t pointsSocketIndex = inputIndexOf(eval.node, NodeGraphValueType::Points);
     const NodeDataBlock* pointsData =
@@ -79,7 +103,7 @@ void NodeVoronoi::execute(NodeKernelEval& eval) const {
                 NodeDataHandle remeshHandle{};
                 if (payloadRegistry && payloadRegistry->resolveRemesh(
                         remeshData->payloadHandle, &remeshHandle)) {
-                    modelMeshHandles.push_back(remeshHandle);
+                    embeddedRemeshHandles.push_back(remeshHandle);
                 }
             }
         }
@@ -107,8 +131,9 @@ void NodeVoronoi::execute(NodeKernelEval& eval) const {
         voronoiData.lloydVolumeThreshold =
             static_cast<float>(nodeParams.lloydVolumeThreshold);
         voronoiData.lloydDamping = static_cast<float>(nodeParams.lloydDamping);
-        voronoiData.modelMeshHandles = modelMeshHandles;
+        voronoiData.embeddedRemeshHandles = embeddedRemeshHandles;
         voronoiData.pointsPayloadHandle = pointsPayloadHandle;
+        voronoiData.domainSourceHandle = domainSourceHandle;
         voronoiData.active = active;
         const uint64_t payloadKey = NodeSocketKey(eval.node.id, eval.node.outputs[outputIndex].id);
         outputValue.payloadHandle = payloadRegistry->store(payloadKey, voronoiData, eval.outputHashes);
@@ -123,7 +148,8 @@ HashValues NodeVoronoi::computeOutputHashes(const NodeKernelHash& hash) const {
     uint64_t hashValue = HashBuilder::start();
     HashBuilder::combineString(hashValue, nodegraphtypes::Voronoi);
     HashNodeCache::combineSocket(hashValue, hash, NodeGraphValueType::Points, HashDomain::Simulation);
-    HashNodeCache::combineSocketList(hashValue, hash, NodeGraphValueType::Remesh, HashDomain::Simulation);
+    HashNodeCache::combineSocketList(hashValue, hash, "Remeshes", HashDomain::Simulation);
+    HashNodeCache::combineSocket(hashValue, hash, "Domain", HashDomain::Simulation);
 
     const VoronoiNodeParams nodeParams = readVoronoiNodeParams(hash.node);
     HashBuilder::combine(hashValue, static_cast<uint64_t>(nodeParams.voxelResolution));

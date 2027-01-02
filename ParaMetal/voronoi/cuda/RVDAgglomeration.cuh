@@ -16,6 +16,7 @@ namespace voronoi {
 
 bool agglomerateFragments(
     const BaseCellDomain &baseDomain,
+    const double4 *domainMoments,
     uint32_t totalBaseFragmentFaces,
     RVDBuildScratch &build,
     cudaUtils::CudaBuffer<FragmentFaceGpu> &fragmentFacesScratch,
@@ -25,7 +26,7 @@ bool agglomerateFragments(
     cudaUtils::CudaBuffer<glm::dvec3> &outFaceAreaVectors,
     cudaUtils::CudaBuffer<glm::dvec3> &outFaceMoments,
     cudaUtils::CudaBuffer<uint8_t> &outFaceTypes,
-    cudaUtils::CudaBuffer<uint32_t> &outFaceDomainFaces,
+    cudaUtils::CudaBuffer<uint32_t> &outFaceBoundaryElements,
     uint32_t &outFaceCount,
     cudaUtils::CudaBuffer<uint32_t> &outFragmentOwnerModelIds,
     cudaUtils::CudaBuffer<glm::dvec3> &outFragmentCentroids,
@@ -38,6 +39,7 @@ bool agglomerateFragments(
     uint32_t &outLoopVertexCount,
     cudaUtils::CudaBuffer<uint32_t> &outCellFragmentOffsets,
     cudaUtils::CudaBuffer<uint32_t> &outCellFragments,
+    cudaUtils::CudaBuffer<uint8_t> &outCellFullyOccupied,
     uint32_t &outCellMembershipCount,
     cudaUtils::CudaBuffer<uint32_t> &outSurfaceRegionFinalFragments,
     cudaStream_t stream = nullptr);

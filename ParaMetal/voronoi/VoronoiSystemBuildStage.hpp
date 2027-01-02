@@ -19,7 +19,7 @@ struct VoronoiProduct;
 namespace voronoi {
 class KNNNeighbors;
 class RVD;
-class VoronoiCandidate;
+struct RVDResult;
 }
 
 class VoronoiSystemBuildStage {
@@ -27,49 +27,63 @@ class VoronoiSystemBuildStage {
     VoronoiSystemBuildStage(VulkanDevice &vulkanDevice, MemoryAllocator &memoryAllocator, CommandPool &commandPool);
     ~VoronoiSystemBuildStage();
 
-    bool buildGlobalDomain(VoronoiRuntime &runtime);
-    bool buildGlobalDisplayCandidates(VoronoiRuntime &runtime);
+    bool buildDomain(VoronoiRuntime &runtime);
     void copyGpu(VoronoiProduct &product) const;
-
-    uint32_t getCandidateNodeCount() const { return outCandidateNodeCount; }
-    VkBuffer getSeedPositionBuffer() const { return outSeedPositionBuffer; }
-    VkDeviceSize getSeedPositionBufferOffset() const { return outSeedPositionBufferOffset; }
-
-
-    const std::vector<uint32_t>& getGlobalDisplayFaceCounts() const;
-    const std::vector<VkBuffer>& getGlobalDisplayVertexBuffers() const;
-    const std::vector<VkDeviceSize>& getGlobalDisplayVertexBufferOffsets() const;
-    const std::vector<VkBuffer>& getGlobalDisplayFaceIndexBuffers() const;
-    const std::vector<VkDeviceSize>& getGlobalDisplayFaceIndexBufferOffsets() const;
-    const std::vector<VkBuffer>& getGlobalDisplayCandidateBuffers() const;
-    const std::vector<VkDeviceSize>& getGlobalDisplayCandidateBufferOffsets() const;
-
     void cleanup();
- 
+
   private:
-    bool uploadCandidateInputs(const std::vector<glm::vec4> &positions);
+    void clearSurfaceGeometry();
+    void clearSeedPositions();
+    void clearPointGeometry();
+    bool uploadSeedPositions(const std::vector<glm::vec4> &positions);
+    bool uploadPointGeometry(const std::vector<glm::vec4> &positions);
+    bool uploadSurfaceGeometry(const voronoi::RVDResult &result);
+    bool uploadCudaBufferToVulkan(
+        const void *source,
+        size_t bytes,
+        VkBufferUsageFlags usage,
+        VulkanExternalBuffer &external,
+        CudaExternalBuffer &cuda,
+        VkBuffer &outBuffer,
+        VkDeviceSize &outOffset,
+        const char *label);
 
     VulkanDevice &vulkanDevice;
     MemoryAllocator &memoryAllocator;
     CommandPool &commandPool;
+    int cudaDevice = -1;
 
-    uint32_t outCandidateNodeCount = 0;
-    VkBuffer outCandidateNeighborIndicesBuffer = VK_NULL_HANDLE;
-    VkDeviceSize outCandidateNeighborIndicesBufferOffset = 0;
-    VulkanExternalBuffer outCandidateNeighborExternal;
-    CudaExternalBuffer cudaCandidateNeighborExternal;
+    uint32_t outDomainElementCount = 0;
+    uint32_t outEmbeddedModelCount = 0;
+
     VkBuffer outSeedPositionBuffer = VK_NULL_HANDLE;
     VkDeviceSize outSeedPositionBufferOffset = 0;
-    VkBuffer outCandidatePointVertexBuffer = VK_NULL_HANDLE;
-    VkDeviceSize outCandidatePointVertexBufferOffset = 0;
+    VkBuffer outPointVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outPointVertexBufferOffset = 0;
 
-    VkBuffer outGlobalFragmentIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize outGlobalFragmentIdGridBufferOffset = 0;
-    VulkanExternalBuffer outGlobalFragmentIdGridExternal;
-    CudaExternalBuffer outGlobalFragmentIdGridCuda;
+    uint32_t outSurfaceVertexCount = 0;
+    uint32_t outDomainSurfaceVertexCount = 0;
+    std::vector<uint32_t> outEmbeddedSurfaceVertexCounts;
+    VkBuffer outSurfaceVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outSurfaceVertexBufferOffset = 0;
+    VulkanExternalBuffer outSurfaceVertexExternal;
+    CudaExternalBuffer outSurfaceVertexCuda;
+
+    VkBuffer outCellNeighborOffsetsBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outCellNeighborOffsetsBufferOffset = 0;
+    VulkanExternalBuffer outCellNeighborOffsetsExternal;
+    CudaExternalBuffer outCellNeighborOffsetsCuda;
+
+    VkBuffer outCellNeighborsBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outCellNeighborsBufferOffset = 0;
+    VulkanExternalBuffer outCellNeighborsExternal;
+    CudaExternalBuffer outCellNeighborsCuda;
+
+    VkBuffer outFragmentIdGridBuffer = VK_NULL_HANDLE;
+    VkDeviceSize outFragmentIdGridBufferOffset = 0;
+    VulkanExternalBuffer outFragmentIdGridExternal;
+    CudaExternalBuffer outFragmentIdGridCuda;
 
     std::unique_ptr<voronoi::KNNNeighbors> knn;
     std::unique_ptr<voronoi::RVD> rvd;
-    std::unique_ptr<voronoi::VoronoiCandidate> candidate;
 };
-

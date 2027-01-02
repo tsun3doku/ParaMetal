@@ -30,6 +30,7 @@ class FrameController;
 class VkFrameGraphRuntime;
 
 class SceneContext;
+class SceneController;
 class InteractionContext;
 
 class RenderRuntime {
@@ -45,7 +46,10 @@ public:
     ~RenderRuntime();
 
     bool initializeBase(VkFormat swapChainFormat, VkExtent2D extent, MemoryAllocator& allocator, ModelRegistry& modelRegistry, UniformBufferManager& ubo, IBLSystem& iblSystem);
-    bool initializeFrameController(SceneContext& scene, InteractionContext& interaction);
+    bool initializeFrameController(
+        SceneContext& scene,
+        InteractionContext& interaction,
+        const SceneController& sceneController);
 
     bool renderFrame(
         VkCommandBuffer commandBuffer,

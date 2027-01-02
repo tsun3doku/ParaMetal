@@ -20,11 +20,9 @@ class NodeGraphUiModel final : public QAbstractListModel {
     Q_PROPERTY(int selectedNodeId READ selectedNodeId WRITE setSelectedNodeId NOTIFY selectedNodeChanged)
     Q_PROPERTY(QVariantList serialPorts READ serialPorts NOTIFY serialPortsChanged)
     Q_PROPERTY(bool probePickingActive READ isProbePickingActive NOTIFY probePickingActiveChanged)
-    Q_PROPERTY(bool boundaryFaceSelectionActive READ isBoundaryFaceSelectionActive NOTIFY boundaryFaceSelectionActiveChanged)
 
 public:
     bool isProbePickingActive() const { return m_probePickingActive; }
-    bool isBoundaryFaceSelectionActive() const { return boundaryFaceSelectionActive; }
     enum Role {
         NodeIdRole = Qt::UserRole + 1,
         TitleRole,
@@ -76,7 +74,6 @@ public:
     Q_INVOKABLE void removeNode(int nodeId);
     Q_INVOKABLE void startProbePicking(int nodeId, int probeIndex = 0);
     Q_INVOKABLE void cancelProbePicking();
-    Q_INVOKABLE void setBoundaryFaceSelectionActive(bool active);
     Q_INVOKABLE void triggerNodeAction(int nodeId, int actionId);
     Q_INVOKABLE void completeNodeAction();
     Q_INVOKABLE void cancelNodeAction();
@@ -115,8 +112,6 @@ signals:
         const std::vector<NodeGraphNodeId>& nodeIds,
         int primaryNodeId);
     void probePickingRequested(int nodeId, int probeIndex);
-    void boundaryFaceEditingRequested(int nodeId, bool armed);
-    void boundaryFaceSelectionActiveChanged();
     void nodeActionRequested(int nodeId, qulonglong nodeInstanceId, int actionId);
     void nodeActionCompleteRequested();
     void nodeActionCancelRequested();
@@ -145,7 +140,6 @@ private:
     QVariantList socketList(NodeGraphNodeId nodeId, const std::vector<NodeGraphSocket>& sockets) const;
     void refresh();
     void rebuildNodeCategories();
-    void syncBoundaryFaceEditing(bool force);
     std::vector<NodeGraphNodeId> runtimeSelectionIds() const;
     void notifySelectionChanged(bool requestRuntimeSelection);
 
@@ -159,8 +153,6 @@ private:
     std::vector<NodeGraphEditor::CopiedEdge> copiedEdges;
     std::vector<NodeTypeDefinition> typeDefinitions;
     int selectedId = 0;
-    int boundaryEditingNode = 0;
-    bool boundaryFaceSelectionActive = false;
     QVariantList serialPortItems;
     bool m_probePickingActive = false;
     uint64_t nextExportProductsRequestId = 1;

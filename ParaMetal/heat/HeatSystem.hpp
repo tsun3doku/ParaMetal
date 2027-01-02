@@ -106,7 +106,7 @@ public:
         const std::vector<glm::dvec3>& faceAreaVectors,
         const std::vector<glm::dvec3>& faceMoments,
         const std::vector<uint8_t>& faceTypes,
-        const std::vector<uint32_t>& faceDomainFaces,
+        const std::vector<uint32_t>& faceBoundaryElements,
         const std::vector<uint32_t>& boundaryFaceIndices,
         const std::vector<uint32_t>& contactFaceA,
         const std::vector<uint32_t>& contactFragmentA,
@@ -119,11 +119,15 @@ public:
         const glm::ivec3& volumeGridDim);
 
     void setDomainBoundaryConditions(
-        const uint32_t types[6],
-        const float temperaturesC[6],
-        const float heatFluxes[6],
-        const float heatTransferCoefficients[6],
-        const float inflowTemperaturesC[6]);
+        const std::vector<uint32_t>& types,
+        const std::vector<float>& temperaturesC,
+        const std::vector<float>& heatFluxes,
+        const std::vector<float>& heatTransferCoefficients,
+        const std::vector<float>& inflowTemperaturesC,
+        const std::vector<uint32_t>& boundaryConditionByElement,
+        uint64_t boundaryMappingHash = 0,
+        uint64_t boundaryTypeHash = 0,
+        uint64_t boundaryValueHash = 0);
     void setDomainBoundaryConditions(const heat::DomainBoundaryConditions& boundaries);
     void setGlobalSolverParameters(uint32_t maxIterations, float convergenceTolerance) {
         domainRuntime.setGlobalSolverParameters(maxIterations, convergenceTolerance);
@@ -191,6 +195,12 @@ private:
     float getInitialTemperatureC(uint32_t runtimeModelId) const;
     void configureModelProperties(HeatModelRuntime& model, uint32_t runtimeModelId) const;
     bool rebuildDomainRuntime();
+    void applyDomainBoundaryConditions(
+        const heat::DomainBoundaryConditions& boundaries,
+        const std::vector<uint32_t>& conditionByElement,
+        uint64_t mappingHash,
+        uint64_t typeHash,
+        uint64_t valueHash);
 
     void forwardSim(const SimTickContext& context);
     void updateDisplayFrameState(const SimTickContext& context);
@@ -260,6 +270,10 @@ private:
     bool currentHistoryUnavailable = false;
 
     heat::DomainBoundaryConditions domainBoundaries = heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC);
+    std::vector<uint32_t> boundaryConditionByElement;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
 
     std::unordered_map<uint32_t, std::array<float, 16>> modelLocalToWorldByModelId;
 

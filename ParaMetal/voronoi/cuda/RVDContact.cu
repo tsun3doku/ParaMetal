@@ -54,10 +54,13 @@ static __global__ void buildContactRegionsKernel(
     const uint32_t *fragmentOwnerModelIds,
     uint32_t fragmentCount,
     DeviceContactRegion *descriptors,
+    uint32_t *validFlags,
     uint32_t *error) {
   const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
   if (regionId >= regionCount) return;
+  validFlags[regionId] = 0u;
   const SurfaceRegionOutput &region = regions[regionId];
+  if (region.isDomain != 0u) return;
   if (!(region.area > 0.0) || !isfinite(region.area) ||
       !isfinite(region.moment.x) || !isfinite(region.moment.y) ||
       !isfinite(region.moment.z) || !isfinite(region.normal.x) ||
@@ -147,6 +150,18 @@ static __global__ void buildContactRegionsKernel(
   descriptor.fragmentId = solidFragment;
   descriptor.modelIndex = region.modelIndex;
   descriptors[regionId] = descriptor;
+  validFlags[regionId] = 1u;
+}
+
+static __global__ void scatterContactRegionsKernel(
+    uint32_t regionCount,
+    const DeviceContactRegion *regions,
+    const uint32_t *validFlags,
+    const uint32_t *offsets,
+    DeviceContactRegion *compactRegions) {
+  const uint32_t regionId = blockIdx.x * blockDim.x + threadIdx.x;
+  if (regionId >= regionCount || validFlags[regionId] == 0u) return;
+  compactRegions[offsets[regionId]] = regions[regionId];
 }
 
 struct RawCandidateOverlap {
@@ -1207,8 +1222,12 @@ bool buildContactCouplings(
     return false;
   }
   cudaUtils::CudaBuffer<DeviceContactRegion> deviceRegions;
+  cudaUtils::CudaBuffer<uint32_t> regionValidFlags;
+  cudaUtils::CudaBuffer<uint32_t> regionValidOffsets;
   cudaUtils::CudaBuffer<uint32_t> regionError;
   if (!deviceRegions.allocate(compactRegionCount) ||
+      !regionValidFlags.allocate(compactRegionCount) ||
+      !regionValidOffsets.allocate(size_t(compactRegionCount) + 1u) ||
       !regionError.allocate(2u) ||
       !clearIndexedError(regionError.get(), stream, "clear contact region error")) {
     return false;
@@ -1220,7 +1239,7 @@ bool buildContactCouplings(
         surfacePartition.vertices.get(), surfacePartition.vertexCount,
         originalBaseRegionCount, oldFaceToNew, oldFaceCount,
         compactFaces, compactFaceCount, fragmentOwnerModelIds, fragmentCount,
-        deviceRegions.get(), regionError.get());
+        deviceRegions.get(), regionValidFlags.get(), regionError.get());
   }
   uint32_t hostRegionError[2] = {0u, InvalidId};
   if (!rvdHost::checkLaunch("launch contact region construction") ||
@@ -1232,17 +1251,41 @@ bool buildContactCouplings(
               << std::endl;
     return false;
   }
+  cudaUtils::CudaBuffer<uint8_t> regionScanScratch;
+  if (compactRegionCount > 0u &&
+      !rvdHost::exclusiveSum(
+          regionValidFlags.get(), regionValidOffsets.get(),
+          int(compactRegionCount), regionScanScratch, stream)) {
+    return false;
+  }
+  uint32_t validRegionCount = 0u;
+  if (compactRegionCount > 0u &&
+      !rvdHost::readLastExclusiveScanTotal(
+          regionValidFlags.get(), regionValidOffsets.get(),
+          compactRegionCount, stream, validRegionCount,
+          "read valid contact region count")) {
+    return false;
+  }
+  if (validRegionCount == 0u) return true;
+  cudaUtils::CudaBuffer<DeviceContactRegion> compactRegions;
+  if (!compactRegions.allocate(validRegionCount)) return false;
+  scatterContactRegionsKernel<<<
+      rvdHost::blockCount(compactRegionCount), rvdHost::BlockSize, 0, stream>>>(
+      compactRegionCount, deviceRegions.get(), regionValidFlags.get(),
+      regionValidOffsets.get(), compactRegions.get());
+  if (!rvdHost::checkLaunch("launch scatterContactRegionsKernel")) return false;
+  deviceRegions = std::move(compactRegions);
   cudaUtils::CudaBuffer<uint64_t> devicePairKeys;
   uint32_t uniquePairCount = 0;
   {
     cudaUtils::CudaBuffer<spatialHash::Aabb> deviceAabbs;
-    if (!deviceAabbs.allocate(compactRegionCount)) return false;
+    if (!deviceAabbs.allocate(validRegionCount)) return false;
     buildContactAabbsKernel<<<
-        rvdHost::blockCount(compactRegionCount), rvdHost::BlockSize, 0, stream>>>(
-        deviceRegions.get(), compactRegionCount, deviceAabbs.get());
+        rvdHost::blockCount(validRegionCount), rvdHost::BlockSize, 0, stream>>>(
+        deviceRegions.get(), validRegionCount, deviceAabbs.get());
     if (!rvdHost::checkLaunch("launch buildContactAabbsKernel")) return false;
     if (!spatialHash::buildPairs(
-            deviceAabbs.get(), compactRegionCount, tolerance, true,
+            deviceAabbs.get(), validRegionCount, tolerance, true,
             devicePairKeys, uniquePairCount, stream)) {
       return false;
     }

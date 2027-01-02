@@ -12,6 +12,7 @@ namespace vem {
 
 struct VEMMesh {
     std::vector<FaceGeometry> faceIncidences;
+    std::vector<uint32_t> faceBoundaryElements;
     std::vector<CellGeometry> cells;
     std::vector<TraceCoupling> traceCouplings;
     std::vector<uint32_t> faceSideToTrace;
@@ -36,7 +37,8 @@ public:
         const std::vector<glm::dvec3>& faceAreaVectors,
         const std::vector<glm::dvec3>& faceMoments,
         const std::vector<uint8_t>& faceTypes,
-        const std::vector<uint32_t>& faceDomainFaces,
+        const std::vector<uint32_t>& faceBoundaryElements,
+        const std::vector<uint32_t>& boundaryConditionByElement,
         const std::vector<uint32_t>& contactFaceA,
         const std::vector<uint32_t>& contactFragmentA,
         const std::vector<uint32_t>& contactFaceB,

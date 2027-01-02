@@ -57,7 +57,6 @@ public:
     void requestWorldUnit(int unit);
     void requestProbePicking(int nodeId, int probeIndex = 0);
     void requestInspectionTarget(int nodeId);
-    void requestBoundaryFaceEditing(int nodeId, bool armed);
     void requestNodeAction(const NodeActionMessage& message);
     void requestViewportMeshSelection(bool active);
     void requestSubselectionElementType(int elementType);
@@ -70,7 +69,6 @@ public:
 
     bool takeProbePicking(int& outNodeId, int& outProbeIndex);
     bool takeInspectionTarget(int& outNodeId);
-    bool takeBoundaryFaceEditing(int& outNodeId, bool& outArmed, bool force = false);
     void takeNodeActions(std::vector<NodeActionMessage>& outMessages);
     void clearNodeActions();
     bool takeViewportMeshSelection(bool& outActive, bool force = false);
@@ -156,9 +154,6 @@ private:
     bool probePickingDirty = false;
     int requestedInspectionTargetNode = 0;
     bool inspectionTargetDirty = false;
-    int requestedBoundaryFaceNode = 0;
-    bool requestedBoundaryFaceArmed = false;
-    bool boundaryFaceDirty = false;
     std::vector<NodeActionMessage> pendingNodeActions;
     bool requestedViewportMeshSelection = false;
     bool viewportMeshSelectionDirty = false;

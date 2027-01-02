@@ -237,31 +237,38 @@ bool MeshImporter::loadObj(const std::string& filePath, Mesh& outMesh) {
 
         for (std::size_t f = 0; f < mesh.num_face_vertices.size(); ++f) {
             const int fv = mesh.num_face_vertices[f];
-            if (fv != 3) {
-                indexOffset += fv;
+            if (fv < 3) {
+                if (fv > 0) {
+                    indexOffset += static_cast<std::size_t>(fv);
+                }
                 continue;
             }
 
             const int materialId = (f < mesh.material_ids.size()) ? mesh.material_ids[f] : -1;
             const uint32_t groupId = getGroupIdForFace(shape.name, materialId);
 
-            const uint32_t c0 = static_cast<uint32_t>(outMesh.corners.size());
-
-            for (int v = 0; v < 3; ++v) {
-                const tinyobj::index_t idx = mesh.indices[indexOffset + v];
-                outMesh.corners.push_back(Corner{
-                    idx.vertex_index,
-                    idx.texcoord_index,
-                    idx.normal_index
-                });
+            for (int k = 1; k + 1 < fv; ++k) {
+                const std::size_t triangleCorners[3] = {
+                    indexOffset,
+                    indexOffset + static_cast<std::size_t>(k),
+                    indexOffset + static_cast<std::size_t>(k + 1)
+                };
+                const uint32_t c0 = static_cast<uint32_t>(outMesh.corners.size());
+                for (int v = 0; v < 3; ++v) {
+                    const tinyobj::index_t idx = mesh.indices[triangleCorners[v]];
+                    outMesh.corners.push_back(Corner{
+                        idx.vertex_index,
+                        idx.texcoord_index,
+                        idx.normal_index
+                    });
+                }
+                outMesh.triangleCornerIndices.push_back(c0);
+                outMesh.triangleCornerIndices.push_back(c0 + 1);
+                outMesh.triangleCornerIndices.push_back(c0 + 2);
+                outMesh.triangleGroupIds.push_back(groupId);
             }
 
-            outMesh.triangleCornerIndices.push_back(c0);
-            outMesh.triangleCornerIndices.push_back(c0 + 1);
-            outMesh.triangleCornerIndices.push_back(c0 + 2);
-            outMesh.triangleGroupIds.push_back(groupId);
-
-            indexOffset += 3;
+            indexOffset += static_cast<std::size_t>(fv);
         }
     }
 

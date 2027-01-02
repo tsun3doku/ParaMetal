@@ -16,7 +16,7 @@ struct RVDResult;
 class VoronoiRuntime {
 public:
     bool isReady() const { return voronoiReady; }
-    bool setDomainMetadata(
+    void setDomainMetadata(
         const glm::vec3& domainMin,
         const glm::vec3& domainMax,
         const glm::vec3& gridMin,
@@ -24,21 +24,19 @@ public:
         float gridSpacing);
     void publishTopology(VoronoiProduct& product) const;
 
-    const std::vector<uint32_t>& getGlobalRemeshRuntimeModelIds() const { return inGlobalRemeshRuntimeModelIds; }
-    const std::vector<std::vector<glm::vec3>>& getGlobalRemeshPositions() const { return inGlobalRemeshPositions; }
-    const std::vector<std::vector<uint32_t>>& getGlobalRemeshTriangleIndices() const { return inGlobalRemeshTriangleIndices; }
-    const std::vector<std::vector<glm::vec3>>& getGlobalRemeshSurfacePositions() const { return inGlobalRemeshSurfacePositions; }
-    const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceTriangleIndices() const { return inGlobalRemeshSurfaceTriangleIndices; }
-    const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceVertexLocationTypes() const { return inGlobalRemeshSurfaceVertexLocationTypes; }
-    const std::vector<std::vector<uint32_t>>& getGlobalRemeshSurfaceVertexElementIds() const { return inGlobalRemeshSurfaceVertexElementIds; }
-    const std::vector<std::vector<glm::vec3>>& getGlobalRemeshSurfaceVertexBaryCoords() const { return inGlobalRemeshSurfaceVertexBaryCoords; }
-    float getGlobalVolumePadding() const { return inGlobalVolumePadding; }
+    const std::vector<uint32_t>& getEmbeddedRuntimeModelIds() const { return inEmbeddedRuntimeModelIds; }
+    const std::vector<std::vector<glm::vec3>>& getEmbeddedPositions() const { return inEmbeddedPositions; }
+    const std::vector<std::vector<uint32_t>>& getEmbeddedTriangleIndices() const { return inEmbeddedTriangleIndices; }
+    const std::vector<std::vector<glm::vec3>>& getEmbeddedIntrinsicPositions() const { return inEmbeddedIntrinsicPositions; }
+    const std::vector<std::vector<uint32_t>>& getEmbeddedIntrinsicVertexLocationTypes() const { return inEmbeddedIntrinsicVertexLocationTypes; }
+    const std::vector<std::vector<uint32_t>>& getEmbeddedIntrinsicVertexElementIds() const { return inEmbeddedIntrinsicVertexElementIds; }
+    const std::vector<std::vector<glm::vec3>>& getEmbeddedIntrinsicVertexBaryCoords() const { return inEmbeddedIntrinsicVertexBaryCoords; }
+    float getVolumePadding() const { return inVolumePadding; }
+    const std::vector<glm::vec3>& getDomainPositions() const { return inDomainPositions; }
+    const std::vector<uint32_t>& getDomainTriangleIndices() const { return inDomainTriangleIndices; }
 
-    std::vector<glm::vec4>& getSeedPositions() { return inSeedPositions; }
     const std::vector<glm::vec4>& getSeedPositions() const { return inSeedPositions; }
-    const std::array<glm::vec3, 8>& getPointDomainCorners() const { return inPointDomainCorners; }
 
-    void clearGeometry();
     void setParams(int inVoxelResolution);
     int getVoxelResolution() const { return inVoxelResolution; }
     int getLloydIterations() const { return inLloydIterations; }
@@ -49,21 +47,17 @@ public:
     void setContactRange(float range);
     void markReady();
 
-    void setSeedPositions(
-        const std::vector<glm::vec4>& positions,
-        const std::array<glm::vec3, 8>& domainCorners);
-    void setGlobalGeometry(
+    void setSeedPositions(const std::vector<glm::vec4>& positions);
+    void setDomainGeometry(const std::vector<glm::vec3>& positions, const std::vector<uint32_t>& triangleIndices);
+    void setEmbeddedGeometry(
         const std::vector<uint32_t>& runtimeModelIds,
         const std::vector<std::vector<glm::vec3>>& positions,
         const std::vector<std::vector<uint32_t>>& triangleIndices,
-        const std::vector<std::vector<glm::vec3>>& surfacePositions,
-        const std::vector<std::vector<uint32_t>>& surfaceTriangleIndices,
+        const std::vector<std::vector<glm::vec3>>& intrinsicPositions,
         const std::vector<std::vector<uint32_t>>& surfaceVertexLocationTypes,
         const std::vector<std::vector<uint32_t>>& surfaceVertexElementIds,
         const std::vector<std::vector<glm::vec3>>& surfaceVertexBaryCoords,
         float volumePadding);
-
-    void cleanup();
 
 private:
     void invalidateMaterialization();
@@ -75,7 +69,6 @@ private:
     glm::vec3 outVolumeGridMin{0.0f};
     glm::ivec3 outVolumeGridDim{0, 0, 0};
     float outVolumeGridCellSize = 0.0f;
-    std::array<glm::vec3, 8> outDomainCorners{};
 
     int inVoxelResolution = 128;
     int inLloydIterations = int(voronoi::DefaultLloydIterations);
@@ -84,16 +77,16 @@ private:
     float inContactRange = voronoi::DefaultContactRange;
 
     std::vector<glm::vec4> inSeedPositions;
-    std::array<glm::vec3, 8> inPointDomainCorners{};
-    std::vector<uint32_t> inGlobalRemeshRuntimeModelIds;
-    std::vector<std::vector<glm::vec3>> inGlobalRemeshPositions;
-    std::vector<std::vector<uint32_t>> inGlobalRemeshTriangleIndices;
-    std::vector<std::vector<glm::vec3>> inGlobalRemeshSurfacePositions;
-    std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceTriangleIndices;
-    std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceVertexLocationTypes;
-    std::vector<std::vector<uint32_t>> inGlobalRemeshSurfaceVertexElementIds;
-    std::vector<std::vector<glm::vec3>> inGlobalRemeshSurfaceVertexBaryCoords;
-    float inGlobalVolumePadding = 0.0f;
+    std::vector<glm::vec3> inDomainPositions;
+    std::vector<uint32_t> inDomainTriangleIndices;
+    std::vector<uint32_t> inEmbeddedRuntimeModelIds;
+    std::vector<std::vector<glm::vec3>> inEmbeddedPositions;
+    std::vector<std::vector<uint32_t>> inEmbeddedTriangleIndices;
+    std::vector<std::vector<glm::vec3>> inEmbeddedIntrinsicPositions;
+    std::vector<std::vector<uint32_t>> inEmbeddedIntrinsicVertexLocationTypes;
+    std::vector<std::vector<uint32_t>> inEmbeddedIntrinsicVertexElementIds;
+    std::vector<std::vector<glm::vec3>> inEmbeddedIntrinsicVertexBaryCoords;
+    float inVolumePadding = 0.0f;
 
     bool voronoiReady = false;
 };

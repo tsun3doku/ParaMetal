@@ -46,7 +46,7 @@ public:
     void setVolumeTexture(VkImageView view, VkSampler sampler, const glm::vec3& gridMin, const glm::ivec3& gridDim, float cellSize);
     void setVolumeTexture(VkImageView view, VkSampler sampler);
     void setVolumeGrid(const glm::vec3& gridMin, const glm::ivec3& gridDim, float cellSize);
-    void setVolumeDomain(const std::array<glm::vec3, 8>& corners);
+    void setVolumeDomain(const glm::vec3& domainMin, const glm::vec3& domainMax);
 
     void render(VkCommandBuffer cmd, uint32_t frameIndex);
 

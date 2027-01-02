@@ -95,7 +95,7 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
     outConfig.inFaceAreaVectors = voronoiProduct->faceAreaVectorsCuda;
     outConfig.inFaceMoments = voronoiProduct->faceMomentsCuda;
     outConfig.inFaceTypes = voronoiProduct->faceTypesCuda;
-    outConfig.inFaceDomainFaces = voronoiProduct->faceDomainFacesCuda;
+    outConfig.inFaceBoundaryElements = voronoiProduct->faceBoundaryElementsCuda;
     outConfig.inBoundaryFaceIndices = voronoiProduct->boundaryFaceIndicesCuda;
     outConfig.inFaceLoopOffsets = voronoiProduct->faceLoopOffsetsCuda;
     outConfig.inLoopVertexOffsets = voronoiProduct->loopVertexOffsetsCuda;
@@ -124,11 +124,12 @@ bool RuntimeCFDComputeTransport::tryBuildConfig(
     outConfig.viscosityModel = package.viscosityModel;
     outConfig.reconstructionScheme = package.reconstructionScheme;
     outConfig.computeHash = package.hashes.simulation;
-
-    for (uint32_t i = 0; i < 6; ++i) {
-        outConfig.domainBoundaryTypes[i] = package.domainBoundaryTypes[i];
-        outConfig.domainBoundaryVelocities[i] = package.domainBoundaryVelocities[i];
-    }
+    outConfig.domainBoundaryTypes = package.domainBoundaryTypes;
+    outConfig.domainBoundaryVelocities = package.domainBoundaryVelocities;
+    outConfig.boundaryConditionByElement = package.boundaryConditionByElement;
+    outConfig.boundaryMappingHash = package.boundaryMappingHash;
+    outConfig.boundaryTypeHash = package.boundaryTypeHash;
+    outConfig.boundaryValueHash = package.boundaryValueHash;
     return true;
 }
 

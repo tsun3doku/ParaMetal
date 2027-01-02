@@ -48,7 +48,6 @@ C:/VulkanSDK/1.3.283.0/Bin/glslc.exe blend.frag -o blend_frag.spv
 C:/VulkanSDK/1.3.283.0/Bin/glslc.exe outline.vert -o outline_vert.spv
 C:/VulkanSDK/1.3.283.0/Bin/glslc.exe outline.frag -o outline_frag.spv
 
-C:/VulkanSDK/1.3.283.0/Bin/glslc.exe voronoi_surface.geom -o voronoi_surface_geom.spv
 C:/VulkanSDK/1.3.283.0/Bin/glslc.exe voronoi_surface.vert -o voronoi_surface_vert.spv
 C:/VulkanSDK/1.3.283.0/Bin/glslc.exe voronoi_surface.frag -o voronoi_surface_frag.spv
 
@@ -91,9 +90,6 @@ slangc cfd_slice_mesh_fill.slang -target spirv -stage vertex -entry vsMain -o cf
 slangc cfd_slice_mesh_fill.slang -target spirv -stage fragment -entry fsMain -o cfd_slice_mesh_fill_frag.spv
 slangc cfd_slice_mesh_wire.slang -target spirv -stage vertex -entry vsMain -o cfd_slice_mesh_wire_vert.spv
 slangc cfd_slice_mesh_wire.slang -target spirv -stage fragment -entry fsMain -o cfd_slice_mesh_wire_frag.spv
-
-slangc voronoi_geometry.slang -target spirv -o voronoi_geometry_comp.spv
-slangc voronoi_candidates.slang -target spirv -o voronoi_candidates_comp.spv
 
 slangc ibl_equirect_to_cube.slang -target spirv -o ibl_equirect_to_cube_comp.spv
 slangc ibl_irradiance.slang -target spirv -o ibl_irradiance_comp.spv

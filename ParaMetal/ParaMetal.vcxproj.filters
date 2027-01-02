@@ -114,6 +114,9 @@
     <ClCompile Include="runtime\package\CFDPackageCompiler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="runtime\package\BoundaryPackageCompiler.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="runtime\package\RuntimePackageController.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -234,7 +237,7 @@
     <ClCompile Include="render\CFDOverlayRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="render\VoronoiOverlayRenderer.cpp">
+    <ClCompile Include="render\VoronoiDisplayRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="render\BlendPass.cpp">
@@ -279,7 +282,7 @@
     <ClCompile Include="vulkan\MemoryAllocator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="vulkan\ModelRegistry.cpp">
+    <ClCompile Include="scene\ModelRegistry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="mesh\\remesher\\Remesher.cpp">
@@ -322,9 +325,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="scene\MarkerInteractionController.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="scene\DomainFaceInteractionController.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="interaction\InteractionContext.cpp">
@@ -453,6 +453,9 @@
     <CudaCompile Include="voronoi\cuda\RVDSurfacePartition.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
+    <CudaCompile Include="voronoi\cuda\RVDSurfaceGeometry.cu">
+      <Filter>Source Files</Filter>
+    </CudaCompile>
     <CudaCompile Include="voronoi\cuda\KNNNeighbors.cu">
       <Filter>Source Files</Filter>
     </CudaCompile>
@@ -463,12 +466,6 @@
       <Filter>Source Files</Filter>
     </CudaCompile>
     <ClCompile Include="framegraph\FrameSync.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="voronoi\VoronoiCandidate.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="voronoi\VoronoiCandidateCompute.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="scene\tinyexr_impl.cpp">
@@ -542,6 +539,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="nodegraph\NodeModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="nodegraph\NodeBox.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="nodegraph\NodeSphere.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="nodegraph\NodeTransform.cpp">
@@ -673,6 +676,12 @@
     <ClCompile Include="nodegraph\NodeModelParams.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="nodegraph\NodeBoxParams.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="nodegraph\NodeSphereParams.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="nodegraph\NodeTransformParams.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -770,9 +779,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="app\VelocityPaletteUiModel.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="app\BoundaryFaceUiModel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="app\TimelineUiModel.cpp">
@@ -996,9 +1002,6 @@
     <None Include="shaders\point_cloud.vert">
       <Filter>Shaders</Filter>
     </None>
-    <None Include="shaders\voronoi_surface.geom">
-      <Filter>Shaders</Filter>
-    </None>
     <None Include="shaders\heat_surface_gradient.slang">
       <Filter>Shaders</Filter>
     </None>
@@ -1076,7 +1079,6 @@
     <None Include="shaders\probe_marker.frag" />
     <None Include="shaders\probe_marker_vert.spv" />
     <None Include="shaders\probe_marker_frag.spv" />
-    <None Include="shaders\voronoi_candidates.slang" />
     <None Include="shaders\cfd_field.slang">
       <Filter>Shaders</Filter>
     </None>
@@ -1143,6 +1145,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="vulkan\UniformBufferManager.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="util\StencilValues.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="util\Structs.hpp">
@@ -1224,6 +1229,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="runtime\package\CFDPackageCompiler.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="runtime\package\BoundaryPackageCompiler.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="runtime\package\RuntimePackageController.hpp">
@@ -1331,7 +1339,7 @@
     <ClInclude Include="render\HeatOverlayRenderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="render\VoronoiOverlayRenderer.hpp">
+    <ClInclude Include="render\VoronoiDisplayRenderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="render\CFDOverlayRenderer.hpp">
@@ -1388,7 +1396,7 @@
     <ClInclude Include="vulkan\MemoryAllocator.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="vulkan\ModelRegistry.hpp">
+    <ClInclude Include="scene\ModelRegistry.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="mesh\\remesher\\Remesher.hpp">
@@ -1449,9 +1457,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="scene\MarkerInteractionController.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="scene\DomainFaceInteractionController.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="interaction\IViewportInteraction.hpp">
@@ -1592,12 +1597,6 @@
     <ClInclude Include="util\GeometryUtils.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="voronoi\VoronoiCandidate.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="voronoi\VoronoiCandidateCompute.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="libs\tinyexr\tinyexr.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1678,6 +1677,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="nodegraph\NodeModel.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="nodegraph\NodeBox.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="nodegraph\NodeSphere.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="nodegraph\NodeTransform.hpp">
@@ -1914,6 +1919,12 @@
     <ClInclude Include="nodegraph\NodeModelParams.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="nodegraph\NodeBoxParams.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="nodegraph\NodeSphereParams.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="nodegraph\NodeTransformParams.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2088,6 +2099,12 @@
     <ClInclude Include="nodegraph\NodeModelParams.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="nodegraph\NodeBoxParams.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="nodegraph\NodeSphereParams.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="nodegraph\NodeTransformParams.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2260,6 +2277,7 @@
     </ClInclude>
     <ClInclude Include="cuda\PlanarTriangulation.cuh"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
+    <ClInclude Include="voronoi\cuda\RVDSurfaceGeometry.cuh" />
     <ClInclude Include="renderers\SubselectionRenderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -2284,9 +2302,6 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="app\VelocityPaletteUiModel.hpp">
-      <Filter>Header Files</Filter>
-    </QtMoc>
-    <QtMoc Include="app\BoundaryFaceUiModel.hpp">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="app\TimelineUiModel.hpp">

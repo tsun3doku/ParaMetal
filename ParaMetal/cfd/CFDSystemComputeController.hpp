@@ -25,7 +25,7 @@ public:
         const glm::dvec3* inFaceAreaVectors = nullptr;
         const glm::dvec3* inFaceMoments = nullptr;
         const uint8_t* inFaceTypes = nullptr;
-        const uint32_t* inFaceDomainFaces = nullptr;
+        const uint32_t* inFaceBoundaryElements = nullptr;
 
         const uint32_t* inBoundaryFaceIndices = nullptr;
         const uint32_t* inFaceLoopOffsets = nullptr;
@@ -45,8 +45,12 @@ public:
 
         float kinematicViscosity = 1.516e-5f;
         glm::vec3 initialVelocity{0.0f};
-        uint32_t domainBoundaryTypes[6] = {};
-        glm::vec3 domainBoundaryVelocities[6] = {};
+        std::vector<uint32_t> domainBoundaryTypes;
+        std::vector<glm::vec3> domainBoundaryVelocities;
+        std::vector<uint32_t> boundaryConditionByElement;
+        uint64_t boundaryMappingHash = 0;
+        uint64_t boundaryTypeHash = 0;
+        uint64_t boundaryValueHash = 0;
         float fixedTimeStep = 1.0f / 60.0f;
         float targetCourant = 0.5f;
         int pressureIterations = 0;

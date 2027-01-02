@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <unordered_set>
+#include <utility>
 #include <cuda_runtime.h>
 
 #include "framegraph/FrameSync.hpp"
@@ -226,40 +227,96 @@ void HeatSystem::requestSurfaceTemperatureReconstruction() {
 }
 
 void HeatSystem::setDomainBoundaryConditions(const heat::DomainBoundaryConditions& boundaries) {
-    bool formulationChanged = false;
+    applyDomainBoundaryConditions(
+        boundaries,
+        boundaryConditionByElement,
+        boundaryMappingHash,
+        boundaryTypeHash,
+        boundaryValueHash);
+}
+
+void HeatSystem::setDomainBoundaryConditions(
+    const std::vector<uint32_t>& types,
+    const std::vector<float>& temperaturesC,
+    const std::vector<float>& heatFluxes,
+    const std::vector<float>& heatTransferCoefficients,
+    const std::vector<float>& inflowTemperaturesC,
+    const std::vector<uint32_t>& conditionByElement,
+    uint64_t mappingHash,
+    uint64_t typeHash,
+    uint64_t valueHash) {
+    applyDomainBoundaryConditions(
+        heat::fromFlatArrays(
+            types, temperaturesC, heatFluxes,
+            heatTransferCoefficients, inflowTemperaturesC),
+        conditionByElement,
+        mappingHash,
+        typeHash,
+        valueHash);
+}
+
+void HeatSystem::applyDomainBoundaryConditions(
+    const heat::DomainBoundaryConditions& boundaries,
+    const std::vector<uint32_t>& conditionByElement,
+    uint64_t mappingHash,
+    uint64_t typeHash,
+    uint64_t valueHash) {
+    heat::DomainBoundaryConditions normalized = boundaries.empty()
+        ? heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC)
+        : boundaries;
+
+    const bool mappingChanged =
+        boundaryConditionByElement != conditionByElement ||
+        boundaryMappingHash != mappingHash;
+    bool typeChanged =
+        domainBoundaries.size() != normalized.size() ||
+        boundaryTypeHash != typeHash;
     bool valuesChanged = false;
-    for (size_t i = 0; i < 6; ++i) {
-        if (domainBoundaries[i].type != boundaries[i].type) {
-            formulationChanged = true;
-        }
-        if (domainBoundaries[i].temperatureC != boundaries[i].temperatureC ||
-            domainBoundaries[i].heatFlux != boundaries[i].heatFlux ||
-            domainBoundaries[i].htc != boundaries[i].htc ||
-            domainBoundaries[i].inflowTemperatureC != boundaries[i].inflowTemperatureC) {
-            valuesChanged = true;
+    bool inflowChanged = false;
+    if (domainBoundaries.size() != normalized.size()) {
+        valuesChanged = true;
+        inflowChanged = true;
+    } else {
+        for (size_t i = 0; i < normalized.size(); ++i) {
+            if (domainBoundaries[i].type != normalized[i].type) {
+                typeChanged = true;
+            }
+            if (domainBoundaries[i].temperatureC != normalized[i].temperatureC ||
+                domainBoundaries[i].heatFlux != normalized[i].heatFlux ||
+                domainBoundaries[i].htc != normalized[i].htc) {
+                valuesChanged = true;
+            }
+            if (domainBoundaries[i].inflowTemperatureC != normalized[i].inflowTemperatureC) {
+                valuesChanged = true;
+                inflowChanged = true;
+            }
         }
     }
-    domainBoundaries = boundaries;
-    if (formulationChanged || valuesChanged) {
+    if (boundaryValueHash != valueHash) {
+        valuesChanged = true;
+    }
+
+    domainBoundaries = std::move(normalized);
+    boundaryConditionByElement = conditionByElement;
+    boundaryMappingHash = mappingHash;
+    boundaryTypeHash = typeHash;
+    boundaryValueHash = valueHash;
+
+    if (mappingChanged || typeChanged || valuesChanged) {
         heatParamsDirty = true;
         domainRuntime.setDomainBoundaryConditions(domainBoundaries);
+        domainRuntime.setBoundaryConditionMapping(boundaryConditionByElement);
         if (domainRuntime.hasGlobalDomain()) {
-            if (formulationChanged) {
+            if (mappingChanged || typeChanged) {
                 domainRuntime.markGlobalTopologyDirty();
             } else if (valuesChanged) {
                 domainRuntime.markGlobalValuesDirty();
             }
+            if (inflowChanged) {
+                domainRuntime.markAdvectionDirty();
+            }
         }
     }
-}
-
-void HeatSystem::setDomainBoundaryConditions(
-    const uint32_t types[6],
-    const float temperaturesC[6],
-    const float heatFluxes[6],
-    const float heatTransferCoefficients[6],
-    const float inflowTemperaturesC[6]) {
-    setDomainBoundaryConditions(heat::fromFlatArrays(types, temperaturesC, heatFluxes, heatTransferCoefficients, inflowTemperaturesC));
 }
 
 uint32_t HeatSystem::computeTimelineFrameCount() const {
@@ -334,7 +391,7 @@ bool HeatSystem::setGlobalVoronoiInput(
     const std::vector<glm::dvec3>& faceAreaVectors,
     const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
-    const std::vector<uint32_t>& faceDomainFaces,
+    const std::vector<uint32_t>& faceBoundaryElements,
     const std::vector<uint32_t>& boundaryFaceIndices,
     const std::vector<uint32_t>& contactFaceA,
     const std::vector<uint32_t>& contactFragmentA,
@@ -361,7 +418,7 @@ bool HeatSystem::setGlobalVoronoiInput(
             faceAreaVectors,
             faceMoments,
             faceTypes,
-            faceDomainFaces,
+            faceBoundaryElements,
             boundaryFaceIndices,
             contactFaceA,
             contactFragmentA,
@@ -758,7 +815,7 @@ bool HeatSystem::configureThermalCellLayout() {
     }
     const vem::VEMMesh& vemMesh = domainRuntime.getVemMesh();
     const auto& models = domainRuntime.getActiveModels();
-    if (vemMesh.cells.empty() || models.empty()) {
+    if (vemMesh.cells.empty()) {
         return false;
     }
 
@@ -915,7 +972,8 @@ bool HeatSystem::isSubmissionReady() const {
 }
 
 bool HeatSystem::voronoiReady() const {
-    if (modelRuntimeModelIds.empty()) {
+    if (modelRuntimeModelIds.empty() &&
+        (!fluidRuntime || fluidRuntime->getNodeCount() == 0)) {
         return false;
     }
     if (domainRuntime.hasGlobalDomain()) {

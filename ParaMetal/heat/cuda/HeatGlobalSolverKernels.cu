@@ -69,6 +69,7 @@ __global__ void advectFineBoundaryKernel(
     float* __restrict__ deltaT,
     const float* __restrict__ x,
     const float* __restrict__ inflowTemperatures,
+    uint32_t inflowTemperatureCount,
     const float* __restrict__ invVolumes,
     const cudaSubcycle::SubcycleTimestep* __restrict__ timestep) {
     const uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -80,7 +81,10 @@ __global__ void advectFineBoundaryKernel(
     const float dt = timestep->dt;
     const heat::AdvectionBoundaryFace face = boundaryFaces[idx];
     if (phi < 0.0f) {
-        const float faceTemp = (face.domainFace < 6) ? inflowTemperatures[face.domainFace] : 0.0f;
+        const float faceTemp = (inflowTemperatures &&
+            face.conditionIndex < inflowTemperatureCount)
+            ? inflowTemperatures[face.conditionIndex]
+            : 0.0f;
         atomicAdd(&deltaT[face.node], -phi * faceTemp * dt * invVolumes[face.node]);
     } else {
         atomicAdd(&deltaT[face.node], -phi * x[face.node] * dt * invVolumes[face.node]);

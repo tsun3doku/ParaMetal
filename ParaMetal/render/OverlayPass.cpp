@@ -11,7 +11,7 @@
 #include "HeatOverlayRenderer.hpp"
 #include "CFDOverlayRenderer.hpp"
 #include "PointOverlayRenderer.hpp"
-#include "VoronoiOverlayRenderer.hpp"
+#include "VoronoiDisplayRenderer.hpp"
 #include "scene/GizmoController.hpp"
 #include "renderers/GizmoRenderer.hpp"
 #include "renderers/NavigationGizmoRenderer.hpp"
@@ -21,7 +21,7 @@
 #include "scene/ModelSelection.hpp"
 #include "scene/SceneView.hpp"
 #include "vulkan/MemoryAllocator.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "util/Structs.hpp"
 #include "vulkan/UniformBufferManager.hpp"
 #include "framegraph/VkFrameGraphRuntime.hpp"
@@ -44,7 +44,7 @@ OverlayPass::OverlayPass(
     GeometryPass& geometry,
     HeatOverlayRenderer& heatOverlayRenderer,
     CFDOverlayRenderer& cfdOverlayRenderer,
-    VoronoiOverlayRenderer& voronoiOverlayRenderer,
+    VoronoiDisplayRenderer& voronoiDisplayRenderer,
     IntrinsicRenderer& intrinsicRenderer,
     GizmoRenderer& gizmo,
     ScreenTextRenderer& screenText,
@@ -57,7 +57,7 @@ OverlayPass::OverlayPass(
     : geometryPass(geometry),
       heatOverlayRenderer(heatOverlayRenderer),
       cfdOverlayRenderer(cfdOverlayRenderer),
-      voronoiOverlayRenderer(voronoiOverlayRenderer),
+      voronoiDisplayRenderer(voronoiDisplayRenderer),
       intrinsicRenderer(intrinsicRenderer),
       gizmoRenderer(gizmo),
       screenTextRenderer(screenText),
@@ -105,7 +105,14 @@ bool OverlayPass::create() {
 
     heatOverlayRenderer.initializeOverlay(frameGraphRuntime.getRenderPass(), framegraph::toIndex(passId), maxFramesInFlight);
     cfdOverlayRenderer.initialize(frameGraphRuntime.getRenderPass(), framegraph::toIndex(passId), maxFramesInFlight);
-    voronoiOverlayRenderer.initializeOverlay(frameGraphRuntime.getRenderPass(), framegraph::toIndex(passId), maxFramesInFlight);
+    if (!voronoiDisplayRenderer.initializePoints(
+            frameGraphRuntime.getRenderPass(),
+            framegraph::toIndex(passId),
+            maxFramesInFlight)) {
+        std::cerr << "[OverlayPass] Failed to initialize Voronoi points" << std::endl;
+        destroy();
+        return false;
+    }
 
     streamlineRenderer = std::make_unique<StreamlineRenderer>(
         vulkanDevice, memoryAllocator, uniformBufferManager, renderCommandPool);
@@ -259,7 +266,7 @@ void OverlayPass::record(const FrameContext& context, const SceneView& view, con
         }
         streamlineRenderer->render(commandBuffer, currentFrame, streamlineBindings, streamlineCullDistance);
     }
-    voronoiOverlayRenderer.renderPoints(commandBuffer, currentFrame, extent);
+    voronoiDisplayRenderer.renderPoints(commandBuffer, currentFrame, extent);
     if (pointOverlayRenderer) {
         pointOverlayRenderer->render(commandBuffer, currentFrame, extent);
     }

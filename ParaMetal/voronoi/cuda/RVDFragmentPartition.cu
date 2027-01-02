@@ -1047,6 +1047,7 @@ __global__ void buildFinalFragmentsKernel(
   record.ownerModelId = provisional[fragment].ownerModelId;
   record.volume = volume;
   record.centroid = centroid;
+  record.fillsBaseCell = provisional[fragment].fillsBaseCell;
   outFragments[component] = record;
 }
 

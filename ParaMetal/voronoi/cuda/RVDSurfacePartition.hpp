@@ -20,6 +20,8 @@ namespace voronoi {
 bool buildSurfacePartition(
     const std::vector<ModelRestriction> &models,
     const std::vector<cudaGeometry::DeviceModelGeometryView> &geometries,
+    const ModelRestriction &domainRestriction,
+    const cudaGeometry::DeviceModelGeometryView &domainGeometry,
     const BaseCellDomain &baseDomain,
     SurfacePartitionDevice &device,
     cudaStream_t stream = nullptr);

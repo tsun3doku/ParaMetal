@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 #include <cuda_runtime.h>
 #include <cstdint>
+#include <vector>
 #include <vulkan/vulkan.h>
 
 class VulkanDevice;
@@ -29,6 +30,21 @@ public:
         uint32_t globalFaceCount,
         uint32_t globalBoundaryFaceCount);
 
+    bool setBoundaryConditions(
+        const std::vector<uint32_t>& domainBoundaryTypes,
+        const std::vector<glm::vec3>& domainBoundaryVelocities,
+        const std::vector<uint32_t>& boundaryConditionByElement,
+        uint64_t boundaryMappingHash,
+        uint64_t boundaryTypeHash,
+        uint64_t boundaryValueHash);
+
+    uint32_t boundaryConditionCount() const {
+        return static_cast<uint32_t>(domainBoundaryTypes.size() + 1u);
+    }
+    uint32_t embeddedWallBoundary() const {
+        return static_cast<uint32_t>(domainBoundaryTypes.size());
+    }
+
     bool buildTopology(
         const uint32_t* fragmentOwnerModelIds,
         const glm::dvec3* fragmentCentroids,
@@ -39,7 +55,7 @@ public:
         const glm::dvec3* faceAreaVectors,
         const glm::dvec3* faceMoments,
         const uint8_t* faceTypes,
-        const uint32_t* faceDomainFaces,
+        const uint32_t* faceBoundaryElements,
         const uint32_t* boundaryFaceIndices,
         const uint32_t* inFragmentToFluid,
         const uint32_t* inFluidToFragment,
@@ -79,7 +95,7 @@ public:
     bool buildStreamlineSeeds(
         const uint32_t* boundaryFaceIndices,
         const uint32_t* faceFragmentA,
-        const uint32_t* faceDomainFaces,
+        const uint32_t* faceBoundaryElements,
         const double* faceAreas,
         const glm::dvec3* faceAreaVectors,
         const glm::dvec3* faceMoments,
@@ -164,6 +180,13 @@ private:
     cudaUtils::CudaBuffer<uint32_t> d_incidenceFaces;
     uint32_t outFaceCount = 0;
     uint32_t outBoundaryFaceCount = 0;
+
+    std::vector<uint32_t> domainBoundaryTypes;
+    std::vector<glm::vec3> domainBoundaryVelocities;
+    std::vector<uint32_t> boundaryConditionByElement;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
 };
 
 } // namespace cfd

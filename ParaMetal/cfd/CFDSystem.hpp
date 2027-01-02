@@ -43,7 +43,7 @@ public:
         const glm::dvec3* faceAreaVectors,
         const glm::dvec3* faceMoments,
         const uint8_t* faceTypes,
-        const uint32_t* faceDomainFaces,
+        const uint32_t* faceBoundaryElements,
         const uint32_t* boundaryFaceIndices,
         const uint32_t* faceLoopOffsets,
         const uint32_t* loopVertexOffsets,
@@ -60,8 +60,12 @@ public:
         uint32_t spaceFragmentCount,
         float kinematicViscosity,
         const glm::vec3& initialVelocity,
-        const uint32_t* domainBoundaryTypes,
-        const glm::vec3* domainBoundaryVelocities,
+        const std::vector<uint32_t>& domainBoundaryTypes,
+        const std::vector<glm::vec3>& domainBoundaryVelocities,
+        const std::vector<uint32_t>& boundaryConditionByElement,
+        uint64_t boundaryMappingHash,
+        uint64_t boundaryTypeHash,
+        uint64_t boundaryValueHash,
         float fixedTimeStep,
         float targetCourant,
         uint8_t timeScheme,
@@ -162,7 +166,13 @@ private:
 
     float kinematicViscosity = 1.516e-5f;
     glm::vec3 initialVelocity{0.0f};
-    DomainBoundaryConditions boundaryConditions = createDefaultDomainBoundaries();
+    DomainBoundaryConditions boundaryConditions;
+    std::vector<uint32_t> domainBoundaryTypes;
+    std::vector<glm::vec3> domainBoundaryVelocities;
+    std::vector<uint32_t> boundaryConditionByElement;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
     float fixedTimeStep = 1.0f / 60.0f;
     float targetCourant = 0.5f;
     float simulationDuration = 10.0f;

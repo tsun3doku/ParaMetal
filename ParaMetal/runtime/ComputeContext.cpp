@@ -13,7 +13,7 @@
 #include "scene/ModelUploader.hpp"
 #include "simgraph/SimGraphRuntime.hpp"
 #include "voronoi/VoronoiSystemComputeController.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 ComputeContext::ComputeContext() = default;
 

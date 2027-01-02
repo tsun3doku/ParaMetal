@@ -110,7 +110,6 @@ private:
         outConfig.showFluxVectors = package.display.showFluxVectors;
         outConfig.showHeatPalette = package.display.showHeatPalette;
         outConfig.showIsocontours = package.display.showIsocontours;
-        outConfig.showDomainBox = package.display.showDomainBox;
         outConfig.showFluidVolume = package.display.showFluidVolume;
         outConfig.fluidVolumeOpacity = package.display.fluidVolumeOpacity;
         outConfig.fluxVectorScale = package.display.fluxVectorScale;
@@ -151,7 +150,8 @@ private:
             }
             const VoronoiProduct* voronoi = products->resolve<VoronoiProduct>(package.domainVoronoiProduct);
             if (voronoi && voronoi->isValid()) {
-                outConfig.globalDomainCorners = voronoi->globalDomainCorners;
+                outConfig.domainMin = voronoi->domainBoundsMin;
+                outConfig.domainMax = voronoi->domainBoundsMax;
                 outConfig.hasGlobalDomain = true;
                 outConfig.globalVolumeGridMin = voronoi->volumeGridMin;
                 outConfig.globalVolumeGridDim = voronoi->volumeGridDim;

@@ -19,7 +19,7 @@ public:
     const uint32_t *loopVertexOffsetsCuda = nullptr;
     const glm::dvec3 *loopVerticesCuda = nullptr;
     uint32_t boundaryFaceCount = 0, faceCount = 0, loopCount = 0,
-             loopVertexCount = 0;
+             loopVertexCount = 0, embeddedWallBoundary = 0;
   };
   CFDInterfaceRenderer(VulkanDevice &, UniformBufferManager &);
   ~CFDInterfaceRenderer();

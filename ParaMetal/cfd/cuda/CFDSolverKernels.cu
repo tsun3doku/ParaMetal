@@ -24,6 +24,7 @@ __global__ void initializeFaceFluxKernel(
     const float4* __restrict__ faceAreaVectors,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* __restrict__ velocity,
     float* __restrict__ faceFlux) {
     const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -42,7 +43,7 @@ __global__ void initializeFaceFluxKernel(
     const CFDBoundaryFaceGpu& boundary = boundaryFaces[boundaryIndex];
     const uint32_t conditionIndex = boundary.boundaryCondition;
     float flux = 0.0f;
-    if (conditionIndex < BoundaryConditionCount) {
+    if (conditionIndex < boundaryConditionCount) {
         const BoundaryConditionGpu& condition = boundaryConditions[conditionIndex];
         if (condition.type == BoundaryTypeVelocityInlet) {
             flux = condition.velocity.x * boundary.areaVector.x +
@@ -119,20 +120,23 @@ void launchInitializeFaceFlux(
     const float4* faceAreaVectors,
     const CFDBoundaryFaceGpu* boundaryFaces,
     const BoundaryConditionGpu* boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* velocity,
     float* faceFlux,
     cudaStream_t stream) {
     if (faceCount == 0u || faceCells == nullptr ||
         faceAreaVectors == nullptr || boundaryFaces == nullptr ||
         boundaryConditions == nullptr || velocity == nullptr ||
-        faceFlux == nullptr) {
+        faceFlux == nullptr ||
+        (boundaryFaceCount > 0u && boundaryConditionCount == 0u)) {
         return;
     }
     const uint32_t total = faceCount + boundaryFaceCount;
     const uint32_t blocks = (total + BlockSize - 1u) / BlockSize;
     initializeFaceFluxKernel<<<blocks, BlockSize, 0, stream>>>(
         faceCount, boundaryFaceCount, faceCells, faceAreaVectors,
-        boundaryFaces, boundaryConditions, velocity, faceFlux);
+        boundaryFaces, boundaryConditions, boundaryConditionCount, velocity,
+        faceFlux);
 }
 
 void publishVelocityGradients(

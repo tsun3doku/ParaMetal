@@ -13,9 +13,12 @@ ComputeApplyResult RuntimeVoronoiComputeTransport::apply(
     const uint64_t computeHash = package.hashes.simulation;
 
     if (package.pointPositions.empty() ||
+        package.domainPositions.empty() ||
+        package.domainTriangleIndices.empty() ||
+        package.domainTriangleIndices.size() % 3u != 0u ||
         !products->isCurrent<PointProduct>(package.pointsProduct) ||
-        package.globalRemeshProducts.size() != package.globalRemeshLocalToWorld.size() ||
-        package.globalRemeshProducts.size() != package.globalModelProducts.size()) {
+        package.embeddedRemeshProducts.size() != package.embeddedLocalToWorld.size() ||
+        package.embeddedRemeshProducts.size() != package.embeddedModelProducts.size()) {
         return ComputeApplyResult::Failed;
     }
 
@@ -29,30 +32,40 @@ ComputeApplyResult RuntimeVoronoiComputeTransport::apply(
     config.lloydVolumeThreshold = package.lloydVolumeThreshold;
     config.lloydDamping = package.lloydDamping;
     config.contactRange = package.contactRange;
-    config.pointDomainCorners = package.pointDomainCorners;
+    config.domainPositions = package.domainPositions;
+    config.domainTriangleIndices = package.domainTriangleIndices;
+    for (const glm::vec3& position : config.domainPositions) {
+        if (!GeometryUtils::isFinite(position)) {
+            return ComputeApplyResult::Failed;
+        }
+    }
+    for (uint32_t index : config.domainTriangleIndices) {
+        if (index >= config.domainPositions.size()) {
+            return ComputeApplyResult::Failed;
+        }
+    }
 
     config.volumePadding = package.volumePadding;
     config.pointPositions = package.pointPositions;
-    config.globalRemeshRuntimeModelIds.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshPositions.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshTriangleIndices.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshSurfacePositions.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshSurfaceTriangleIndices.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshSurfaceVertexLocationTypes.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshSurfaceVertexElementIds.reserve(package.globalRemeshProducts.size());
-    config.globalRemeshSurfaceVertexBaryCoords.reserve(package.globalRemeshProducts.size());
-    for (size_t i = 0; i < package.globalRemeshProducts.size(); ++i) {
-        if (!products->isCurrent<RemeshProduct>(package.globalRemeshProducts[i])) {
+    config.embeddedRuntimeModelIds.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedPositions.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedTriangleIndices.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedIntrinsicPositions.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedIntrinsicVertexLocationTypes.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedIntrinsicVertexElementIds.reserve(package.embeddedRemeshProducts.size());
+    config.embeddedIntrinsicVertexBaryCoords.reserve(package.embeddedRemeshProducts.size());
+    for (size_t i = 0; i < package.embeddedRemeshProducts.size(); ++i) {
+        if (!products->isCurrent<RemeshProduct>(package.embeddedRemeshProducts[i])) {
             return ComputeApplyResult::Failed;
         }
-        const RemeshProduct* remeshProduct = products->resolve<RemeshProduct>(package.globalRemeshProducts[i]);
+        const RemeshProduct* remeshProduct = products->resolve<RemeshProduct>(package.embeddedRemeshProducts[i]);
         if (!remeshProduct || remeshProduct->runtimeModelId == 0 ||
             remeshProduct->surfaceVertexLocationTypes.size() != remeshProduct->surfacePositions.size() ||
             remeshProduct->surfaceVertexElementIds.size() != remeshProduct->surfacePositions.size() ||
             remeshProduct->surfaceVertexBaryCoords.size() != remeshProduct->surfacePositions.size()) {
             return ComputeApplyResult::Failed;
         }
-        const glm::mat4 transform = toMat4(package.globalRemeshLocalToWorld[i]);
+        const glm::mat4 transform = toMat4(package.embeddedLocalToWorld[i]);
         std::vector<glm::vec3> positions;
         positions.reserve(remeshProduct->geometryPositions.size());
         for (const glm::vec3& position : remeshProduct->geometryPositions) {
@@ -63,14 +76,13 @@ ComputeApplyResult RuntimeVoronoiComputeTransport::apply(
         for (const glm::vec3& position : remeshProduct->surfacePositions) {
             surfacePositions.push_back(glm::vec3(transform * glm::vec4(position, 1.0f)));
         }
-        config.globalRemeshRuntimeModelIds.push_back(remeshProduct->runtimeModelId);
-        config.globalRemeshPositions.push_back(std::move(positions));
-        config.globalRemeshTriangleIndices.push_back(remeshProduct->geometryTriangleIndices);
-        config.globalRemeshSurfacePositions.push_back(std::move(surfacePositions));
-        config.globalRemeshSurfaceTriangleIndices.push_back(remeshProduct->surfaceTriangleIndices);
-        config.globalRemeshSurfaceVertexLocationTypes.push_back(remeshProduct->surfaceVertexLocationTypes);
-        config.globalRemeshSurfaceVertexElementIds.push_back(remeshProduct->surfaceVertexElementIds);
-        config.globalRemeshSurfaceVertexBaryCoords.push_back(remeshProduct->surfaceVertexBaryCoords);
+        config.embeddedRuntimeModelIds.push_back(remeshProduct->runtimeModelId);
+        config.embeddedPositions.push_back(std::move(positions));
+        config.embeddedTriangleIndices.push_back(remeshProduct->geometryTriangleIndices);
+        config.embeddedIntrinsicPositions.push_back(std::move(surfacePositions));
+        config.embeddedIntrinsicVertexLocationTypes.push_back(remeshProduct->surfaceVertexLocationTypes);
+        config.embeddedIntrinsicVertexElementIds.push_back(remeshProduct->surfaceVertexElementIds);
+        config.embeddedIntrinsicVertexBaryCoords.push_back(remeshProduct->surfaceVertexBaryCoords);
     }
 
     config.computeHash = computeHash;

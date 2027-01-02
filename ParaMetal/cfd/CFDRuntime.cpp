@@ -1,4 +1,5 @@
 #include "CFDRuntime.hpp"
+#include "CFDBoundaryConditions.hpp"
 #include "vulkan/VulkanDevice.hpp"
 
 namespace cfd {
@@ -84,8 +85,44 @@ bool CFDRuntime::initialize(
     return true;
 }
 
+bool CFDRuntime::setBoundaryConditions(
+    const std::vector<uint32_t>& types,
+    const std::vector<glm::vec3>& velocities,
+    const std::vector<uint32_t>& conditionByElement,
+    uint64_t mappingHash,
+    uint64_t typeHash,
+    uint64_t valueHash) {
+    if (types.size() != velocities.size()) {
+        return false;
+    }
+    for (uint32_t type : types) {
+        if (type > BoundaryTypePressureOutlet) {
+            return false;
+        }
+    }
+    const uint32_t conditionCount = static_cast<uint32_t>(types.size() + 1u);
+    for (uint32_t condition : conditionByElement) {
+        if (condition >= conditionCount) {
+            return false;
+        }
+    }
+    domainBoundaryTypes = types;
+    domainBoundaryVelocities = velocities;
+    boundaryConditionByElement = conditionByElement;
+    boundaryMappingHash = mappingHash;
+    boundaryTypeHash = typeHash;
+    boundaryValueHash = valueHash;
+    return true;
+}
+
 void CFDRuntime::cleanup() {
     clearTopology();
+    domainBoundaryTypes.clear();
+    domainBoundaryVelocities.clear();
+    boundaryConditionByElement.clear();
+    boundaryMappingHash = 0;
+    boundaryTypeHash = 0;
+    boundaryValueHash = 0;
     velocityMapping.cleanup();
     velocityGradientsMapping.cleanup();
     outFaceFluxMapping.cleanup();

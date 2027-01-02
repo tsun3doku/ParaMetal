@@ -110,13 +110,24 @@ __global__ void classifyAndVerifyBasePlanesKernel(
       return;
     }
 
-    const double dotN = planeA.x * planeB.x + planeA.y * planeB.y + planeA.z * planeB.z;
+    const double lengthA = sqrt(
+        planeA.x * planeA.x + planeA.y * planeA.y + planeA.z * planeA.z);
+    const double lengthB = sqrt(
+        planeB.x * planeB.x + planeB.y * planeB.y + planeB.z * planeB.z);
+    if (!(lengthA > 0.0) || !(lengthB > 0.0) ||
+        !isfinite(lengthA) || !isfinite(lengthB)) {
+      reportTopologyError(packedError, BaseFaceTopologyError::InvalidFaceMeasure, cellA);
+      return;
+    }
+    const double dotN =
+        (planeA.x * planeB.x + planeA.y * planeB.y + planeA.z * planeB.z) /
+        (lengthA * lengthB);
     if (dotN > -0.9999) {
       reportTopologyError(packedError, BaseFaceTopologyError::NormalNotAntiparallel, cellA);
       return;
     }
 
-    const double offsetSum = planeA.w + planeB.w;
+    const double offsetSum = planeA.w / lengthA + planeB.w / lengthB;
     const double offsetTol = 1e-8 * double(cudaGeometry::CanonicalDomainSize);
     if (fabs(offsetSum) > offsetTol) {
       reportTopologyError(packedError, BaseFaceTopologyError::OffsetMismatch, cellA);

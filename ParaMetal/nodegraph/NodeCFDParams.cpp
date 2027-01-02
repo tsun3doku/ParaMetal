@@ -39,7 +39,6 @@ CFDNodeParams readCFDNodeParams(const NodeGraphNode& node) {
             ? CFDReconstructionScheme::CTENOZ3
             : CFDReconstructionScheme::CWENOZ3;
     params.preview.showStreamlines = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowStreamlines, false);
-    params.preview.showDomainBox = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowDomainBox, false);
     params.preview.showVelocityPalette = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowVelocityPalette, false);
     params.preview.showSlice = NodeParamUtils::readBoolParam(node, nodegraphparams::cfd::ShowSlice, false);
     params.preview.sliceAxis = NodeParamUtils::readEnumParam(node, nodegraphparams::cfd::SliceAxis, 0);

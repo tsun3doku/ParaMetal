@@ -1,15 +1,8 @@
 #include "VoronoiRuntime.hpp"
 
-#include "cuda/RVD.hpp"
 #include "runtime/RuntimeProducts.hpp"
-#include "util/GeometryUtils.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <iostream>
-#include <limits>
-#include <unordered_map>
-#include <utility>
 
 void VoronoiRuntime::clearMaterializedTopology() {
     outDomainMin = glm::vec3(0.0f);
@@ -17,10 +10,9 @@ void VoronoiRuntime::clearMaterializedTopology() {
     outVolumeGridMin = glm::vec3(0.0f);
     outVolumeGridDim = glm::ivec3(0);
     outVolumeGridCellSize = 0.0f;
-    outDomainCorners = {};
 }
 
-bool VoronoiRuntime::setDomainMetadata(
+void VoronoiRuntime::setDomainMetadata(
     const glm::vec3& domainMin,
     const glm::vec3& domainMax,
     const glm::vec3& gridMin,
@@ -32,70 +24,62 @@ bool VoronoiRuntime::setDomainMetadata(
     outVolumeGridMin = gridMin;
     outVolumeGridDim = gridDim;
     outVolumeGridCellSize = gridSpacing;
-    for (uint32_t corner = 0; corner < 8; ++corner) {
-        outDomainCorners[corner] = glm::vec3(
-            (corner & 1u) ? domainMax.x : domainMin.x,
-            (corner & 2u) ? domainMax.y : domainMin.y,
-            (corner & 4u) ? domainMax.z : domainMin.z);
-    }
-    return true;
 }
 
 void VoronoiRuntime::publishTopology(VoronoiProduct& product) const {
-    product.domainMin = outDomainMin;
-    product.domainMax = outDomainMax;
+    product.domainBoundsMin = outDomainMin;
+    product.domainBoundsMax = outDomainMax;
     product.volumeGridMin = outVolumeGridMin;
     product.volumeGridDim = outVolumeGridDim;
     product.volumeGridCellSize = outVolumeGridCellSize;
-    product.globalDomainCorners = outDomainCorners;
 }
 
 void VoronoiRuntime::invalidateMaterialization() {
     voronoiReady = false;
     inSeedPositions.clear();
-    inGlobalRemeshRuntimeModelIds.clear();
-    inGlobalRemeshPositions.clear();
-    inGlobalRemeshTriangleIndices.clear();
-    inGlobalRemeshSurfacePositions.clear();
-    inGlobalRemeshSurfaceTriangleIndices.clear();
-    inGlobalRemeshSurfaceVertexLocationTypes.clear();
-    inGlobalRemeshSurfaceVertexElementIds.clear();
-    inGlobalRemeshSurfaceVertexBaryCoords.clear();
-    inGlobalVolumePadding = 0.0f;
+    inDomainPositions.clear();
+    inDomainTriangleIndices.clear();
+    inEmbeddedRuntimeModelIds.clear();
+    inEmbeddedPositions.clear();
+    inEmbeddedTriangleIndices.clear();
+    inEmbeddedIntrinsicPositions.clear();
+    inEmbeddedIntrinsicVertexLocationTypes.clear();
+    inEmbeddedIntrinsicVertexElementIds.clear();
+    inEmbeddedIntrinsicVertexBaryCoords.clear();
+    inVolumePadding = 0.0f;
     clearMaterializedTopology();
 }
 
-void VoronoiRuntime::setSeedPositions(
-    const std::vector<glm::vec4>& positions,
-    const std::array<glm::vec3, 8>& domainCorners) {
+void VoronoiRuntime::setSeedPositions(const std::vector<glm::vec4>& positions) {
     inSeedPositions = positions;
-    inPointDomainCorners = domainCorners;
 }
 
-void VoronoiRuntime::setGlobalGeometry(
+void VoronoiRuntime::setDomainGeometry(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& triangleIndices) {
+    inDomainPositions = positions;
+    inDomainTriangleIndices = triangleIndices;
+    voronoiReady = false;
+}
+
+void VoronoiRuntime::setEmbeddedGeometry(
     const std::vector<uint32_t>& runtimeModelIds,
     const std::vector<std::vector<glm::vec3>>& positions,
     const std::vector<std::vector<uint32_t>>& triangleIndices,
-    const std::vector<std::vector<glm::vec3>>& surfacePositions,
-    const std::vector<std::vector<uint32_t>>& surfaceTriangleIndices,
+    const std::vector<std::vector<glm::vec3>>& intrinsicPositions,
     const std::vector<std::vector<uint32_t>>& surfaceVertexLocationTypes,
     const std::vector<std::vector<uint32_t>>& surfaceVertexElementIds,
     const std::vector<std::vector<glm::vec3>>& surfaceVertexBaryCoords,
     float volumePadding) {
-    inGlobalRemeshRuntimeModelIds = runtimeModelIds;
-    inGlobalRemeshPositions = positions;
-    inGlobalRemeshTriangleIndices = triangleIndices;
-    inGlobalRemeshSurfacePositions = surfacePositions;
-    inGlobalRemeshSurfaceTriangleIndices = surfaceTriangleIndices;
-    inGlobalRemeshSurfaceVertexLocationTypes = surfaceVertexLocationTypes;
-    inGlobalRemeshSurfaceVertexElementIds = surfaceVertexElementIds;
-    inGlobalRemeshSurfaceVertexBaryCoords = surfaceVertexBaryCoords;
-    inGlobalVolumePadding = volumePadding;
+    inEmbeddedRuntimeModelIds = runtimeModelIds;
+    inEmbeddedPositions = positions;
+    inEmbeddedTriangleIndices = triangleIndices;
+    inEmbeddedIntrinsicPositions = intrinsicPositions;
+    inEmbeddedIntrinsicVertexLocationTypes = surfaceVertexLocationTypes;
+    inEmbeddedIntrinsicVertexElementIds = surfaceVertexElementIds;
+    inEmbeddedIntrinsicVertexBaryCoords = surfaceVertexBaryCoords;
+    inVolumePadding = volumePadding;
     voronoiReady = false;
-}
-
-void VoronoiRuntime::clearGeometry() {
-    invalidateMaterialization();
 }
 
 void VoronoiRuntime::setParams(int updatedVoxelResolution) {
@@ -147,8 +131,4 @@ void VoronoiRuntime::setContactRange(float range) {
 
 void VoronoiRuntime::markReady() {
     voronoiReady = true;
-}
-
-void VoronoiRuntime::cleanup() {
-    invalidateMaterialization();
 }

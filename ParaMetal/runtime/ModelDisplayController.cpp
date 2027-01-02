@@ -1,6 +1,6 @@
 #include "ModelDisplayController.hpp"
 
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <algorithm>
 
@@ -27,11 +27,6 @@ bool ModelDisplayController::apply(uint64_t socketKey, const Config& config) {
         existingIt != configsBySocket.end()
             ? existingIt->second.runtimeModelId
             : 0;
-    if (previousModelId != 0 &&
-        previousModelId != config.runtimeModelId &&
-        !modelRegistry->hasModel(previousModelId)) {
-        return false;
-    }
 
     if (!modelRegistry->setModelMatrix(
             config.runtimeModelId, config.modelMatrix)) {
@@ -42,9 +37,11 @@ bool ModelDisplayController::apply(uint64_t socketKey, const Config& config) {
     }
     if (previousModelId != 0 &&
         previousModelId != config.runtimeModelId &&
-        !modelRegistry->setModelVisible(previousModelId, false)) {
-        modelRegistry->setModelVisible(config.runtimeModelId, false);
-        return false;
+        modelRegistry->hasModel(previousModelId)) {
+        if (!modelRegistry->setModelVisible(previousModelId, false)) {
+            modelRegistry->setModelVisible(config.runtimeModelId, false);
+            return false;
+        }
     }
 
     Config displayedConfig = config;

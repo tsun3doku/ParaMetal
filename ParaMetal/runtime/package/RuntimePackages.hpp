@@ -83,7 +83,8 @@ struct RemeshPackage {
 struct VoronoiPackage {
     float canonicalToWorldScale = 1.0f;
     struct DisplaySettings {
-        bool showVoronoi = false;
+        bool showDomainVoronoi = false;
+        bool showEmbeddedVoronoi = false;
         bool showPoints = false;
     };
 
@@ -98,12 +99,14 @@ struct VoronoiPackage {
     float lloydDamping = voronoi::DefaultLloydDamping;
     float contactRange = voronoi::DefaultContactRange;
     DisplaySettings display{};
+    ProductHandle domainModelProduct{};
     ProductHandle pointsProduct{};
     std::vector<glm::vec4> pointPositions;
-    std::array<glm::vec3, 8> pointDomainCorners{};
-    std::vector<ProductHandle> globalRemeshProducts;
-    std::vector<ProductHandle> globalModelProducts;
-    std::vector<std::array<float, 16>> globalRemeshLocalToWorld;
+    std::vector<glm::vec3> domainPositions;
+    std::vector<uint32_t> domainTriangleIndices;
+    std::vector<ProductHandle> embeddedRemeshProducts;
+    std::vector<ProductHandle> embeddedModelProducts;
+    std::vector<std::array<float, 16>> embeddedLocalToWorld;
 
     uint64_t computeHash() const { return hashes.simulation; }
     bool hasValidProduct() const { return productHandle.isValid(); }
@@ -114,8 +117,6 @@ struct PointPackage {
     ProductHandle productHandle{};
     std::vector<uint64_t> displayDependencyKeys;
     std::vector<glm::vec4> positions;
-    glm::vec3 domainMinimum{0.0f};
-    glm::vec3 domainMaximum{0.0f};
     std::array<float, 16> localToWorld{
         1.0f, 0.0f, 0.0f, 0.0f,
         0.0f, 1.0f, 0.0f, 0.0f,
@@ -159,7 +160,6 @@ struct HeatPackage {
         bool showFluxVectors = false;
         bool showHeatPalette = false;
         bool showIsocontours = false;
-        bool showDomainBox = false;
         bool showFluidVolume = false;
         float fluidVolumeOpacity = 0.25f;
         float fluxVectorScale = 1.0f;
@@ -167,7 +167,7 @@ struct HeatPackage {
 
         bool anyVisible() const {
             return showHeatOverlay || showFluxVectors || showHeatPalette || showIsocontours ||
-                showDomainBox || showFluidVolume;
+                showFluidVolume;
         }
     };
 
@@ -194,25 +194,15 @@ struct HeatPackage {
     std::unordered_map<uint64_t, HeatProbeConfig> resolvedHeatProbes;
     uint64_t probeConfigHash = 0;
 
-    uint32_t domainBoundaryTypes[6] = {};
-    float domainBoundaryTemperaturesC[6] = {
-        HeatSimDefaults::ambientTemperatureC,
-        HeatSimDefaults::ambientTemperatureC,
-        HeatSimDefaults::ambientTemperatureC,
-        HeatSimDefaults::ambientTemperatureC,
-        HeatSimDefaults::ambientTemperatureC,
-        HeatSimDefaults::ambientTemperatureC
-    };
-    float domainBoundaryHeatFluxes[6] = {};
-    float domainBoundaryHeatTransferCoefficients[6] = {};
-    float domainBoundaryInflowTemperaturesC[6] = {
-        HeatSimDefaults::fluidInitialTemperatureC,
-        HeatSimDefaults::fluidInitialTemperatureC,
-        HeatSimDefaults::fluidInitialTemperatureC,
-        HeatSimDefaults::fluidInitialTemperatureC,
-        HeatSimDefaults::fluidInitialTemperatureC,
-        HeatSimDefaults::fluidInitialTemperatureC
-    };
+    std::vector<uint32_t> domainBoundaryTypes;
+    std::vector<float> domainBoundaryTemperaturesC;
+    std::vector<float> domainBoundaryHeatFluxes;
+    std::vector<float> domainBoundaryHeatTransferCoefficients;
+    std::vector<float> domainBoundaryInflowTemperaturesC;
+    std::vector<uint32_t> boundaryConditionByElement;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
 
     uint64_t computeHash() const { return hashes.simulation; }
     bool hasValidProduct() const { return productHandle.isValid(); }
@@ -221,7 +211,6 @@ struct HeatPackage {
 struct CFDPackage {
     struct DisplaySettings {
         bool showStreamlines = false;
-        bool showDomainBox = false;
         bool showVelocityPalette = false;
         bool showSlice = false;
         int sliceAxis = 0;
@@ -230,7 +219,7 @@ struct CFDPackage {
         bool showEmbeddedWalls = false;
 
         bool anyVisible() const {
-            return showStreamlines || showDomainBox || showVelocityPalette || showSlice || showEmbeddedWalls;
+            return showStreamlines || showVelocityPalette || showSlice || showEmbeddedWalls;
         }
     };
 
@@ -242,8 +231,12 @@ struct CFDPackage {
     float kinematicViscosity = 1.516e-5f;
     glm::vec3 initialVelocity{0.0f};
 
-    uint32_t domainBoundaryTypes[6] = {};
-    glm::vec3 domainBoundaryVelocities[6] = {};
+    std::vector<uint32_t> domainBoundaryTypes;
+    std::vector<glm::vec3> domainBoundaryVelocities;
+    std::vector<uint32_t> boundaryConditionByElement;
+    uint64_t boundaryMappingHash = 0;
+    uint64_t boundaryTypeHash = 0;
+    uint64_t boundaryValueHash = 0;
 
     float fixedTimeStep = 1.0f / 60.0f;
     float targetCourant = 0.5f;

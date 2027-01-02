@@ -16,10 +16,10 @@ namespace voronoi {
 
 static constexpr uint32_t SurfaceBlockSize = 128;
 static constexpr uint32_t SurfacePolygonBlockSize = 32;
-static constexpr uint32_t SurfacePatchCapacity = 48;
-static constexpr uint32_t MaxPatchCuts = 8;
+static constexpr uint32_t SurfacePatchCapacity = RVDSurfacePatchCapacity;
+static constexpr uint32_t MaxPatchCuts = RVDMaxPatchCuts;
 static constexpr uint32_t MaxPatchPartners = 8;
-static constexpr uint32_t SurfaceClipCapacity = SurfacePatchCapacity + MaxPatchCuts + 1;
+static constexpr uint32_t SurfaceClipCapacity = RVDSurfaceClipCapacity;
 static constexpr double SurfaceInfinity = std::numeric_limits<double>::infinity();
 
 enum SurfacePartitionError : uint32_t {
@@ -66,6 +66,7 @@ struct SurfaceModelView {
   uint32_t patchCount;
   uint32_t vertexCount;
   uint32_t runtimeModelId;
+  uint32_t isDomain;
 };
 
 struct PreparedSurfacePatch {
@@ -83,6 +84,7 @@ struct PreparedSurfacePatch {
   uint32_t vertexCount;
   uint32_t reversed;
   uint32_t active;
+  uint32_t isDomain;
 };
 
 struct SurfaceCut {
@@ -487,6 +489,7 @@ __global__ void prepareSurfacePatchesKernel(
   record.cellId = surface.cellId;
   record.modelIndex = modelIndex;
   record.runtimeModelId = view.runtimeModelId;
+  record.isDomain = view.isDomain;
   record.sourceTriangleId = surface.triangleId;
   record.firstVertex = surface.firstVertex;
   record.vertexCount = surface.vertexCount;
@@ -533,7 +536,7 @@ __global__ void enumerateSurfacePairsKernel(
   const uint32_t slot = blockIdx.x * blockDim.x + threadIdx.x;
   if (slot >= patchCount) return;
   const uint32_t patchA = sortedPatchIds[slot];
-  if (prepared[patchA].active == 0) return;
+  if (prepared[patchA].active == 0 || prepared[patchA].isDomain != 0) return;
   const uint32_t cell = sortedCellKeys[slot];
   const uint32_t begin = cellOffsets[cell], count = cellCounts[cell];
 
@@ -543,7 +546,8 @@ __global__ void enumerateSurfacePairsKernel(
   uint32_t cutSlots = 0, partnerSlots = 0;
   for (uint32_t entry = 0; entry < count; ++entry) {
     const uint32_t patchB = sortedPatchIds[begin + entry];
-    if (patchB == patchA || prepared[patchB].active == 0) continue;
+    if (patchB == patchA || prepared[patchB].active == 0 ||
+        prepared[patchB].isDomain != 0) continue;
     if (prepared[patchB].modelIndex == prepared[patchA].modelIndex) continue;
     surfaceMaterializePatch(views[prepared[patchB].modelIndex], prepared[patchB], domainMin, invBaseScale, polyB);
     int coplanar = 0;
@@ -803,6 +807,7 @@ __global__ void checkPatchConservationKernel(
 __global__ void classifyMaterialRegionsKernel(
     const SurfacePiece *pieces, uint32_t terminalCount, const PreparedSurfacePatch *prepared,
     const cudaGeometry::DeviceModelGeometryView *models, uint32_t modelCount,
+    cudaGeometry::DeviceModelGeometryView domainView, uint32_t hasDomain,
     uint32_t *vertexCounts, PatchClassification *classifications,
     RvdPackedError *packedError) {
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
@@ -813,7 +818,7 @@ __global__ void classifyMaterialRegionsKernel(
   const double3 centroid = surfaceLocalToWorld(patch, piece.centroid);
   const double3 normal = patch.normal;
   PatchClassification result{};
-  if (patch.modelIndex >= modelCount || patch.sourceTriangleId == InvalidId) {
+  if (patch.sourceTriangleId == InvalidId) {
     result.valid = 0;
     result.failure = SideInvalidOwner;
     classifications[region] = result;
@@ -821,7 +826,26 @@ __global__ void classifyMaterialRegionsKernel(
     return;
   }
 
-  const cudaGeometry::DeviceModelGeometryView owner = models[patch.modelIndex];
+  cudaGeometry::DeviceModelGeometryView owner{};
+  if (patch.isDomain != 0u) {
+    if (hasDomain == 0u || patch.modelIndex != modelCount) {
+      result.valid = 0;
+      result.failure = SideInvalidOwner;
+      classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
+      return;
+    }
+    owner = domainView;
+  } else {
+    if (patch.modelIndex >= modelCount) {
+      result.valid = 0;
+      result.failure = SideInvalidOwner;
+      classifications[region] = result;
+      rvdReportErrorOnce(packedError, result.failure, region);
+      return;
+    }
+    owner = models[patch.modelIndex];
+  }
   const cudaGeometry::SideWinding ownerSide = cudaGeometry::computeSideWinding(
       owner.triangles, owner.nodes, owner.root, centroid, normal, patch.sourceTriangleId);
   if (ownerSide.ambiguous) {
@@ -848,7 +872,7 @@ __global__ void classifyMaterialRegionsKernel(
   const double3 inward = insidePlus ? normal : flipped;
   const double3 outward = insidePlus ? flipped : normal;
 
-  if (piece.contactFacing != 0) {
+  if (patch.isDomain != 0u || piece.contactFacing != 0) {
     result.valid = 1;
     result.adjacentModelIndex = InvalidId;
     classifications[region] = result;
@@ -947,6 +971,7 @@ __global__ void emitSurfaceRegionsKernel(
   output.vertexCount = count;
   output.contactFacing = piece.contactFacing;
   output.sourceTriangleId = patch.sourceTriangleId;
+  output.isDomain = patch.isDomain;
   outputs[index] = output;
 }
 
@@ -1029,18 +1054,20 @@ static bool reportSurfaceFailure(
 bool buildSurfacePartition(
     const std::vector<ModelRestriction> &models,
     const std::vector<cudaGeometry::DeviceModelGeometryView> &geometries,
+    const ModelRestriction &domainRestriction,
+    const cudaGeometry::DeviceModelGeometryView &domainGeometry,
     const BaseCellDomain &baseDomain,
     SurfacePartitionDevice &device,
     cudaStream_t stream) {
   device = {};
-  if (models.empty()) return true;
   if (geometries.size() != models.size()) return false;
 
   const double3 domainMin = make_double3(baseDomain.domainMin.x, baseDomain.domainMin.y, baseDomain.domainMin.z);
   const double invBaseScale = double(baseDomain.invBaseScale);
 
-  std::vector<SurfaceModelView> hostViews(models.size());
-  std::vector<uint32_t> modelRuntimeIds(models.size());
+  const size_t viewCount = models.size() + 1u;
+  std::vector<SurfaceModelView> hostViews(viewCount);
+  std::vector<uint32_t> modelRuntimeIds(viewCount);
   uint32_t totalPatches = 0;
   for (uint32_t m = 0; m < models.size(); ++m) {
     SurfaceModelView &v = hostViews[m];
@@ -1052,8 +1079,24 @@ bool buildSurfacePartition(
     v.patchCount = models[m].totalPatches;
     v.vertexCount = uint32_t(models[m].devRestrictedVertices.size());
     v.runtimeModelId = models[m].runtimeModelId;
+    v.isDomain = 0u;
     modelRuntimeIds[m] = models[m].runtimeModelId;
     totalPatches += models[m].totalPatches;
+  }
+  {
+    const uint32_t domainIndex = uint32_t(models.size());
+    SurfaceModelView &v = hostViews[domainIndex];
+    v.surfaces = domainRestriction.devSurfaces.get();
+    v.normals = domainRestriction.devSurfaceNormals.get();
+    v.moments = domainRestriction.devMoments.get();
+    v.vertices = domainRestriction.devRestrictedVertices.get();
+    v.vertexIds = domainRestriction.devRestrictedVertexIds.get();
+    v.patchCount = domainRestriction.totalPatches;
+    v.vertexCount = uint32_t(domainRestriction.devRestrictedVertices.size());
+    v.runtimeModelId = domainRestriction.runtimeModelId;
+    v.isDomain = 1u;
+    modelRuntimeIds[domainIndex] = domainRestriction.runtimeModelId;
+    totalPatches += domainRestriction.totalPatches;
   }
   if (totalPatches == 0 || baseDomain.count == 0) return true;
 
@@ -1291,7 +1334,8 @@ bool buildSurfacePartition(
 
   if (!classifications.allocate(terminalPieceCount) ||
       !deviceModels.allocate(geometries.size()) ||
-      !deviceModels.uploadAsync(geometries.data(), geometries.size(), stream) ||
+      (geometries.size() > 0u &&
+       !deviceModels.uploadAsync(geometries.data(), geometries.size(), stream)) ||
       !regionVertexCounts.allocate(terminalPieceCount) ||
       !regionVertexOffsets.allocate(terminalPieceCount)) {
     return false;
@@ -1299,6 +1343,7 @@ bool buildSurfacePartition(
 
   classifyMaterialRegionsKernel<<<rvdHost::blockCount(terminalPieceCount, SurfaceBlockSize), SurfaceBlockSize, 0, stream>>>(
       terminalPieces.get(), terminalPieceCount, prepared.get(), deviceModels.get(), uint32_t(geometries.size()),
+      domainGeometry, 1u,
       regionVertexCounts.get(), classifications.get(), deviceError.get());
   RvdPackedError classificationError = 0;
   if (!rvdHost::checkLaunch("launch classifyMaterialRegionsKernel") ||
@@ -1550,6 +1595,7 @@ __device__ inline bool appendTriangleRegions(
     const uint32_t regionId = ctx.sortedRegionIds[i];
     if (regionId >= ctx.regionCount || ctx.regions == nullptr) return false;
     const SurfaceRegionOutput &region = ctx.regions[regionId];
+    if (region.isDomain != 0u) continue;
     if (region.modelIndex != ctx.modelIndex || region.sourceTriangleId != triangle) return false;
     if (!regionContainsLocalPoint(
             region, ctx.regionVertices, ctx.regionVertexCount, p0, p1, p2, w1, w2)) {
@@ -1655,7 +1701,9 @@ __global__ void buildSurfaceRegionKeysKernel(
   const uint32_t region = blockIdx.x * blockDim.x + threadIdx.x;
   if (region >= regionCount) return;
   const SurfaceRegionOutput &output = outputs[region];
-  keys[region] = (uint64_t(output.modelIndex) << 32u) | uint64_t(output.sourceTriangleId);
+  keys[region] = output.isDomain != 0u
+      ? UINT64_MAX
+      : ((uint64_t(output.modelIndex) << 32u) | uint64_t(output.sourceTriangleId));
   ids[region] = region;
 }
 
@@ -1980,6 +2028,7 @@ bool finalizeSurfaceIncidence(
   outIncidence.vertexCounts.assign(regionIncidences.size(), 0u);
   outIncidence.vertexOffsets.reset();
   outIncidence.vertexFragments.reset();
+  if (runtimeModelIds.empty()) return true;
 
   std::vector<ModelIncidenceBuffers> modelBuffers(regionIncidences.size());
   cudaUtils::CudaBuffer<uint8_t> scratch;

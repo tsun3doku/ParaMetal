@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <math_constants.h>
 #include <vector>
 
@@ -55,33 +56,31 @@ __device__ inline double4 canonicalBisectorPlane(
   const float4 seedV = (cellA < cellB) ? seedB : seedA;
 
   const double scale = double(grid.scale);
-  const double dx = (double(seedU.x) - double(seedV.x)) * scale;
-  const double dy = (double(seedU.y) - double(seedV.y)) * scale;
-  const double dz = (double(seedU.z) - double(seedV.z)) * scale;
+  // Construct the bisector directly from the double-precision seed
+  // differences. Leaving it unnormalized avoids the square root and
+  // division rounding that can tilt a tangent bisector into the cell.
+  const double dx = double(seedU.x) - double(seedV.x);
+  const double dy = double(seedU.y) - double(seedV.y);
+  const double dz = double(seedU.z) - double(seedV.z);
 
   const double directionSquared = dx * dx + dy * dy + dz * dz;
   if (!isfinite(directionSquared) || !(directionSquared > 0.0)) {
     return make_double4(0.0, 0.0, 0.0, 0.0);
   }
 
-  const double directionLength = sqrt(directionSquared);
-  const double nx = dx / directionLength;
-  const double ny = dy / directionLength;
-  const double nz = dz / directionLength;
-
   const double mx = ((double(seedU.x) + double(seedV.x)) * 0.5 - double(grid.gridMin.x)) * scale;
   const double my = ((double(seedU.y) + double(seedV.y)) * 0.5 - double(grid.gridMin.y)) * scale;
   const double mz = ((double(seedU.z) + double(seedV.z)) * 0.5 - double(grid.gridMin.z)) * scale;
 
-  const double offset = -(mx * nx + my * ny + mz * nz);
+  const double offset = -(mx * dx + my * dy + mz * dz);
 
   if (cellA < cellB) {
-    return make_double4(nx, ny, nz, offset);
+    return make_double4(dx, dy, dz, offset);
   }
-  return make_double4(-nx, -ny, -nz, -offset);
+  return make_double4(-dx, -dy, -dz, -offset);
 }
 
-__device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId, float4 seedPosition, float3 seedCanonical, ConvexCell &cell) {
+__device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId, float4 seedPosition, double3 seedCanonical, ConvexCell &cell) {
   const int3 queryCell = cellIndexOf(make_double3(seedPosition.x, seedPosition.y, seedPosition.z), input.knn.grid);
   double maxVertexDistSq = cell.maximumVertexDistanceSquared(seedCanonical);
   double maxVertexDistance = sqrt(maxVertexDistSq);
@@ -101,14 +100,18 @@ __device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId,
           0.0, nextafter((double(ring) - 1.0) * conservativeCellWidth, 0.0));
       distSq = separation > 0.0 ? nextafter(separation * separation, 0.0) : 0.0;
     }
-    if (distSq > 0.0 && 0.25 * distSq * canonicalScaleSq > maxVertexDistSq) break;
+    if (distSq > 0.0 &&
+        0.25 * distSq * canonicalScaleSq >
+            maxVertexDistSq * (1.0 + 1.0e-6) + 1.0e-12) {
+      break;
+    }
 
     bool bucketChanged = false;
     struct RvdShellVisitor {
       const BaseDeviceInput& input;
       uint32_t cellId;
       float4 seedPosition;
-      float3 seedCanonical;
+      double3 seedCanonical;
       ConvexCell& cell;
       double maxVertexDistance;
       bool& bucketChanged;
@@ -126,11 +129,23 @@ __device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId,
           valid = false;
           return;
         }
+        const double planeLength = sqrt(
+            double(plane.x) * double(plane.x) +
+            double(plane.y) * double(plane.y) +
+            double(plane.z) * double(plane.z));
+        if (!isfinite(planeLength) || !(planeLength > 0.0)) {
+          cell.fail(RVDStatus::NonFiniteGeometry);
+          valid = false;
+          return;
+        }
         const double planeDistance =
-            double(plane.x) * double(seedCanonical.x) +
-            double(plane.y) * double(seedCanonical.y) +
-            double(plane.z) * double(seedCanonical.z) + double(plane.w);
-        if (planeDistance >= maxVertexDistance) return;
+            (double(plane.x) * seedCanonical.x +
+             double(plane.y) * seedCanonical.y +
+             double(plane.z) * seedCanonical.z + double(plane.w)) /
+            planeLength;
+        const double distanceTolerance =
+            1.0e-7 * max(1.0, maxVertexDistance) + 1.0e-10;
+        if (planeDistance > maxVertexDistance + distanceTolerance) return;
         if (uint32_t(cell.planeCount) >= cell.planeCapacity &&
             !cell.compactPlanes()) {
           valid = false;
@@ -156,7 +171,7 @@ __device__ bool addNeighborPlanes(const BaseDeviceInput &input, uint32_t cellId,
   return cell.status == RVDStatus::Success;
 }
 
-__device__ bool buildUnrestrictedCell(const BaseDeviceInput &input, uint32_t cellId, float3 seedCanonical, ConvexCell &cell) {
+__device__ bool buildUnrestrictedCell(const BaseDeviceInput &input, uint32_t cellId, double3 seedCanonical, ConvexCell &cell) {
   if (!cell.initializeDomainBox(input.domainPlanes)) return false;
 
   const float4 seedPosition = input.knn.seeds[cellId];
@@ -231,7 +246,8 @@ __device__ void processBaseCell(
   output.statuses[cellId] = RVDStatus::Success;
 
   const float4 seed = input.knn.seeds[cellId];
-  const float3 seedCanonical = cudaGeometry::canonicalFromWorld(input.grid, make_float3(seed.x, seed.y, seed.z));
+  const double3 seedCanonical = cudaGeometry::canonicalFromWorldDouble(
+      input.grid, make_float3(seed.x, seed.y, seed.z));
 
   if (!buildUnrestrictedCell(input, cellId, seedCanonical, cell)) {
     failWith(RVDStatus::NonFiniteGeometry);
@@ -596,19 +612,41 @@ bool buildCellPlaneOffsets(BaseCellDomain &baseDomain, cudaStream_t stream) {
       "read total base cell planes");
 }
 
-bool prepareBaseDomain(const RVDInput &input, BaseCellDomain &baseDomain) {
+bool prepareBaseDomain(
+    const RVDInput &input,
+    BaseCellDomain &baseDomain) {
   if (!input.seedSpatialIndex || input.seedSpatialIndex->seedCount() == 0 ||
-      !input.seeds || input.seeds->empty() || !input.domainCorners) {
+      !input.seeds || input.seeds->empty() ||
+      !input.domainGeometry || !input.domainGeometry->positions ||
+      input.domainGeometry->positions->empty()) {
     return false;
   }
 
   baseDomain.count = uint32_t(input.seeds->size());
-  baseDomain.domainMin = (*input.domainCorners)[0];
-  baseDomain.domainMax = (*input.domainCorners)[0];
-  for (const glm::vec3 &corner : *input.domainCorners) {
-    baseDomain.domainMin = glm::min(baseDomain.domainMin, corner);
-    baseDomain.domainMax = glm::max(baseDomain.domainMax, corner);
+  glm::vec3 surfaceMin(std::numeric_limits<float>::max());
+  glm::vec3 surfaceMax(-std::numeric_limits<float>::max());
+  for (const glm::vec3 &position : *input.domainGeometry->positions) {
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+        !std::isfinite(position.z)) {
+      return false;
+    }
+    surfaceMin = glm::min(surfaceMin, position);
+    surfaceMax = glm::max(surfaceMax, position);
   }
+  const glm::vec3 surfaceExtent = surfaceMax - surfaceMin;
+  const float surfaceMaxDimension =
+      std::max(surfaceExtent.x, std::max(surfaceExtent.y, surfaceExtent.z));
+  if (!(surfaceMaxDimension > 1e-6f) || !std::isfinite(surfaceMaxDimension)) {
+    std::cerr << "[RVD] invalid domain extent" << std::endl;
+    return false;
+  }
+  const float padding = surfaceMaxDimension * 1.0e-3f;
+  if (!(padding > 0.0f) || !std::isfinite(padding)) {
+    std::cerr << "[RVD] invalid construction padding" << std::endl;
+    return false;
+  }
+  baseDomain.domainMin = surfaceMin - glm::vec3(padding);
+  baseDomain.domainMax = surfaceMax + glm::vec3(padding);
 
   const glm::vec3 domainSize = baseDomain.domainMax - baseDomain.domainMin;
   const float maxDimension = std::max(domainSize.x, std::max(domainSize.y, domainSize.z));

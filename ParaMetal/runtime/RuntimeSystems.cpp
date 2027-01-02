@@ -17,13 +17,12 @@
 #include "render/SceneRenderer.hpp"
 #include "render/CFDOverlayRenderer.hpp"
 #include "render/HeatOverlayRenderer.hpp"
-#include "scene/DomainFaceInteractionController.hpp"
 #include "scene/MarkerInteractionController.hpp"
 #include "scene/NavigationGizmoController.hpp"
 #include "scene/SubselectionInteractionController.hpp"
 #include "simgraph/SimGraphRuntime.hpp"
 #include "vulkan/MemoryAllocator.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 
 #include <algorithm>
@@ -420,10 +419,6 @@ void RuntimeSystems::publishRuntimeEvents(RuntimeNotifier& notifier) {
     }
 
     if (interaction.isInitialized()) {
-        if (auto selection = interaction.domainFaceInteractionController().takePendingSelection()) {
-            notifier.publishBoundaryFaceSelection(
-                static_cast<int>(selection->nodeId), selection->face);
-        }
         if (auto selectedNode = interaction.markerInteractionController().takePendingSelectedNodeId()) {
             notifier.notifyGraphSelectionChanged(NodeGraphNodeId{*selectedNode});
         }
@@ -501,12 +496,6 @@ void RuntimeSystems::startProbePicking(uint32_t targetNodeId, int probeIndex) {
 void RuntimeSystems::cancelProbePicking() {
     if (interaction.isInitialized()) {
         interaction.cancelProbePicking();
-    }
-}
-
-void RuntimeSystems::setBoundaryFaceEditing(int nodeId, bool armed) {
-    if (interaction.isInitialized()) {
-        interaction.setBoundaryFaceEditing(nodeId, armed);
     }
 }
 

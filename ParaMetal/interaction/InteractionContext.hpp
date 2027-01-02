@@ -11,7 +11,6 @@ class NavigationGizmoController;
 class MarkerInteractionController;
 class SubselectionInteractionController;
 class SubselectionPickService;
-class DomainFaceInteractionController;
 class GizmoController;
 class IViewportInteraction;
 
@@ -38,9 +37,6 @@ public:
 
     void setSubselectionPickService(SubselectionPickService* pickService);
 
-    DomainFaceInteractionController& domainFaceInteractionController();
-    const DomainFaceInteractionController& domainFaceInteractionController() const;
-
     GizmoController& gizmoController();
     const GizmoController& gizmoController() const;
 
@@ -59,13 +55,10 @@ public:
     void cancelProbePicking();
     bool isProbePickingActive() const;
 
-    void setBoundaryFaceEditing(int nodeId, bool armed);
-
 private:
     std::unique_ptr<NavigationGizmoController> navigationGizmo;
     std::unique_ptr<MarkerInteractionController> markerInteraction;
     std::unique_ptr<SubselectionInteractionController> subselection;
-    std::unique_ptr<DomainFaceInteractionController> domainFace;
     std::unique_ptr<GizmoController> gizmo;
 
     std::vector<IViewportInteraction*> interactionStack;

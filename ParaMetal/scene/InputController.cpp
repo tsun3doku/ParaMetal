@@ -5,7 +5,7 @@
 #include "interaction/InteractionContext.hpp"
 #include "ModelSelection.hpp"
 #include "render/WindowRuntimeState.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <algorithm>
 

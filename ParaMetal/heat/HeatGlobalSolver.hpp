@@ -51,6 +51,7 @@ public:
     bool configureAdvectionTopology(
         uint32_t faceCount,
         uint32_t boundaryFaceCount,
+        uint32_t inflowTemperatureCount,
         const std::vector<heat::AdvectionFace>& faces,
         const std::vector<heat::AdvectionBoundaryFace>& boundaryFaces,
         const float* deviceFaceFlux,
@@ -59,6 +60,7 @@ public:
 
     bool updateAdvectionStep(
         const float* inflowTemperaturesC,
+        uint32_t inflowTemperatureCount,
         float stepDt);
 
     VkSemaphore getCudaReadySemaphore() const;

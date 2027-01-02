@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <cmath>
 
-constexpr int ProjectVersion = 2;
+constexpr int ProjectVersion = 3;
 constexpr const char* ProjectApp = "ParaMetal";
 
 bool ProjectFile::save(const ProjectState& data, const QString& filePath, QString* outError) {
@@ -102,8 +102,8 @@ bool ProjectFile::load(ProjectState& outData, const QString& filePath, QString* 
         setError(outError, "Project file was not created by ParaMetal.");
         return false;
     }
-    if (root["version"].toInt() > ProjectVersion) {
-        setError(outError, "Project file version is newer than this ParaMetal build supports.");
+    if (root["version"].toInt() != ProjectVersion) {
+        setError(outError, "Project file version is not supported by this ParaMetal build. Recreate or re-save the project with the current version.");
         return false;
     }
 

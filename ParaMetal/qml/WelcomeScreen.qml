@@ -244,8 +244,8 @@ Item {
                                 titleText: qsTr("CFD Example"),
                                 previewSource: "../textures/preview2.png",
                                 spriteSource: "../textures/preview2_sheet.png",
-                                spriteFrameCount: 218,
-                                spriteFrameDuration: 17,
+                                spriteFrameCount: 120,
+                                spriteFrameDuration: 20,
                                 previewFillWidth: true,
                                 templateId: "cfd"
                             },

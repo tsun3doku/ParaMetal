@@ -1,7 +1,9 @@
 #pragma once
 
-#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
+
 #include <glm/glm.hpp>
 
 #include "CFDGpuStructs.hpp"
@@ -24,24 +26,14 @@ struct BoundaryCondition {
     float pressureReference = 0.0f;
 };
 
-using DomainBoundaryConditions =
-    std::array<BoundaryCondition, 6>;
+using DomainBoundaryConditions = std::vector<BoundaryCondition>;
 
-constexpr uint32_t DomainBoundaryCount = 6;
-constexpr uint32_t EmbeddedWallBoundary = 6;
-constexpr uint32_t BoundaryConditionCount = EmbeddedWallBoundary + 1u;
-static_assert(BoundaryConditionCount == 7u);
+inline uint32_t boundaryConditionCount(const DomainBoundaryConditions& domainBcs) {
+    return static_cast<uint32_t>(domainBcs.size() + 1u);
+}
 
-inline glm::vec3 getDomainBoxNormal(uint32_t domainFace) {
-    switch (domainFace) {
-        case 0: return {-1.0f,  0.0f,  0.0f};
-        case 1: return { 1.0f,  0.0f,  0.0f};
-        case 2: return { 0.0f, -1.0f,  0.0f};
-        case 3: return { 0.0f,  1.0f,  0.0f};
-        case 4: return { 0.0f,  0.0f, -1.0f};
-        case 5: return { 0.0f,  0.0f,  1.0f};
-        default: return {0.0f,  0.0f,  0.0f};
-    }
+inline uint32_t embeddedWallBoundaryIndex(const DomainBoundaryConditions& domainBcs) {
+    return static_cast<uint32_t>(domainBcs.size());
 }
 
 inline BoundaryConditionGpu toGpu(const BoundaryCondition& bc) {
@@ -52,37 +44,32 @@ inline BoundaryConditionGpu toGpu(const BoundaryCondition& bc) {
     return g;
 }
 
-inline DomainBoundaryConditions createDefaultDomainBoundaries(const glm::vec3& initialVelocity = glm::vec3(0.0f)) {
-    DomainBoundaryConditions b{};
-    b[0].type = BoundaryType::VelocityInlet;
-    b[0].velocity = initialVelocity;
-    b[1].type = BoundaryType::PressureOutlet;
-    b[2].type = BoundaryType::NoSlipWall;
-    b[3].type = BoundaryType::NoSlipWall;
-    b[4].type = BoundaryType::NoSlipWall;
-    b[5].type = BoundaryType::NoSlipWall;
-    return b;
-}
-
 inline DomainBoundaryConditions fromFlatArrays(
-    const uint32_t domainBoundaryTypes[DomainBoundaryCount],
-    const glm::vec3 domainBoundaryVelocities[DomainBoundaryCount]) {
-    DomainBoundaryConditions b{};
-    for (uint32_t i = 0; i < DomainBoundaryCount; ++i) {
-        b[i].type = static_cast<BoundaryType>(domainBoundaryTypes[i]);
-        b[i].velocity = domainBoundaryVelocities[i];
+    const std::vector<uint32_t>& domainBoundaryTypes,
+    const std::vector<glm::vec3>& domainBoundaryVelocities) {
+    DomainBoundaryConditions conditions;
+    if (domainBoundaryTypes.size() != domainBoundaryVelocities.size()) {
+        return conditions;
     }
-    return b;
+    conditions.reserve(domainBoundaryTypes.size());
+    for (size_t i = 0; i < domainBoundaryTypes.size(); ++i) {
+        BoundaryCondition condition;
+        condition.type = static_cast<BoundaryType>(domainBoundaryTypes[i]);
+        condition.velocity = domainBoundaryVelocities[i];
+        conditions.push_back(condition);
+    }
+    return conditions;
 }
 
-inline std::array<BoundaryConditionGpu, BoundaryConditionCount> toGpuArray(
+inline std::vector<BoundaryConditionGpu> buildGpuConditionTable(
     const DomainBoundaryConditions& domainBcs) {
-    std::array<BoundaryConditionGpu, BoundaryConditionCount> full{};
-    for (size_t i = 0; i < 6; ++i) {
-        full[i] = toGpu(domainBcs[i]);
+    std::vector<BoundaryConditionGpu> table;
+    table.reserve(domainBcs.size() + 1u);
+    for (const BoundaryCondition& condition : domainBcs) {
+        table.push_back(toGpu(condition));
     }
-    full[EmbeddedWallBoundary] = toGpu({BoundaryType::NoSlipWall, glm::vec3(0.0f)});
-    return full;
+    table.push_back(toGpu({BoundaryType::NoSlipWall, glm::vec3(0.0f)}));
+    return table;
 }
 
 } // namespace cfd

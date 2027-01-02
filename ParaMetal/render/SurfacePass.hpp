@@ -8,14 +8,12 @@ class VkFrameGraphRuntime;
 namespace render {
 
 class HeatOverlayRenderer;
-class VoronoiOverlayRenderer;
 
 class SurfacePass : public Pass {
 public:
     SurfacePass(
         VkFrameGraphRuntime& frameGraphRuntime,
         HeatOverlayRenderer& heatOverlayRenderer,
-        VoronoiOverlayRenderer& voronoiOverlayRenderer,
         framegraph::PassId passId,
         uint32_t maxFramesInFlight);
 
@@ -29,7 +27,6 @@ public:
 private:
     VkFrameGraphRuntime& frameGraphRuntime;
     HeatOverlayRenderer& heatOverlayRenderer;
-    VoronoiOverlayRenderer& voronoiOverlayRenderer;
     framegraph::PassId passId{};
     uint32_t maxFramesInFlight = 0;
     bool ready = false;

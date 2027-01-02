@@ -13,7 +13,7 @@
 #include "scene/ModelSelection.hpp"
 #include "scene/SceneController.hpp"
 #include "scene/SubselectionInteractionController.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -178,6 +178,10 @@ void ViewportEditController::setSelectedNodes(
     }
     if (primarySelectedNode == 0 && !selectedNodes.empty()) {
         primarySelectedNode = static_cast<int>(selectedNodes.back().value);
+    }
+    if (selectionOwner == SelectionOwnerType::NodeAction &&
+        primarySelectedNode != static_cast<int>(activeSession.nodeId.value)) {
+        cancelAction();
     }
     selectionDirty = true;
 }

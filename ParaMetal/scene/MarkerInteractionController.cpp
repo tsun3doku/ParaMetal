@@ -4,7 +4,7 @@
 #include "MousePicker.hpp"
 #include "render/WindowRuntimeState.hpp"
 #include "scene/Model.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <algorithm>
 #include <cmath>

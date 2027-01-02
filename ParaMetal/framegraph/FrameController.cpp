@@ -30,6 +30,7 @@ FrameController::FrameController(
     InteractionContext& interaction,
     ModelSelection& modelSelection,
     SubselectionPickService& subselectionPickService,
+    const SceneController& sceneController,
     std::atomic<bool>& isOperating,
     std::atomic<bool>& isShuttingDown)
     : windowState(windowState),
@@ -49,7 +50,8 @@ FrameController::FrameController(
           *scene.materialSystem(),
           sceneRenderer,
           modelSelection,
-          subselectionPickService),
+          subselectionPickService,
+          sceneController),
       vulkanDevice(vulkanDevice),
       frameGraphRuntime(frameGraphRuntime) {
 }

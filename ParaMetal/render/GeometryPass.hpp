@@ -13,6 +13,8 @@ class VkFrameGraphRuntime;
 
 namespace render {
 
+class VoronoiDisplayRenderer;
+
 class GeometryPass : public Pass {
 public:
     GeometryPass(
@@ -22,7 +24,8 @@ public:
         IntrinsicRenderer& intrinsicRenderer,
         UniformBufferManager& ubo,
         uint32_t framesInFlight,
-        framegraph::PassId passId);
+        framegraph::PassId passId,
+        VoronoiDisplayRenderer& voronoiDisplayRenderer);
 
     const char* name() const override;
     bool create() override;
@@ -46,6 +49,7 @@ private:
     ModelRegistry& modelRegistry;
     IntrinsicRenderer& intrinsicRenderer;
     UniformBufferManager& uniformBufferManager;
+    VoronoiDisplayRenderer& voronoiDisplayRenderer;
     uint32_t maxFramesInFlight = 0;
     framegraph::PassId passId{};
 

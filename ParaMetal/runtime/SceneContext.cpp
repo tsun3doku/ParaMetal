@@ -6,7 +6,7 @@
 #include "scene/LightingSystem.hpp"
 #include "scene/MaterialSystem.hpp"
 #include "scene/ModelUploader.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "vulkan/UniformBufferManager.hpp"
 
 SceneContext::SceneContext()
@@ -36,7 +36,7 @@ bool SceneContext::initialize(VulkanCoreContext& core) {
         return false;
     }
     modelUploaderState = std::make_unique<ModelUploader>(core.device(), *allocator, cameraControllerState.getCamera(), *transferCommandPool);
-    modelRegistryState = std::make_unique<ModelRegistry>(*allocator);
+    modelRegistryState = std::make_unique<ModelRegistry>();
 
     initialized = true;
     return true;

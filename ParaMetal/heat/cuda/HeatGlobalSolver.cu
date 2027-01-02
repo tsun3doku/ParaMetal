@@ -294,6 +294,7 @@ public:
     bool configureAdvectionTopology(
         uint32_t inFaceCount,
         uint32_t inBoundaryFaceCount,
+        uint32_t inInflowTemperatureCount,
         const std::vector<heat::AdvectionFace>& faces,
         const std::vector<heat::AdvectionBoundaryFace>& boundaryFaces,
         const float* deviceFaceFlux,
@@ -322,6 +323,7 @@ public:
 
         advectionFaceCount = inFaceCount;
         advectionBoundaryFaceCount = inBoundaryFaceCount;
+        advectionInflowTemperatureCount = inInflowTemperatureCount;
         d_advectionFaceFlux = deviceFaceFlux;
         d_advectionBoundaryFlux = deviceBoundaryFlux;
 
@@ -357,8 +359,12 @@ public:
             !d_advectionTimestep.allocate(1) ||
             !d_advectionMacroDt.allocate(1) ||
             !d_advectionIter.allocate(1) ||
-            !d_inflowTemperatures.allocate(6) ||
             !cudaUtils::cudaCheck(cudaMemsetAsync(d_advectionMacroDt.get(), 0, sizeof(float), solveStream), "zero d_advectionMacroDt")) {
+            disableAdvection();
+            return false;
+        }
+        if (advectionInflowTemperatureCount > 0 &&
+            !d_inflowTemperatures.allocate(advectionInflowTemperatureCount)) {
             disableAdvection();
             return false;
         }
@@ -377,9 +383,18 @@ public:
 
     bool updateAdvectionStep(
         const float* inflowTemperaturesC,
+        uint32_t inflowTemperatureCount,
         float stepDt) {
-        if (inflowTemperaturesC && d_inflowTemperatures.get() &&
-            !d_inflowTemperatures.uploadAsync(inflowTemperaturesC, 6, solveStream)) {
+        if (inflowTemperatureCount != advectionInflowTemperatureCount) {
+            std::cerr << "[HeatGlobalSolver] inflow temperature count mismatch: got "
+                      << inflowTemperatureCount << ", configured "
+                      << advectionInflowTemperatureCount << std::endl;
+            return false;
+        }
+        if (inflowTemperaturesC && advectionInflowTemperatureCount > 0 &&
+            d_inflowTemperatures.get() &&
+            !d_inflowTemperatures.uploadAsync(
+                inflowTemperaturesC, advectionInflowTemperatureCount, solveStream)) {
             std::cerr << "[HeatGlobalSolver] inflow temperature upload failed" << std::endl;
             return false;
         }
@@ -612,6 +627,7 @@ public:
 
         advectionFaceCount = 0;
         advectionBoundaryFaceCount = 0;
+        advectionInflowTemperatureCount = 0;
         d_advectionFaceFlux = nullptr;
         d_advectionBoundaryFlux = nullptr;
 
@@ -765,6 +781,7 @@ private:
         lastSolveRanAdvection = false;
         advectionFaceCount = 0;
         advectionBoundaryFaceCount = 0;
+        advectionInflowTemperatureCount = 0;
         d_advectionFaceFlux = nullptr;
         d_advectionBoundaryFlux = nullptr;
     }
@@ -828,6 +845,7 @@ private:
             bodyComplete = appendKernel(body, b, (void*)heat::globalsolver::advectFineBoundaryKernel, dim3(bfaceBlocks), dim3(heat::globalsolver::BlockSize),
                                         advectionBoundaryFaceCount, d_advectionBoundaryFaces.get(), d_advectionBoundaryFlux,
                                         d_advectionDeltaT.get(), d_cellState.get(), d_inflowTemperatures.get(),
+                                        advectionInflowTemperatureCount,
                                         d_cellInvVolumes.get(), d_advectionTimestep.get()) == cudaSuccess;
         }
         if (bodyComplete) {
@@ -903,6 +921,7 @@ private:
 
     uint32_t advectionFaceCount = 0;
     uint32_t advectionBoundaryFaceCount = 0;
+    uint32_t advectionInflowTemperatureCount = 0;
     const float* d_advectionFaceFlux = nullptr;
     const float* d_advectionBoundaryFlux = nullptr;
     cudaUtils::CudaBuffer<heat::AdvectionFace> d_advectionFaces;
@@ -998,18 +1017,21 @@ float HeatGlobalSolver::getLastSolveMs() const {
 bool HeatGlobalSolver::configureAdvectionTopology(
     uint32_t inFaceCount,
     uint32_t inBoundaryFaceCount,
+    uint32_t inInflowTemperatureCount,
     const std::vector<heat::AdvectionFace>& faces,
     const std::vector<heat::AdvectionBoundaryFace>& boundaryFaces,
     const float* deviceFaceFlux,
     const float* deviceBoundaryFlux,
     const std::vector<float>& cellVolumes) {
     return implementation ? implementation->configureAdvectionTopology(
-        inFaceCount, inBoundaryFaceCount, faces, boundaryFaces,
+        inFaceCount, inBoundaryFaceCount, inInflowTemperatureCount, faces, boundaryFaces,
         deviceFaceFlux, deviceBoundaryFlux, cellVolumes) : false;
 }
 
 bool HeatGlobalSolver::updateAdvectionStep(
     const float* inflowTemperaturesC,
+    uint32_t inflowTemperatureCount,
     float stepDt) {
-    return implementation ? implementation->updateAdvectionStep(inflowTemperaturesC, stepDt) : false;
+    return implementation ? implementation->updateAdvectionStep(
+        inflowTemperaturesC, inflowTemperatureCount, stepDt) : false;
 }

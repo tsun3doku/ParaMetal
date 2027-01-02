@@ -19,10 +19,7 @@ public:
         products = updatedProducts;
     }
 
-    ComputeApplyResult apply(
-        uint64_t socketKey,
-        const VoronoiPackage& package,
-        VoronoiProduct& outProduct);
+    ComputeApplyResult apply(uint64_t socketKey, const VoronoiPackage& package, VoronoiProduct& outProduct);
     bool commitPending(uint64_t socketKey);
     void cancelPending(uint64_t socketKey);
     bool remove(uint64_t socketKey);

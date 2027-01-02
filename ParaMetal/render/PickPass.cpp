@@ -14,7 +14,7 @@
 #include "scene/ModelSelection.hpp"
 #include "scene/PickId.hpp"
 #include "util/file_utils.h"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "vulkan/VulkanImage.hpp"
 

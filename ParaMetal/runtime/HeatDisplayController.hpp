@@ -25,10 +25,10 @@ public:
         bool showFluxVectors = false;
         bool showHeatPalette = false;
         bool showIsocontours = false;
-        bool showDomainBox = false;
         bool showFluidVolume = false;
         float fluidVolumeOpacity = 0.25f;
-        std::array<glm::vec3, 8> globalDomainCorners{};
+        glm::vec3 domainMin{0.0f};
+        glm::vec3 domainMax{0.0f};
         bool hasGlobalDomain = false;
         float fluxVectorScale = 1.0f;
         float isocontourSpacingC = 10.0f;
@@ -68,7 +68,7 @@ public:
         uint64_t displayHash = 0;
 
         bool anyVisible() const {
-            return showHeatOverlay || showFluxVectors || showHeatPalette || showIsocontours || showDomainBox || showFluidVolume || !probePositions.empty();
+            return showHeatOverlay || showFluxVectors || showHeatPalette || showIsocontours || showFluidVolume || !probePositions.empty();
         }
 
         bool isValid() const {
@@ -110,7 +110,6 @@ inline uint64_t buildDisplayHash(const HeatDisplayController::Config& config, ui
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showFluxVectors ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showHeatPalette ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showIsocontours ? 1u : 0u));
-    HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showDomainBox ? 1u : 0u));
     HashBuilder::combinePod(hash, static_cast<uint64_t>(config.showFluidVolume ? 1u : 0u));
     HashBuilder::combinePod(hash, config.fluidVolumeOpacity);
     HashBuilder::combinePod(hash, config.fluxVectorScale);

@@ -24,6 +24,7 @@ void launchInitializeFaceFlux(
     const float4* faceAreaVectors,
     const CFDBoundaryFaceGpu* boundaryFaces,
     const BoundaryConditionGpu* boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* velocity,
     float* faceFlux,
     cudaStream_t stream);

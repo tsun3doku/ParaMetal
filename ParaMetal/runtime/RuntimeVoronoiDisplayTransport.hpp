@@ -4,10 +4,11 @@
 #include "runtime/package/RuntimePackageManager.hpp"
 #include "runtime/RuntimeProductManager.hpp"
 #include "runtime/VoronoiDisplayController.hpp"
-#include "util/GeometryUtils.hpp"
+#include "util/StencilValues.hpp"
 
 #include <iostream>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 class RuntimeVoronoiDisplayTransport {
@@ -83,7 +84,9 @@ private:
         if (!controller || !products || socketKey == 0) {
             return false;
         }
-        if (!package.display.showVoronoi && !package.display.showPoints) {
+        if (!package.display.showDomainVoronoi &&
+            !package.display.showEmbeddedVoronoi &&
+            !package.display.showPoints) {
             return false;
         }
 
@@ -91,72 +94,94 @@ private:
             return false;
         }
         const VoronoiProduct* computeProduct = products->resolve<VoronoiProduct>(package.productHandle);
-        if (!computeProduct) {
-            std::cerr << "[VoronoiDisplayTransport] no computeProduct for socketKey=" << socketKey << std::endl;
+        if (!computeProduct || !computeProduct->isValid()) {
             return false;
         }
-        if (!computeProduct->isValid()) {
-            std::cerr << "[VoronoiDisplayTransport] computeProduct invalid for socketKey=" << socketKey << std::endl;
-            return false;
+        const bool surfaceGeometryAvailable = computeProduct->surfaceVertexCount != 0u &&
+            package.embeddedModelProducts.size() == computeProduct->embeddedSurfaceVertexCounts.size();
+        uint32_t domainRuntimeModelId = 0u;
+        std::vector<uint32_t> embeddedRuntimeModelIds;
+        bool surfaceSourcesValid = surfaceGeometryAvailable &&
+            (package.display.showDomainVoronoi ||
+             package.display.showEmbeddedVoronoi);
+        if (surfaceSourcesValid) {
+            const auto resolveModelId = [&](const ProductHandle& handle) -> uint32_t {
+                if (!products->isCurrent<ModelProduct>(handle)) {
+                    return 0u;
+                }
+                const ModelProduct* sourceProduct =
+                    products->resolve<ModelProduct>(handle);
+                if (!sourceProduct ||
+                    sourceProduct->runtimeModelId == 0u ||
+                    sourceProduct->runtimeModelId > stencil::MaxModelId) {
+                    return 0u;
+                }
+                return sourceProduct->runtimeModelId;
+            };
+
+            domainRuntimeModelId = resolveModelId(package.domainModelProduct);
+            if (domainRuntimeModelId == 0u) {
+                std::cerr << "[VoronoiDisplayTransport] invalid domain source model socketKey="
+                          << socketKey << std::endl;
+                surfaceSourcesValid = false;
+            }
+            embeddedRuntimeModelIds.reserve(package.embeddedModelProducts.size());
+            for (size_t i = 0u; i < package.embeddedModelProducts.size(); ++i) {
+                const uint32_t runtimeModelId =
+                    resolveModelId(package.embeddedModelProducts[i]);
+                if (runtimeModelId == 0u) {
+                    std::cerr << "[VoronoiDisplayTransport] invalid embedded source model socketKey="
+                              << socketKey << " sourceIndex=" << i << std::endl;
+                    surfaceSourcesValid = false;
+                    break;
+                }
+                embeddedRuntimeModelIds.push_back(runtimeModelId);
+            }
         }
 
         outConfig = {};
-        outConfig.showVoronoi = package.display.showVoronoi &&
-            computeProduct->candidateNodeCount != 0 &&
-            computeProduct->seedPositionBuffer != VK_NULL_HANDLE;
-        outConfig.showPoints = package.display.showPoints;
-        outConfig.candidateNodeCount = computeProduct->candidateNodeCount;
+        outConfig.seedCount = computeProduct->deviceSeedCount;
         outConfig.seedPositionBuffer = computeProduct->seedPositionBuffer;
         outConfig.seedPositionBufferOffset = computeProduct->seedPositionBufferOffset;
-        outConfig.pointVertexBuffer = computeProduct->candidatePointVertexBuffer;
-        outConfig.pointVertexBufferOffset = computeProduct->candidatePointVertexBufferOffset;
-        outConfig.candidateNeighborIndicesBuffer = computeProduct->candidateNeighborIndicesBuffer;
-        outConfig.candidateNeighborIndicesBufferOffset = computeProduct->candidateNeighborIndicesBufferOffset;
-        if (outConfig.showVoronoi) {
-            if (package.globalRemeshProducts.size() != package.globalModelProducts.size() ||
-                package.globalRemeshProducts.size() != computeProduct->globalDisplayCandidateBuffers.size()) {
-                std::cerr << "[VoronoiDisplayTransport] display instance mismatch for socketKey=" << socketKey
-                          << " remeshes=" << package.globalRemeshProducts.size()
-                          << " display=" << computeProduct->globalDisplayCandidateBuffers.size() << std::endl;
-                return false;
-            }
-            for (size_t i = 0; i < package.globalRemeshProducts.size(); ++i) {
-                if (!products->isCurrent<RemeshProduct>(package.globalRemeshProducts[i]) ||
-                    !products->isCurrent<ModelProduct>(package.globalModelProducts[i])) {
-                    return false;
-                }
-                const RemeshProduct* remeshProduct = products->resolve<RemeshProduct>(package.globalRemeshProducts[i]);
-                const ModelProduct* modelProduct = products->resolve<ModelProduct>(package.globalModelProducts[i]);
-                if (!remeshProduct || !modelProduct) {
-                    std::cerr << "[VoronoiDisplayTransport] missing remesh/model product for global instance=" << i << std::endl;
-                    return false;
-                }
-
-                outConfig.modelRuntimeIds.push_back(remeshProduct->runtimeModelId);
-                outConfig.candidateBuffers.push_back(computeProduct->globalDisplayCandidateBuffers[i]);
-                outConfig.candidateBufferOffsets.push_back(computeProduct->globalDisplayCandidateBufferOffsets[i]);
-                outConfig.modelBufferViews.push_back({
-                    remeshProduct->supportingHalfedgeView,
-                    remeshProduct->supportingAngleView,
-                    remeshProduct->halfedgeView,
-                    remeshProduct->edgeView,
-                    remeshProduct->triangleView,
-                    remeshProduct->lengthView,
-                    remeshProduct->inputHalfedgeView,
-                    remeshProduct->inputEdgeView,
-                    remeshProduct->inputTriangleView,
-                    remeshProduct->inputLengthView,
-                });
-                outConfig.intrinsicVertexCounts.push_back(remeshProduct->intrinsicVertexCount);
-                outConfig.modelVertexBuffers.push_back(modelProduct->vertexBuffer);
-                outConfig.modelVertexBufferOffsets.push_back(modelProduct->vertexBufferOffset);
-                outConfig.modelIndexBuffers.push_back(modelProduct->indexBuffer);
-                outConfig.modelIndexBufferOffsets.push_back(modelProduct->indexBufferOffset);
-                outConfig.modelIndexCounts.push_back(modelProduct->indexCount);
-                outConfig.modelMatrices.push_back(toMat4(package.globalRemeshLocalToWorld[i]));
-                outConfig.modelCanonicalToWorldScales.push_back(package.canonicalToWorldScale);
-            }
+        outConfig.pointVertexBuffer = computeProduct->pointVertexBuffer;
+        outConfig.pointVertexBufferOffset = computeProduct->pointVertexBufferOffset;
+        if (surfaceSourcesValid) {
+            outConfig.surfaceVertexCount = computeProduct->surfaceVertexCount;
+            outConfig.domainRuntimeModelId = domainRuntimeModelId;
+            outConfig.domainSurfaceVertexCount = computeProduct->domainSurfaceVertexCount;
+            outConfig.embeddedSurfaceVertexCounts = computeProduct->embeddedSurfaceVertexCounts;
+            outConfig.embeddedRuntimeModelIds = std::move(embeddedRuntimeModelIds);
+            outConfig.surfaceVertexBuffer = computeProduct->surfaceVertexBuffer;
+            outConfig.surfaceVertexBufferOffset = computeProduct->surfaceVertexBufferOffset;
+            outConfig.cellNeighborOffsetsBuffer = computeProduct->cellNeighborOffsetsBuffer;
+            outConfig.cellNeighborOffsetsBufferOffset = computeProduct->cellNeighborOffsetsBufferOffset;
+            outConfig.cellNeighborsBuffer = computeProduct->cellNeighborsBuffer;
+            outConfig.cellNeighborsBufferOffset = computeProduct->cellNeighborsBufferOffset;
         }
+        outConfig.canonicalToWorldScale = package.canonicalToWorldScale;
+        const bool surfaceBuffersValid =
+            surfaceSourcesValid &&
+            outConfig.surfaceVertexBuffer != VK_NULL_HANDLE &&
+            outConfig.seedPositionBuffer != VK_NULL_HANDLE &&
+            outConfig.cellNeighborOffsetsBuffer != VK_NULL_HANDLE &&
+            outConfig.cellNeighborsBuffer != VK_NULL_HANDLE;
+        uint64_t embeddedVertexCount = 0u;
+        for (uint32_t count : outConfig.embeddedSurfaceVertexCounts) {
+            embeddedVertexCount += uint64_t(count);
+        }
+        outConfig.showDomainVoronoi = package.display.showDomainVoronoi &&
+            surfaceBuffersValid &&
+            outConfig.domainSurfaceVertexCount != 0u;
+        outConfig.showEmbeddedVoronoi = package.display.showEmbeddedVoronoi &&
+            surfaceBuffersValid &&
+            embeddedVertexCount != 0u;
+        outConfig.showPoints = package.display.showPoints &&
+            outConfig.seedCount != 0u &&
+            outConfig.pointVertexBuffer != VK_NULL_HANDLE;
+        if (!outConfig.anyVisible()) {
+            return false;
+        }
+
         outConfig.displayHash = buildDisplayHash(outConfig, computeProduct->hashes.display);
         HashBuilder::combine(outConfig.displayHash, package.productHandle.publicationId);
         return true;

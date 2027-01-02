@@ -4,7 +4,7 @@
 #include "vulkan/CommandBufferManager.hpp"
 #include "vulkan/MemoryAllocator.hpp"
 #include "Model.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "vulkan/VulkanDevice.hpp"
 
 #include <memory>

@@ -2,7 +2,6 @@
 
 #include "nodegraph/NodeGraphUtils.hpp"
 #include "nodegraph/NodeGraphRegistry.hpp"
-#include "nodegraph/NodeBoundaryConditions.hpp"
 #include "nodegraph/NodeHeatMaterialPresets.hpp"
 #include "nodegraph/NodeHeatModelParams.hpp"
 #include "nodegraph/NodeParamUtils.hpp"
@@ -129,7 +128,6 @@ void NodeGraphUiModel::replaceGraphState(const NodeGraphState& state) {
     selectedId = 0;
     revision = UINT64_MAX;
     refresh();
-    syncBoundaryFaceEditing(true);
     emit graphResetApplied();
     emit selectionRequested(runtimeSelectionIds(), selectedId);
 }
@@ -255,7 +253,6 @@ void NodeGraphUiModel::refresh() {
     if (std::find(selectedIds.begin(), selectedIds.end(), static_cast<uint32_t>(selectedId)) == selectedIds.end()) {
         selectedId = selectedIds.empty() ? 0 : static_cast<int>(selectedIds.back());
     }
-    syncBoundaryFaceEditing(false);
     emit edgesChanged();
 }
 
@@ -299,15 +296,6 @@ void NodeGraphUiModel::cancelProbePicking() {
         QGuiApplication::restoreOverrideCursor();
     }
     emit probePickingRequested(0, 0);
-}
-
-void NodeGraphUiModel::setBoundaryFaceSelectionActive(bool active) {
-    if (boundaryEditingNode <= 0 || boundaryFaceSelectionActive == active) {
-        return;
-    }
-    boundaryFaceSelectionActive = active;
-    emit boundaryFaceSelectionActiveChanged();
-    emit boundaryFaceEditingRequested(boundaryEditingNode, active);
 }
 
 void NodeGraphUiModel::triggerNodeAction(int nodeId, int actionId) {
@@ -536,10 +524,13 @@ QString NodeGraphUiModel::nodeDescription(int nodeId) const {
     }
     const QString typeId = QString::fromStdString(node->typeId);
     if (typeId == QStringLiteral("model")) return QStringLiteral("Choose a 3D model");
+    if (typeId == QStringLiteral("box")) return QStringLiteral("Generate a closed box mesh");
+    if (typeId == QStringLiteral("sphere")) return QStringLiteral("Generate a closed sphere mesh");
     if (typeId == QStringLiteral("transform")) return QStringLiteral("Adjust placement, orientation and scale of a 3D model");
     if (typeId == QStringLiteral("group")) return QStringLiteral("Target source groups and write grouped mesh selections");
     if (typeId == QStringLiteral("remesh")) return QStringLiteral("Intrinsically remesh an underlying 3D model while preserving its shape");
-    if (typeId == QStringLiteral("voronoi")) return QStringLiteral("Generate a volumetric Voronoi domain");
+    if (typeId == QStringLiteral("voronoi")) return QStringLiteral("Generate a volumetric Voronoi domain from remesh, point, and domain inputs");
+    if (typeId == QStringLiteral("boundary_conditions")) return QStringLiteral("Assign flow and thermal boundary conditions to a target group");
     if (typeId == QStringLiteral("heat_model")) return QStringLiteral("Assign thermal properties and boundary conditions to a 3D model");
     if (typeId == QStringLiteral("heat_solve")) return QStringLiteral("Simulate the transient transfer of heat between 3D geometry");
     if (typeId == QStringLiteral("serial_temperature")) return QStringLiteral("Read a live Celsius value from a serial temperature sensor");
@@ -779,30 +770,10 @@ void NodeGraphUiModel::notifySelectionChanged(bool requestRuntimeSelection) {
     if (m_probePickingActive && selectedId <= 0) {
         cancelProbePicking();
     }
-    syncBoundaryFaceEditing(false);
     if (!nodes.empty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(nodes.size()) - 1, 0), {SelectedRole});
     }
     if (requestRuntimeSelection) {
         emit selectionRequested(runtimeSelectionIds(), selectedId);
     }
-}
-
-void NodeGraphUiModel::syncBoundaryFaceEditing(bool force) {
-    const NodeGraphNode* selected = selectedId > 0
-        ? graphState.node(NodeGraphNodeId{static_cast<uint32_t>(selectedId)}) : nullptr;
-    const int targetNode =
-        (selected && selected->typeId == nodegraphtypes::BoundaryConditions) ? selectedId : 0;
-
-    if (!force && targetNode == boundaryEditingNode) {
-        return;
-    }
-    boundaryEditingNode = targetNode;
-
-    const bool active = targetNode > 0;
-    if (boundaryFaceSelectionActive != active) {
-        boundaryFaceSelectionActive = active;
-        emit boundaryFaceSelectionActiveChanged();
-    }
-    emit boundaryFaceEditingRequested(targetNode, active);
 }

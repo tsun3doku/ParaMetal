@@ -1,9 +1,11 @@
 #include "NodeGraphModules.hpp"
 
 #include "NodeBoundaryConditions.hpp"
+#include "NodeBox.hpp"
 #include "NodeCFD.hpp"
 #include "NodeFluid.hpp"
 #include "NodeGroup.hpp"
+#include "NodeSphere.hpp"
 #include "NodeHeatModel.hpp"
 #include "NodeHeatProbe.hpp"
 #include "NodeHeatSolve.hpp"
@@ -48,6 +50,8 @@ struct NodeModule {
 
 static const NodeModule modules[] = {
     {nodegraphtypes::Model, &buildModelDefinition, &createModelKernel},
+    {nodegraphtypes::Box, &buildBoxDefinition, &createBoxKernel},
+    {nodegraphtypes::Sphere, &buildSphereDefinition, &createSphereKernel},
     {nodegraphtypes::Transform, &buildTransformDefinition, &createTransformKernel},
     {nodegraphtypes::Group, &buildGroupDefinition, &createGroupKernel},
     {nodegraphtypes::Remesh, &buildRemeshDefinition, &createRemeshKernel},

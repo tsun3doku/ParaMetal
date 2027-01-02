@@ -17,8 +17,6 @@ void runtimepackage::CoordinatePass::run(RemeshPackage& package, units::LengthUn
 void runtimepackage::CoordinatePass::run(PointPackage& package, units::LengthUnit worldUnit) const {
     const float factor = units::canonicalToWorldScale(worldUnit);
     scalePositions(package.positions, factor);
-    package.domainMinimum *= factor;
-    package.domainMaximum *= factor;
     scaleTranslation(package.localToWorld, factor);
 }
 

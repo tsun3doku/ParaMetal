@@ -1,7 +1,8 @@
 #pragma once
 
-#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace heat {
 
@@ -20,32 +21,31 @@ struct BoundaryCondition {
     float inflowTemperatureC = 20.0f;
 };
 
-using DomainBoundaryConditions = std::array<BoundaryCondition, 6>;
+using DomainBoundaryConditions = std::vector<BoundaryCondition>;
 
 inline DomainBoundaryConditions createDefaultDomainBoundaries(float ambientTempC = 20.0f) {
-    DomainBoundaryConditions b{};
-    for (size_t i = 0; i < 6; ++i) {
-        b[i].type = BoundaryType::Adiabatic;
-        b[i].temperatureC = ambientTempC;
-        b[i].heatFlux = 0.0f;
-        b[i].htc = 0.0f;
-    }
+    DomainBoundaryConditions b(1);
+    b[0].type = BoundaryType::Adiabatic;
+    b[0].temperatureC = ambientTempC;
+    b[0].heatFlux = 0.0f;
+    b[0].htc = 0.0f;
     return b;
 }
 
 inline DomainBoundaryConditions fromFlatArrays(
-    const uint32_t types[6],
-    const float temperaturesC[6],
-    const float heatFluxes[6],
-    const float heatTransferCoefficients[6],
-    const float inflowTemperaturesC[6]) {
-    DomainBoundaryConditions b{};
-    for (size_t i = 0; i < 6; ++i) {
+    const std::vector<uint32_t>& types,
+    const std::vector<float>& temperaturesC,
+    const std::vector<float>& heatFluxes,
+    const std::vector<float>& heatTransferCoefficients,
+    const std::vector<float>& inflowTemperaturesC) {
+    const size_t count = types.size();
+    DomainBoundaryConditions b(count);
+    for (size_t i = 0; i < count; ++i) {
         b[i].type = static_cast<BoundaryType>(types[i]);
-        b[i].temperatureC = temperaturesC[i];
-        b[i].heatFlux = heatFluxes[i];
-        b[i].htc = heatTransferCoefficients[i];
-        b[i].inflowTemperatureC = inflowTemperaturesC[i];
+        if (i < temperaturesC.size()) b[i].temperatureC = temperaturesC[i];
+        if (i < heatFluxes.size()) b[i].heatFlux = heatFluxes[i];
+        if (i < heatTransferCoefficients.size()) b[i].htc = heatTransferCoefficients[i];
+        if (i < inflowTemperaturesC.size()) b[i].inflowTemperatureC = inflowTemperaturesC[i];
     }
     return b;
 }

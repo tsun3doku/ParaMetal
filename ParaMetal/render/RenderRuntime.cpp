@@ -16,7 +16,7 @@
 #include "scene/ModelSelection.hpp"
 #include "scene/SubselectionPickService.hpp"
 #include "RenderConfig.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "SceneRenderer.hpp"
 #include "app/ViewportTarget.hpp"
 #include "vulkan/UniformBufferManager.hpp"
@@ -120,7 +120,10 @@ bool RenderRuntime::initializeBase(VkFormat swapChainFormat, VkExtent2D extent, 
     return true;
 }
 
-bool RenderRuntime::initializeFrameController(SceneContext& scene, InteractionContext& interaction) {
+bool RenderRuntime::initializeFrameController(
+    SceneContext& scene,
+    InteractionContext& interaction,
+    const SceneController& sceneController) {
     if (!modelSelection || !wireframeRenderer || !frameGraph || !frameGraphRuntime || !sceneRenderer) {
         return false;
     }
@@ -143,6 +146,7 @@ bool RenderRuntime::initializeFrameController(SceneContext& scene, InteractionCo
         interaction,
         *modelSelection,
         *subselectionPickService,
+        sceneController,
         isOperating,
         isShuttingDown);
 

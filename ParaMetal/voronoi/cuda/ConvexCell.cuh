@@ -669,13 +669,15 @@ __device__ inline double determinant3Double(double3 a, double3 b, double3 c) {
            c.x * (a.y * b.z - a.z * b.y);
 }
 
+template <typename SeedT>
 __device__ inline double4 integrateCell(
     ConvexCell& cell,
-    float3 seedF3,
+    SeedT seedInput,
     int basePlaneCount = -1,
     double sign = 1.0)
 {
-    const double3 seed = make_double3(seedF3.x, seedF3.y, seedF3.z);
+    const double3 seed = make_double3(
+        double(seedInput.x), double(seedInput.y), double(seedInput.z));
     double4 bary = make_double4(0.0, 0.0, 0.0, 0.0);
 
     if (cell.status != RVDStatus::Success) return bary;

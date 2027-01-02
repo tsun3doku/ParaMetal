@@ -115,6 +115,7 @@ __global__ void compatibleRateRhsKernel(
     const uint32_t* __restrict__ incidenceFaces,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* __restrict__ residual,
     const float* __restrict__ cellVolumes,
     float* __restrict__ rhs,
@@ -163,7 +164,7 @@ __global__ void compatibleRateRhsKernel(
 
         const CFDBoundaryFaceGpu& boundary = boundaryFaces[faceIndex - faceCount];
         const uint32_t conditionIndex = boundary.boundaryCondition;
-        if (conditionIndex >= BoundaryConditionCount) {
+        if (conditionIndex >= boundaryConditionCount) {
             atomicOr(error, ErrorInvalidBoundary);
             continue;
         }
@@ -207,6 +208,7 @@ __global__ void compatibleRateFaceFluxKernel(
     const float4* __restrict__ faceAreaVectors,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* __restrict__ projectedResidual,
     float* __restrict__ faceFluxRate,
     uint32_t* __restrict__ error) {
@@ -236,7 +238,7 @@ __global__ void compatibleRateFaceFluxKernel(
     const uint32_t face = faceCount + boundaryIndex;
     const CFDBoundaryFaceGpu& boundary = boundaryFaces[boundaryIndex];
     const uint32_t conditionIndex = boundary.boundaryCondition;
-    if (conditionIndex >= BoundaryConditionCount) {
+    if (conditionIndex >= boundaryConditionCount) {
         atomicOr(error, ErrorInvalidBoundary);
         faceFluxRate[face] = 0.0f;
         return;
@@ -343,7 +345,8 @@ bool CFDSolver::buildVelocityFaceFlux(
     cudaStream_t stream) {
     if (runtime == nullptr || velocity == nullptr || faceFlux == nullptr ||
         momentum.error.get() == nullptr ||
-        boundaryConditionGpu.size() < BoundaryConditionCount) {
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
+        boundaryConditionCount() == 0u) {
         return false;
     }
     const uint32_t faceCount = runtime->flowFaceCount();
@@ -357,6 +360,7 @@ bool CFDSolver::buildVelocityFaceFlux(
         totalFaceBlocks, projection::BlockSize, 0u, stream>>>(
         faceCount, boundaryFaceCount, runtime->faceCellsCuda(), runtime->faceAreaVectorsCuda(),
         runtime->boundaryFacesCuda(), boundaryConditionGpu.get(),
+        boundaryConditionCount(),
         velocity, faceFlux, momentum.error.get());
     return cudaUtils::cudaCheck(
         cudaGetLastError(), "launch velocity face flux");
@@ -373,7 +377,8 @@ bool CFDSolver::prepareCompatibleVelocityProjection(
         pressure.componentRhsAbsSum.get() == nullptr ||
         pressure.componentHasOutlet.get() == nullptr ||
         momentum.error.get() == nullptr || !pressure.amg.valid() ||
-        boundaryConditionGpu.size() < BoundaryConditionCount) {
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
+        boundaryConditionCount() == 0u) {
         return false;
     }
     const uint32_t cellCount = runtime->getFluidNodeCount();
@@ -407,6 +412,7 @@ bool CFDSolver::prepareCompatibleVelocityProjection(
         pressure.factorOutletAreas.get(),
         runtime->incidenceOffsetsCuda(), runtime->incidenceFacesCuda(),
         runtime->boundaryFacesCuda(), boundaryConditionGpu.get(),
+        boundaryConditionCount(),
         velocity, runtime->cellVolumesCuda(),
         pressure.b.get(), pressure.error.get());
 
@@ -462,7 +468,8 @@ bool CFDSolver::finishCompatibleVelocityProjection(
         pressure.successFlag.get() == nullptr ||
         pressure.error.get() == nullptr || pressure.x.get() == nullptr ||
         momentum.error.get() == nullptr ||
-        boundaryConditionGpu.size() < BoundaryConditionCount) {
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
+        boundaryConditionCount() == 0u) {
         return false;
     }
     const uint32_t cellCount = runtime->getFluidNodeCount();
@@ -488,6 +495,7 @@ bool CFDSolver::finishCompatibleVelocityProjection(
         totalFaceBlocks, projection::BlockSize, 0u, stream>>>(
         faceCount, boundaryFaceCount, runtime->faceCellsCuda(), runtime->faceAreaVectorsCuda(),
         runtime->boundaryFacesCuda(), boundaryConditionGpu.get(),
+        boundaryConditionCount(),
         velocity, faceFlux, pressure.error.get());
     projection::validateMomentumRateKernel<<<
         cellBlocks, projection::BlockSize, 0u, stream>>>(

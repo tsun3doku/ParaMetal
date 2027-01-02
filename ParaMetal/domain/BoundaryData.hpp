@@ -2,7 +2,10 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
+
 #include <glm/glm.hpp>
+#include "nodegraph/NodeGraphCoreTypes.hpp"
 
 //                                                      [ Invariant:
 //                                                        - Payloads are node graph authored data
@@ -35,5 +38,10 @@ struct BoundaryData {
         float inflowTemperatureC = 20.0f;
     };
 
-    std::array<Face, 6> faces{};
+    struct Assignment {
+        NodeDataHandle groupHandle{};
+        Face condition{};
+    };
+
+    std::vector<Assignment> assignments;
 };

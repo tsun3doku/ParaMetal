@@ -8,7 +8,7 @@
 #include "framegraph/FrameGraphResources.hpp"
 #include "scene/IBLSystem.hpp"
 #include "vulkan/CommandBufferManager.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "SceneRenderer.hpp"
 #include "vulkan/UniformBufferManager.hpp"
 #include "framegraph/VkFrameGraphRuntime.hpp"
@@ -24,7 +24,7 @@
 #include "HeatOverlayRenderer.hpp"
 #include "CFDOverlayRenderer.hpp"
 #include "renderers/SimVolumeRenderer.hpp"
-#include "VoronoiOverlayRenderer.hpp"
+#include "VoronoiDisplayRenderer.hpp"
 #include "renderers/IntrinsicRenderer.hpp"
 #include "renderers/GizmoRenderer.hpp"
 #include "renderers/NavigationGizmoRenderer.hpp"
@@ -110,6 +110,16 @@ bool SceneRenderer::initializePasses() {
     }
     intrinsicRenderer->setModelRegistry(&modelRegistry);
 
+    voronoiDisplayRenderer = std::make_unique<render::VoronoiDisplayRenderer>(
+        vulkanDevice,
+        memoryAllocator,
+        uniformBufferManager,
+        renderCommandPool);
+    if (!voronoiDisplayRenderer) {
+        std::cerr << "[SceneRenderer] Failed to create Voronoi renderer" << std::endl;
+        return false;
+    }
+
     auto geometry = std::make_unique<render::GeometryPass>(
         vulkanDevice,
         frameGraphRuntime,
@@ -117,7 +127,8 @@ bool SceneRenderer::initializePasses() {
         *intrinsicRenderer,
         uniformBufferManager,
         maxFramesInFlight,
-        geometryPassId);
+        geometryPassId,
+        *voronoiDisplayRenderer);
     geometryPass = geometry.get();
     addPass(std::move(geometry));
 
@@ -127,11 +138,6 @@ bool SceneRenderer::initializePasses() {
         uniformBufferManager,
         renderCommandPool);
     cfdOverlayRenderer = std::make_unique<render::CFDOverlayRenderer>(
-        vulkanDevice,
-        memoryAllocator,
-        uniformBufferManager,
-        renderCommandPool);
-    voronoiOverlayRenderer = std::make_unique<render::VoronoiOverlayRenderer>(
         vulkanDevice,
         memoryAllocator,
         uniformBufferManager,
@@ -154,7 +160,7 @@ bool SceneRenderer::initializePasses() {
         renderCommandPool,
         frameGraphRuntime.getRenderPass(),
         framegraph::toIndex(overlayPassId));
-    if (!heatOverlayRenderer || !cfdOverlayRenderer || !voronoiOverlayRenderer || !intrinsicRenderer || !gizmoRenderer ||
+    if (!heatOverlayRenderer || !cfdOverlayRenderer || !voronoiDisplayRenderer || !intrinsicRenderer || !gizmoRenderer ||
         !screenTextRenderer || !screenTextRenderer->isReady() ||
         !navigationGizmoRenderer || !navigationGizmoRenderer->isReady()) {
         std::cerr << "[SceneRenderer] Failed to create surface visualization renderers" << std::endl;
@@ -165,7 +171,6 @@ bool SceneRenderer::initializePasses() {
     auto surface = std::make_unique<render::SurfacePass>(
         frameGraphRuntime,
         *heatOverlayRenderer,
-        *voronoiOverlayRenderer,
         surfacePassId,
         maxFramesInFlight);
     surfacePass = surface.get();
@@ -205,7 +210,7 @@ bool SceneRenderer::initializePasses() {
         *geometryPass,
         *heatOverlayRenderer,
         *cfdOverlayRenderer,
-        *voronoiOverlayRenderer,
+        *voronoiDisplayRenderer,
         *intrinsicRenderer,
         *gizmoRenderer,
         *screenTextRenderer,
@@ -308,6 +313,9 @@ void SceneRenderer::recordPasses(
     const render::RenderFlags& flags,
     VkQueryPool passTimingQueryPool,
     uint32_t passTimingQueryBase) {
+    renderServices.excludedRuntimeModelIds = voronoiDisplayRenderer
+        ? &voronoiDisplayRenderer->suppressedRuntimeModelIds()
+        : nullptr;
     for (size_t passIndex = 0; passIndex < orderedPasses.size(); ++passIndex) {
         render::Pass* pass = orderedPasses[passIndex];
         if (passIndex > 0) {
@@ -385,8 +393,8 @@ render::PointOverlayRenderer* SceneRenderer::getPointOverlayRenderer() const {
     return overlayPass ? overlayPass->getPointOverlayRenderer() : nullptr;
 }
 
-render::VoronoiOverlayRenderer* SceneRenderer::getVoronoiOverlayRenderer() const {
-    return voronoiOverlayRenderer.get();
+render::VoronoiDisplayRenderer* SceneRenderer::getVoronoiDisplayRenderer() const {
+    return voronoiDisplayRenderer.get();
 }
 
 render::SimVolumeRenderer* SceneRenderer::getHeatVolumeRenderer() const {
@@ -748,7 +756,7 @@ void SceneRenderer::cleanup() {
     blendPass = nullptr;
     heatOverlayRenderer.reset();
     cfdOverlayRenderer.reset();
-    voronoiOverlayRenderer.reset();
+    voronoiDisplayRenderer.reset();
     intrinsicRenderer.reset();
     if (gizmoRenderer) {
         gizmoRenderer->cleanup();

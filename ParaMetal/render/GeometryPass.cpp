@@ -8,8 +8,9 @@
 #include "framegraph/FrameGraphPasses.hpp"
 #include "framegraph/VkFrameGraphRuntime.hpp"
 #include "renderers/IntrinsicRenderer.hpp"
+#include "VoronoiDisplayRenderer.hpp"
 #include "scene/Model.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "util/Structs.hpp"
 #include "vulkan/UniformBufferManager.hpp"
 #include "vulkan/VulkanImage.hpp"
@@ -23,12 +24,14 @@ GeometryPass::GeometryPass(
     IntrinsicRenderer& intrinsic,
     UniformBufferManager& ubo,
     uint32_t framesInFlight,
-    framegraph::PassId passId)
+    framegraph::PassId passId,
+    VoronoiDisplayRenderer& voronoiDisplay)
     : vulkanDevice(device),
       frameGraphRuntime(runtime),
       modelRegistry(resources),
       intrinsicRenderer(intrinsic),
       uniformBufferManager(ubo),
+      voronoiDisplayRenderer(voronoiDisplay),
       maxFramesInFlight(framesInFlight),
       passId(passId) {
 }
@@ -67,6 +70,13 @@ bool GeometryPass::create() {
         destroy();
         return false;
     }
+    if (!voronoiDisplayRenderer.initializeSurface(
+            frameGraphRuntime.getRenderPass(),
+            framegraph::toIndex(passId),
+            maxFramesInFlight)) {
+        destroy();
+        return false;
+    }
     ready = true;
     return true;
 }
@@ -94,7 +104,13 @@ void GeometryPass::record(const FrameContext& context, const SceneView& view, co
     VkPipeline currentPipeline = (flags.wireframeMode == 1) ? stencilOnlyPipeline : geometryPipeline;
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, currentPipeline);
 
+    const std::unordered_set<uint32_t>* excludedRuntimeModelIds =
+        services.excludedRuntimeModelIds;
     for (uint32_t modelId : rm.getRenderableModelIds()) {
+        if (excludedRuntimeModelIds &&
+            excludedRuntimeModelIds->find(modelId) != excludedRuntimeModelIds->end()) {
+            continue;
+        }
         VkBuffer vertexBuffer = VK_NULL_HANDLE;
         VkDeviceSize vertexOffset = 0;
         VkBuffer indexBuffer = VK_NULL_HANDLE;
@@ -127,8 +143,9 @@ void GeometryPass::record(const FrameContext& context, const SceneView& view, co
     if (flags.wireframeMode != 1) {
         intrinsicRenderer.renderGeometry(
             commandBuffer, frameIndex, flags.wireframeMode,
-            services.modelSelection);
+            services.modelSelection, excludedRuntimeModelIds);
     }
+    voronoiDisplayRenderer.renderSurface(commandBuffer, frameIndex);
 }
 
 void GeometryPass::destroy() {

@@ -3,9 +3,10 @@
 #include "vulkan/UniformBufferManager.hpp"
 #include "vulkan/MemoryAllocator.hpp"
 #include "vulkan/VulkanBuffer.hpp"
-#include "scene/Model.hpp"
-#include "util/Structs.hpp"
 #include "vulkan/VulkanImage.hpp"
+#include "voronoi/VoronoiGpuStructs.hpp"
+#include "util/Structs.hpp"
+#include "util/StencilValues.hpp"
 #include "util/file_utils.h"
 
 #include <array>
@@ -204,7 +205,7 @@ bool VoronoiRenderer::createWireframeTexture() {
     return true;
 }
 
-void VoronoiRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight) {
+bool VoronoiRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight) {
     if (initialized) {
         cleanup();
     }
@@ -214,135 +215,34 @@ void VoronoiRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, uint
         !createDescriptorPool(maxFramesInFlight) ||
         !createPipeline(renderPass, subpass)) {
         cleanup();
-        return;
+        return false;
     }
     
     initialized = true;
+    return true;
 }
 
 bool VoronoiRenderer::createDescriptorSetLayout() {
-    // Binding 0: UBO 
-    VkDescriptorSetLayoutBinding uboLayoutBinding{};
-    uboLayoutBinding.binding = 0;
-    uboLayoutBinding.descriptorCount = 1;
-    uboLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    uboLayoutBinding.pImmutableSamplers = nullptr;
-    uboLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    // Binding 2: Seed positions 
-    VkDescriptorSetLayoutBinding seedLayoutBinding{};
-    seedLayoutBinding.binding = 2;
-    seedLayoutBinding.descriptorCount = 1;
-    seedLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    seedLayoutBinding.pImmutableSamplers = nullptr;
-    seedLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    
-    // Binding 4: Voronoi neighbors 
-    VkDescriptorSetLayoutBinding neighborLayoutBinding{};
-    neighborLayoutBinding.binding = 4;
-    neighborLayoutBinding.descriptorCount = 1;
-    neighborLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    neighborLayoutBinding.pImmutableSamplers = nullptr;
-    neighborLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding candidateLayoutBinding{};
-    candidateLayoutBinding.binding = 16;
-    candidateLayoutBinding.descriptorCount = 1;
-    candidateLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    candidateLayoutBinding.pImmutableSamplers = nullptr;
-    candidateLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    // Supporting halfedge buffers for intrinsic walk
-    VkDescriptorSetLayoutBinding supportingLayoutBinding{};
-    supportingLayoutBinding.binding = 6;
-    supportingLayoutBinding.descriptorCount = 1;
-    supportingLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    supportingLayoutBinding.pImmutableSamplers = nullptr;
-    supportingLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding supportingAngleLayoutBinding{};
-    supportingAngleLayoutBinding.binding = 7;
-    supportingAngleLayoutBinding.descriptorCount = 1;
-    supportingAngleLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    supportingAngleLayoutBinding.pImmutableSamplers = nullptr;
-    supportingAngleLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding halfedgeLayoutBinding{};
-    halfedgeLayoutBinding.binding = 8;
-    halfedgeLayoutBinding.descriptorCount = 1;
-    halfedgeLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    halfedgeLayoutBinding.pImmutableSamplers = nullptr;
-    halfedgeLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding edgeLayoutBinding{};
-    edgeLayoutBinding.binding = 9;
-    edgeLayoutBinding.descriptorCount = 1;
-    edgeLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    edgeLayoutBinding.pImmutableSamplers = nullptr;
-    edgeLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding triLayoutBinding{};
-    triLayoutBinding.binding = 10;
-    triLayoutBinding.descriptorCount = 1;
-    triLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    triLayoutBinding.pImmutableSamplers = nullptr;
-    triLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding lengthLayoutBinding{};
-    lengthLayoutBinding.binding = 11;
-    lengthLayoutBinding.descriptorCount = 1;
-    lengthLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    lengthLayoutBinding.pImmutableSamplers = nullptr;
-    lengthLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding inputHalfedgeLayoutBinding{};
-    inputHalfedgeLayoutBinding.binding = 12;
-    inputHalfedgeLayoutBinding.descriptorCount = 1;
-    inputHalfedgeLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    inputHalfedgeLayoutBinding.pImmutableSamplers = nullptr;
-    inputHalfedgeLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding inputEdgeLayoutBinding{};
-    inputEdgeLayoutBinding.binding = 13;
-    inputEdgeLayoutBinding.descriptorCount = 1;
-    inputEdgeLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    inputEdgeLayoutBinding.pImmutableSamplers = nullptr;
-    inputEdgeLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding inputTriangleLayoutBinding{};
-    inputTriangleLayoutBinding.binding = 14;
-    inputTriangleLayoutBinding.descriptorCount = 1;
-    inputTriangleLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    inputTriangleLayoutBinding.pImmutableSamplers = nullptr;
-    inputTriangleLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding inputLengthLayoutBinding{};
-    inputLengthLayoutBinding.binding = 15;
-    inputLengthLayoutBinding.descriptorCount = 1;
-    inputLengthLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    inputLengthLayoutBinding.pImmutableSamplers = nullptr;
-    inputLengthLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutBinding wireframeBinding{};
-    wireframeBinding.binding = 17;
-    wireframeBinding.descriptorCount = 1;
-    wireframeBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    wireframeBinding.pImmutableSamplers = nullptr;
-    wireframeBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    std::array<VkDescriptorSetLayoutBinding, 15> bindings = {
-        uboLayoutBinding, seedLayoutBinding, neighborLayoutBinding,
-        supportingLayoutBinding, supportingAngleLayoutBinding, halfedgeLayoutBinding, edgeLayoutBinding, triLayoutBinding, lengthLayoutBinding,
-        inputHalfedgeLayoutBinding, inputEdgeLayoutBinding, inputTriangleLayoutBinding, inputLengthLayoutBinding,
-        candidateLayoutBinding,
-        wireframeBinding
-    };
+    std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
+    for (uint32_t i = 0; i < bindings.size(); ++i) {
+        bindings[i].binding = i;
+        bindings[i].descriptorCount = 1;
+        bindings[i].pImmutableSamplers = nullptr;
+        bindings[i].stageFlags = i == 0u
+            ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+            : VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
     layoutInfo.pBindings = bindings.data();
-    
+
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &layoutInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS) {
         std::cerr << "VoronoiRenderer: Failed to create descriptor set layout" << std::endl;
         return false;
@@ -352,23 +252,21 @@ bool VoronoiRenderer::createDescriptorSetLayout() {
 }
 
 bool VoronoiRenderer::createDescriptorPool(uint32_t maxFramesInFlight) {
-    const uint32_t maxModels = 64;
+    const uint32_t maxDescriptorSets = MaxDescriptorSets;
 
-    std::array<VkDescriptorPoolSize, 4> poolSizes{};
+    std::array<VkDescriptorPoolSize, 3> poolSizes{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSizes[0].descriptorCount = maxModels;
+    poolSizes[0].descriptorCount = maxDescriptorSets;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[1].descriptorCount = maxModels * 3;
-    poolSizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    poolSizes[2].descriptorCount = maxModels * 10;
-    poolSizes[3].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[3].descriptorCount = maxModels;
+    poolSizes[1].descriptorCount = maxDescriptorSets * 3;
+    poolSizes[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSizes[2].descriptorCount = maxDescriptorSets;
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
     poolInfo.pPoolSizes = poolSizes.data();
-    poolInfo.maxSets = maxModels;
+    poolInfo.maxSets = maxDescriptorSets;
 
     descriptorPools.resize(maxFramesInFlight, VK_NULL_HANDLE);
     for (uint32_t i = 0; i < maxFramesInFlight; ++i) {
@@ -391,135 +289,84 @@ VkDescriptorSet VoronoiRenderer::allocateDescriptorSet(VkDescriptorPool pool) {
 
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, &set) != VK_SUCCESS) {
-        static bool loggedOnce = false;
-        if (!loggedOnce) {
-            std::cerr << "VoronoiRenderer: Descriptor pool exhaustion / failed to allocate descriptor set." << std::endl;
-            loggedOnce = true;
-        }
+        return VK_NULL_HANDLE;
     }
     return set;
 }
 
 void VoronoiRenderer::updateDescriptorSet(VkDescriptorSet set, uint32_t frameIndex, const RenderBinding& binding) {
-    std::array<VkWriteDescriptorSet, 15> descriptorWrites{};
+    std::array<VkWriteDescriptorSet, 5> descriptorWrites{};
 
-    // Binding 0: UBO
     VkDescriptorBufferInfo uboInfo{};
     uboInfo.buffer = uniformBufferManager.getUniformBuffers()[frameIndex];
     uboInfo.offset = uniformBufferManager.getUniformBufferOffsets()[frameIndex];
     uboInfo.range = sizeof(UniformBufferObject);
 
-    descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrites[0].dstSet = set;
-    descriptorWrites[0].dstBinding = 0;
-    descriptorWrites[0].dstArrayElement = 0;
-    descriptorWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    descriptorWrites[0].descriptorCount = 1;
-    descriptorWrites[0].pBufferInfo = &uboInfo;
-
-    // Binding 2: Seed positions
     VkDescriptorBufferInfo seedInfo{};
     seedInfo.buffer = binding.seedBuffer;
     seedInfo.offset = binding.seedOffset;
     seedInfo.range = VK_WHOLE_SIZE;
 
-    descriptorWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrites[1].dstSet = set;
-    descriptorWrites[1].dstBinding = 2;
-    descriptorWrites[1].dstArrayElement = 0;
-    descriptorWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    descriptorWrites[1].descriptorCount = 1;
-    descriptorWrites[1].pBufferInfo = &seedInfo;
+    VkDescriptorBufferInfo neighborOffsetsInfo{};
+    neighborOffsetsInfo.buffer = binding.neighborOffsetsBuffer;
+    neighborOffsetsInfo.offset = binding.neighborOffsetsOffset;
+    neighborOffsetsInfo.range = VK_WHOLE_SIZE;
 
-    // Binding 4: Voronoi neighbors
     VkDescriptorBufferInfo neighborInfo{};
     neighborInfo.buffer = binding.neighborBuffer;
     neighborInfo.offset = binding.neighborOffset;
     neighborInfo.range = VK_WHOLE_SIZE;
-
-    descriptorWrites[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrites[2].dstSet = set;
-    descriptorWrites[2].dstBinding = 4;
-    descriptorWrites[2].dstArrayElement = 0;
-    descriptorWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    descriptorWrites[2].descriptorCount = 1;
-    descriptorWrites[2].pBufferInfo = &neighborInfo;
-
-    // Binding 16: Candidate buffer
-    VkDescriptorBufferInfo candidateInfo{};
-    candidateInfo.buffer = binding.candidateBuffer;
-    candidateInfo.offset = binding.candidateOffset;
-    candidateInfo.range = VK_WHOLE_SIZE;
-
-    VkBufferView supportingViews[10] = {
-        binding.supportingHalfedgeView,
-        binding.supportingAngleView,
-        binding.halfedgeView,
-        binding.edgeView,
-        binding.triangleView,
-        binding.lengthView,
-        binding.inputHalfedgeView,
-        binding.inputEdgeView,
-        binding.inputTriangleView,
-        binding.inputLengthView
-    };
-
-    for (int i = 0; i < 10; ++i) {
-        descriptorWrites[3 + i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrites[3 + i].dstSet = set;
-        descriptorWrites[3 + i].dstBinding = 6 + i;
-        descriptorWrites[3 + i].dstArrayElement = 0;
-        descriptorWrites[3 + i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-        descriptorWrites[3 + i].descriptorCount = 1;
-        descriptorWrites[3 + i].pTexelBufferView = &supportingViews[i];
-    }
-
-    descriptorWrites[13].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrites[13].dstSet = set;
-    descriptorWrites[13].dstBinding = 16;
-    descriptorWrites[13].dstArrayElement = 0;
-    descriptorWrites[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    descriptorWrites[13].descriptorCount = 1;
-    descriptorWrites[13].pBufferInfo = &candidateInfo;
 
     VkDescriptorImageInfo wireframeInfo{};
     wireframeInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     wireframeInfo.imageView = wireframeTextureView;
     wireframeInfo.sampler = wireframeTextureSampler;
 
-    descriptorWrites[14].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrites[14].dstSet = set;
-    descriptorWrites[14].dstBinding = 17;
-    descriptorWrites[14].dstArrayElement = 0;
-    descriptorWrites[14].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    descriptorWrites[14].descriptorCount = 1;
-    descriptorWrites[14].pImageInfo = &wireframeInfo;
+    const VkDescriptorBufferInfo* bufferInfos[4] = {
+        &uboInfo, &seedInfo, &neighborOffsetsInfo, &neighborInfo
+    };
+    const VkDescriptorType bufferTypes[4] = {
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+    };
+    for (uint32_t i = 0; i < 4; ++i) {
+        descriptorWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        descriptorWrites[i].dstSet = set;
+        descriptorWrites[i].dstBinding = i;
+        descriptorWrites[i].dstArrayElement = 0;
+        descriptorWrites[i].descriptorType = bufferTypes[i];
+        descriptorWrites[i].descriptorCount = 1;
+        descriptorWrites[i].pBufferInfo = bufferInfos[i];
+    }
+
+    descriptorWrites[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    descriptorWrites[4].dstSet = set;
+    descriptorWrites[4].dstBinding = 4;
+    descriptorWrites[4].dstArrayElement = 0;
+    descriptorWrites[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    descriptorWrites[4].descriptorCount = 1;
+    descriptorWrites[4].pImageInfo = &wireframeInfo;
 
     vkUpdateDescriptorSets(vulkanDevice.getDevice(), static_cast<uint32_t>(descriptorWrites.size()), descriptorWrites.data(), 0, nullptr);
 }
 
 bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) {
     std::vector<char> vertShaderCode;
-    std::vector<char> geomShaderCode;
     std::vector<char> fragShaderCode;
     if (!readFile("shaders/voronoi_surface_vert.spv", vertShaderCode) ||
-        !readFile("shaders/voronoi_surface_geom.spv", geomShaderCode) ||
         !readFile("shaders/voronoi_surface_frag.spv", fragShaderCode)) {
         std::cerr << "VoronoiRenderer: Failed to read shader files" << std::endl;
         return false;
     }
-    
+
     VkShaderModule vertShaderModule = VK_NULL_HANDLE;
-    VkShaderModule geomShaderModule = VK_NULL_HANDLE;
     VkShaderModule fragShaderModule = VK_NULL_HANDLE;
     if (createShaderModule(vulkanDevice, vertShaderCode, vertShaderModule) != VK_SUCCESS ||
-        createShaderModule(vulkanDevice, geomShaderCode, geomShaderModule) != VK_SUCCESS ||
         createShaderModule(vulkanDevice, fragShaderCode, fragShaderModule) != VK_SUCCESS) {
         if (vertShaderModule != VK_NULL_HANDLE) {
             vkDestroyShaderModule(vulkanDevice.getDevice(), vertShaderModule, nullptr);
-        }
-        if (geomShaderModule != VK_NULL_HANDLE) {
-            vkDestroyShaderModule(vulkanDevice.getDevice(), geomShaderModule, nullptr);
         }
         if (fragShaderModule != VK_NULL_HANDLE) {
             vkDestroyShaderModule(vulkanDevice.getDevice(), fragShaderModule, nullptr);
@@ -527,37 +374,42 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
         std::cerr << "VoronoiRenderer: Failed to create shader modules" << std::endl;
         return false;
     }
-    
+
     VkPipelineShaderStageCreateInfo vertShaderStageInfo{};
     vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
     vertShaderStageInfo.module = vertShaderModule;
     vertShaderStageInfo.pName = "main";
-    
-    VkPipelineShaderStageCreateInfo geomShaderStageInfo{};
-    geomShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    geomShaderStageInfo.stage = VK_SHADER_STAGE_GEOMETRY_BIT;
-    geomShaderStageInfo.module = geomShaderModule;
-    geomShaderStageInfo.pName = "main";
 
     VkPipelineShaderStageCreateInfo fragShaderStageInfo{};
     fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     fragShaderStageInfo.module = fragShaderModule;
     fragShaderStageInfo.pName = "main";
-    
-    VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, geomShaderStageInfo, fragShaderStageInfo};
-    
-    // Vertex input from Model class (extrinsic mesh)
-    auto bindingDescriptions = Vertex::getBindingDescriptions();
-    auto attributeDescriptions = Vertex::getVertexAttributes();
-    
+
+    VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
+
+    VkVertexInputBindingDescription bindingDescription{};
+    bindingDescription.binding = 0;
+    bindingDescription.stride = sizeof(voronoi::VoronoiSurfaceVertex);
+    bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    VkVertexInputAttributeDescription attributeDescriptions[2]{};
+    attributeDescriptions[0].location = 0;
+    attributeDescriptions[0].binding = 0;
+    attributeDescriptions[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attributeDescriptions[0].offset = offsetof(voronoi::VoronoiSurfaceVertex, position);
+    attributeDescriptions[1].location = 1;
+    attributeDescriptions[1].binding = 0;
+    attributeDescriptions[1].format = VK_FORMAT_R32_UINT;
+    attributeDescriptions[1].offset = offsetof(voronoi::VoronoiSurfaceVertex, cellId);
+
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInputInfo.vertexBindingDescriptionCount = static_cast<uint32_t>(bindingDescriptions.size());
-    vertexInputInfo.pVertexBindingDescriptions = bindingDescriptions.data();
-    vertexInputInfo.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributeDescriptions.size());
-    vertexInputInfo.pVertexAttributeDescriptions = attributeDescriptions.data();
+    vertexInputInfo.vertexBindingDescriptionCount = 1;
+    vertexInputInfo.pVertexBindingDescriptions = &bindingDescription;
+    vertexInputInfo.vertexAttributeDescriptionCount = 2;
+    vertexInputInfo.pVertexAttributeDescriptions = attributeDescriptions;
     
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -575,7 +427,7 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
     rasterizer.rasterizerDiscardEnable = VK_FALSE;
     rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
     rasterizer.lineWidth = 1.0f;
-    rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;
     rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rasterizer.depthBiasEnable = VK_FALSE;
     
@@ -588,28 +440,43 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
     VkPipelineDepthStencilStateCreateInfo depthStencil{};
     depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     depthStencil.depthTestEnable = VK_TRUE;
-    depthStencil.depthWriteEnable = VK_FALSE;
+    depthStencil.depthWriteEnable = VK_TRUE;
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     depthStencil.depthBoundsTestEnable = VK_FALSE;
-    depthStencil.stencilTestEnable = VK_FALSE;
+    depthStencil.stencilTestEnable = VK_TRUE;
+
+    VkStencilOpState stencilOp{};
+    stencilOp.passOp = VK_STENCIL_OP_REPLACE;
+    stencilOp.failOp = VK_STENCIL_OP_KEEP;
+    stencilOp.depthFailOp = VK_STENCIL_OP_KEEP;
+    stencilOp.compareOp = VK_COMPARE_OP_ALWAYS;
+    stencilOp.compareMask = 0xFF;
+    stencilOp.writeMask = 0xFF;
+    stencilOp.reference = stencil::None;
+    depthStencil.front = stencilOp;
+    depthStencil.back = stencilOp;
     
-    VkPipelineColorBlendAttachmentState colorBlendAttachments[2] = {};
-    for (int i = 0; i < 2; ++i) {
+    VkPipelineColorBlendAttachmentState colorBlendAttachments[4] = {};
+    for (int i = 0; i < 4; ++i) {
         colorBlendAttachments[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         colorBlendAttachments[i].blendEnable = VK_FALSE;
     }
-    
+
     VkPipelineColorBlendStateCreateInfo colorBlending{};
     colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlending.logicOpEnable = VK_FALSE;
-    colorBlending.attachmentCount = 2;
+    colorBlending.attachmentCount = 4;
     colorBlending.pAttachments = colorBlendAttachments;
     
-    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState dynamicStates[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE
+    };
     VkPipelineDynamicStateCreateInfo dynamicState{};
     dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamicState.dynamicStateCount = 2;
+    dynamicState.dynamicStateCount = 3;
     dynamicState.pDynamicStates = dynamicStates;
     
     VkPushConstantRange pushConstantRange{};
@@ -626,7 +493,6 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
     
     if (vkCreatePipelineLayout(vulkanDevice.getDevice(), &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS) {
         vkDestroyShaderModule(vulkanDevice.getDevice(), fragShaderModule, nullptr);
-        vkDestroyShaderModule(vulkanDevice.getDevice(), geomShaderModule, nullptr);
         vkDestroyShaderModule(vulkanDevice.getDevice(), vertShaderModule, nullptr);
         std::cerr << "VoronoiRenderer: Failed to create pipeline layout" << std::endl;
         return false;
@@ -634,7 +500,7 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
     
     VkGraphicsPipelineCreateInfo pipelineInfo{};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    pipelineInfo.stageCount = 3;
+    pipelineInfo.stageCount = 2;
     pipelineInfo.pStages = shaderStages;
     pipelineInfo.pVertexInputState = &vertexInputInfo;
     pipelineInfo.pInputAssemblyState = &inputAssembly;
@@ -653,33 +519,28 @@ bool VoronoiRenderer::createPipeline(VkRenderPass renderPass, uint32_t subpass) 
         vkDestroyPipelineLayout(vulkanDevice.getDevice(), pipelineLayout, nullptr);
         pipelineLayout = VK_NULL_HANDLE;
         vkDestroyShaderModule(vulkanDevice.getDevice(), fragShaderModule, nullptr);
-        vkDestroyShaderModule(vulkanDevice.getDevice(), geomShaderModule, nullptr);
         vkDestroyShaderModule(vulkanDevice.getDevice(), vertShaderModule, nullptr);
         std::cerr << "VoronoiRenderer: Failed to create graphics pipeline" << std::endl;
         return false;
     }
     
     vkDestroyShaderModule(vulkanDevice.getDevice(), fragShaderModule, nullptr);
-    vkDestroyShaderModule(vulkanDevice.getDevice(), geomShaderModule, nullptr);
     vkDestroyShaderModule(vulkanDevice.getDevice(), vertShaderModule, nullptr);
     return true;
 }
 
-void VoronoiRenderer::drawBinding(VkCommandBuffer cmd, VkDescriptorSet descriptorSet, const RenderBinding& binding) const {
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-
+void VoronoiRenderer::drawBinding(VkCommandBuffer cmd, const RenderBinding& binding) const {
     SurfacePushConstant pushConstant{};
-    pushConstant.modelMatrix = binding.modelMatrix;
     pushConstant.canonicalToWorldScale = binding.canonicalToWorldScale;
-    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 
+    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                       0, sizeof(SurfacePushConstant), &pushConstant);
-    
+
+    vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, binding.runtimeModelId);
+
     VkBuffer vertexBuffers[] = {binding.vertexBuffer};
     VkDeviceSize offsets[] = {binding.vertexOffset};
     vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
-    vkCmdBindIndexBuffer(cmd, binding.indexBuffer, binding.indexOffset, VK_INDEX_TYPE_UINT32);
-    
-    vkCmdDrawIndexed(cmd, binding.indexCount, 1, 0, 0, 0);
+    vkCmdDraw(cmd, binding.vertexCount, 1, 0, 0);
 }
 
 void VoronoiRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<RenderBinding>& bindings) {
@@ -691,18 +552,26 @@ void VoronoiRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const std
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
+    uint64_t currentSocketKey = 0;
+    VkDescriptorSet currentSet = VK_NULL_HANDLE;
     for (const RenderBinding& binding : bindings) {
-        if (binding.runtimeModelId == 0) {
+        if (binding.vertexCount == 0u) {
             continue;
         }
-
-        VkDescriptorSet set = allocateDescriptorSet(descriptorPools[frameIndex]);
-        if (set == VK_NULL_HANDLE) {
-            continue;
+        if (currentSet == VK_NULL_HANDLE || binding.socketKey != currentSocketKey) {
+            currentSet = allocateDescriptorSet(descriptorPools[frameIndex]);
+            if (currentSet == VK_NULL_HANDLE) {
+                std::cerr << "VoronoiRenderer: descriptor set allocation failed frame="
+                          << frameIndex << " socketKey=" << binding.socketKey << std::endl;
+                currentSocketKey = 0;
+                continue;
+            }
+            updateDescriptorSet(currentSet, frameIndex, binding);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                    0, 1, &currentSet, 0, nullptr);
+            currentSocketKey = binding.socketKey;
         }
-
-        updateDescriptorSet(set, frameIndex, binding);
-        drawBinding(cmd, set, binding);
+        drawBinding(cmd, binding);
     }
 }
 

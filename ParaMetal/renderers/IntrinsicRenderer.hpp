@@ -8,6 +8,7 @@
 #include <vulkan/vulkan.h>
 
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class VulkanDevice;
@@ -33,7 +34,12 @@ public:
     bool initializeGeometry(VkRenderPass renderPass, uint32_t maxFramesInFlight, uint32_t subpassIndex);
     bool initializeOverlay(VkRenderPass renderPass, uint32_t maxFramesInFlight, uint32_t subpassIndex);
     bool initializePick(VkRenderPass renderPass, uint32_t subpassIndex);
-    void renderGeometry(VkCommandBuffer commandBuffer, uint32_t currentFrame, int wireframeMode, const ModelSelection* modelSelection);
+    void renderGeometry(
+        VkCommandBuffer commandBuffer,
+        uint32_t currentFrame,
+        int wireframeMode,
+        const ModelSelection* modelSelection,
+        const std::unordered_set<uint32_t>* excludedRuntimeModelIds = nullptr);
     void renderOverlay(VkCommandBuffer commandBuffer, uint32_t currentFrame);
     void renderXRayWireframe(VkCommandBuffer commandBuffer, uint32_t currentFrame, const ModelSelection& modelSelection);
     void renderElementPick(
@@ -103,7 +109,8 @@ private:
         int mode,
         bool applySelection,
         bool setStencil,
-        const ModelSelection* modelSelection);
+        const ModelSelection* modelSelection,
+        const std::unordered_set<uint32_t>* excludedRuntimeModelIds = nullptr);
     bool createElementPickPipelines(VkRenderPass renderPass, uint32_t subpassIndex);
     bool createElementPickPipeline(
         VkRenderPass renderPass,

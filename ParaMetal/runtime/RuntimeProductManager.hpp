@@ -16,8 +16,6 @@ struct PublishedProduct {
     ProductT product;
 };
 
-// A socket owns exactly one published generation plus at most one retiring
-// generation awaiting GPU completion.
 template <typename ProductT>
 struct ProductSlot {
     std::optional<PublishedProduct<ProductT>> current;
@@ -25,8 +23,6 @@ struct ProductSlot {
     bool invalidated = false;
 };
 
-// ProductHandle::operator== is content-based, so lifetime decisions must match
-// the publication identity explicitly.
 class RuntimeProductManager {
 public:
     RuntimeProductManager() = default;
@@ -44,7 +40,6 @@ public:
         return !it->second.retiring.has_value() && !it->second.invalidated;
     }
 
-    // A socket publishes only after its retiring generation has been reclaimed.
     template <typename ProductT>
     ProductHandle publish(uint64_t socketKey, ProductT& product) {
         if (socketKey == 0 || product.hashes.full == 0) {
@@ -79,8 +74,6 @@ public:
             : emptyHandle;
     }
 
-    // Logical invalidation is immediate. Physical retirement is deferred when the
-    // retiring slot is occupied; false means the current product is still alive.
     template <typename ProductT>
     bool unpublish(uint64_t socketKey) {
         if (socketKey == 0) {
@@ -164,7 +157,6 @@ public:
                anyRetiring(heatProducts) || anyRetiring(cfdProducts);
     }
 
-    // Called only after GPU completion has been established for every retiring generation.
     void clearAllRetiring() noexcept {
         const auto clearMap = [](auto& map) {
             for (auto it = map.begin(); it != map.end();) {
@@ -185,7 +177,6 @@ public:
         ++revision;
     }
 
-    // Unconditional reset used during quiesced project teardown
     void quiescedClear() noexcept {
         modelProducts.clear();
         remeshProducts.clear();

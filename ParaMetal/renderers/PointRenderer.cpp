@@ -17,19 +17,20 @@ PointRenderer::~PointRenderer() {
     cleanup();
 }
 
-void PointRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight) {
+bool PointRenderer::initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight) {
     if (initialized) 
-        return;
+        return true;
         
     if (!createDescriptorSetLayout() ||
         !createDescriptorPool(maxFramesInFlight) ||
         !createDescriptorSets(maxFramesInFlight) ||
         !createPipeline(renderPass, subpass)) {
         cleanup();
-        return;
+        return false;
     }
     
     initialized = true;
+    return true;
 }
 
 bool PointRenderer::createDescriptorSetLayout() {

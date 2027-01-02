@@ -3,7 +3,6 @@
 #include "ViewportUiModel.hpp"
 #include "HeatPaletteUiModel.hpp"
 #include "VelocityPaletteUiModel.hpp"
-#include "BoundaryFaceUiModel.hpp"
 #include "TimelineUiModel.hpp"
 #include "ConsoleUiModel.hpp"
 #include "NodeGraphUiModel.hpp"
@@ -18,7 +17,6 @@ class UiModel final : public QObject {
     Q_PROPERTY(ViewportUiModel* viewport READ viewport CONSTANT)
     Q_PROPERTY(HeatPaletteUiModel* heatPalette READ heatPalette CONSTANT)
     Q_PROPERTY(VelocityPaletteUiModel* velocityPalette READ velocityPalette CONSTANT)
-    Q_PROPERTY(BoundaryFaceUiModel* boundaryFace READ boundaryFace CONSTANT)
     Q_PROPERTY(TimelineUiModel* timeline READ timeline CONSTANT)
     Q_PROPERTY(NodeGraphUiModel* nodeGraph READ nodeGraph CONSTANT)
     Q_PROPERTY(NodeGraphInspectorModel* nodeInspector READ nodeInspector CONSTANT)
@@ -31,7 +29,6 @@ public:
     ViewportUiModel* viewport() { return &viewportModel; }
     HeatPaletteUiModel* heatPalette() { return &heatPaletteModel; }
     VelocityPaletteUiModel* velocityPalette() { return &velocityPaletteModel; }
-    BoundaryFaceUiModel* boundaryFace() { return &boundaryFaceModel; }
     TimelineUiModel* timeline() { return &timelineModel; }
     NodeGraphUiModel* nodeGraph() { return &graphModel; }
     NodeGraphInspectorModel* nodeInspector() { return &nodeInspectorModel; }
@@ -57,7 +54,6 @@ private:
     ViewportUiModel viewportModel;
     HeatPaletteUiModel heatPaletteModel;
     VelocityPaletteUiModel velocityPaletteModel;
-    BoundaryFaceUiModel boundaryFaceModel;
     TimelineUiModel timelineModel;
     NodeGraphUiModel graphModel;
     NodeGraphInspectorModel nodeInspectorModel;

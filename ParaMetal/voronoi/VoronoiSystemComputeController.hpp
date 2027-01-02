@@ -28,30 +28,26 @@ public:
         float lloydDamping = voronoi::DefaultLloydDamping;
         float contactRange = voronoi::DefaultContactRange;
         std::vector<glm::vec4> pointPositions;
-        std::array<glm::vec3, 8> pointDomainCorners{};
+        std::vector<glm::vec3> domainPositions;
+        std::vector<uint32_t> domainTriangleIndices;
 
         float volumePadding = 0.0f;
-        std::vector<uint32_t> globalRemeshRuntimeModelIds;
-        std::vector<std::vector<glm::vec3>> globalRemeshPositions;
-        std::vector<std::vector<uint32_t>> globalRemeshTriangleIndices;
-        std::vector<std::vector<glm::vec3>> globalRemeshSurfacePositions;
-        std::vector<std::vector<uint32_t>> globalRemeshSurfaceTriangleIndices;
-        std::vector<std::vector<uint32_t>> globalRemeshSurfaceVertexLocationTypes;
-        std::vector<std::vector<uint32_t>> globalRemeshSurfaceVertexElementIds;
-        std::vector<std::vector<glm::vec3>> globalRemeshSurfaceVertexBaryCoords;
+        std::vector<uint32_t> embeddedRuntimeModelIds;
+        std::vector<std::vector<glm::vec3>> embeddedPositions;
+        std::vector<std::vector<uint32_t>> embeddedTriangleIndices;
+        std::vector<std::vector<glm::vec3>> embeddedIntrinsicPositions;
+        std::vector<std::vector<uint32_t>> embeddedIntrinsicVertexLocationTypes;
+        std::vector<std::vector<uint32_t>> embeddedIntrinsicVertexElementIds;
+        std::vector<std::vector<glm::vec3>> embeddedIntrinsicVertexBaryCoords;
 
         uint64_t computeHash = 0;
     };
 
-    VoronoiSystemComputeController(
-        VulkanDevice& vulkanDevice,
-        MemoryAllocator& memoryAllocator,
-        CommandPool& commandPool);
+    VoronoiSystemComputeController(VulkanDevice& vulkanDevice, MemoryAllocator& memoryAllocator, CommandPool& commandPool);
 
     bool apply(uint64_t socketKey, const Config& config);
     bool buildProduct(uint64_t socketKey, VoronoiProduct& product);
     bool remove(uint64_t socketKey);
-    VoronoiSystem* getSystem(uint64_t socketKey);
 
     uint64_t getCurrentComputeHash(uint64_t socketKey) const {
         const auto it = configuredHashes.find(socketKey);

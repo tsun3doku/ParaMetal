@@ -124,16 +124,7 @@ bool RuntimePackageController::appendRuntimeModelIdsForSocket(
         return true;
     }
     if (const VoronoiPackage* package = packages.findAny<VoronoiPackage>(socketKey)) {
-        if (!products->isCurrent<VoronoiProduct>(package->productHandle)) {
-            return false;
-        }
-        if (const VoronoiProduct* product =
-                products->resolve<VoronoiProduct>(package->productHandle)) {
-            for (uint32_t modelId : product->globalDisplayRuntimeModelIds) {
-                appendRuntimeModelId(outIds, modelId);
-            }
-        }
-        return true;
+        return products->isCurrent<VoronoiProduct>(package->productHandle);
     }
     if (const HeatPackage* package = packages.findAny<HeatPackage>(socketKey)) {
         if (!products->isCurrent<HeatProduct>(package->productHandle)) {

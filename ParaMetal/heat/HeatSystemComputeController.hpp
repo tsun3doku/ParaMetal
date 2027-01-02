@@ -40,32 +40,22 @@ public:
         float fluidSpecificHeat = 0.0f;
         float fluidConductivity = 0.0f;
         float fluidInitialTemperatureC = 0.0f;
-    bool hasAdvection = false;
-    VkBuffer advectionFaceFluxBuffer = VK_NULL_HANDLE;
-    VkDeviceSize advectionFaceFluxBufferSize = 0;
-    VkBuffer advectionBoundaryFluxBuffer = VK_NULL_HANDLE;
-    VkDeviceSize advectionBoundaryFluxBufferSize = 0;
-    uint32_t advectionFaceCount = 0;
-    uint32_t advectionBoundaryFaceCount = 0;
-        uint32_t domainBoundaryTypes[6] = {};
-        float domainBoundaryTemperaturesC[6] = {
-            HeatSimDefaults::ambientTemperatureC,
-            HeatSimDefaults::ambientTemperatureC,
-            HeatSimDefaults::ambientTemperatureC,
-            HeatSimDefaults::ambientTemperatureC,
-            HeatSimDefaults::ambientTemperatureC,
-            HeatSimDefaults::ambientTemperatureC
-        };
-        float domainBoundaryHeatFluxes[6] = {};
-        float domainBoundaryHeatTransferCoefficients[6] = {};
-        float domainBoundaryInflowTemperaturesC[6] = {
-            HeatSimDefaults::fluidInitialTemperatureC,
-            HeatSimDefaults::fluidInitialTemperatureC,
-            HeatSimDefaults::fluidInitialTemperatureC,
-            HeatSimDefaults::fluidInitialTemperatureC,
-            HeatSimDefaults::fluidInitialTemperatureC,
-            HeatSimDefaults::fluidInitialTemperatureC
-        };
+        bool hasAdvection = false;
+        VkBuffer advectionFaceFluxBuffer = VK_NULL_HANDLE;
+        VkDeviceSize advectionFaceFluxBufferSize = 0;
+        VkBuffer advectionBoundaryFluxBuffer = VK_NULL_HANDLE;
+        VkDeviceSize advectionBoundaryFluxBufferSize = 0;
+        uint32_t advectionFaceCount = 0;
+        uint32_t advectionBoundaryFaceCount = 0;
+        std::vector<uint32_t> domainBoundaryTypes;
+        std::vector<float> domainBoundaryTemperaturesC;
+        std::vector<float> domainBoundaryHeatFluxes;
+        std::vector<float> domainBoundaryHeatTransferCoefficients;
+        std::vector<float> domainBoundaryInflowTemperaturesC;
+        std::vector<uint32_t> boundaryConditionByElement;
+        uint64_t boundaryMappingHash = 0;
+        uint64_t boundaryTypeHash = 0;
+        uint64_t boundaryValueHash = 0;
         uint32_t solverMaxIterations = 0;
         float solverConvergenceTolerance = 0.0f;
         std::vector<std::vector<glm::vec3>> modelSurfacePositions;
@@ -83,17 +73,13 @@ public:
         std::unordered_map<uint64_t, std::string> serialPortNamesBySourceKey;
         std::unordered_map<uint64_t, uint32_t> serialBaudRatesBySourceKey;
         std::unordered_map<uint64_t, HeatProbeConfig> heatProbesBySourceKey;
-        const uint32_t* inFragmentOwnerModelIds = nullptr;
-        const glm::dvec3* inFragmentCentroids = nullptr;
         const double* inFragmentVolumes = nullptr;
 
-        const uint32_t* inFaceFragmentA = nullptr;
-        const uint32_t* inFaceFragmentB = nullptr;
         const double* inFaceAreas = nullptr;
         const glm::dvec3* inFaceAreaVectors = nullptr;
         const glm::dvec3* inFaceMoments = nullptr;
         const uint8_t* inFaceTypes = nullptr;
-        const uint32_t* inFaceDomainFaces = nullptr;
+        const uint32_t* inFaceBoundaryElements = nullptr;
 
         const uint32_t* inBoundaryFaceIndices = nullptr;
 
@@ -102,8 +88,6 @@ public:
         const uint32_t* inContactCouplingFaceB = nullptr;
         const uint32_t* inContactCouplingFragmentB = nullptr;
         const double* inContactCouplingAreas = nullptr;
-        uint32_t inFragmentCount = 0;
-        uint32_t inFaceCount = 0;
         uint32_t inBoundaryFaceCount = 0;
         uint32_t inContactCouplingCount = 0;
         glm::vec3 domainMin{0.0f};
@@ -145,10 +129,7 @@ public:
     const HeatSystem* getSystem(uint64_t socketKey) const;
     HeatSystem* getSystem(uint64_t socketKey);
     bool requestSurfaceTemperatureReconstruction(uint64_t socketKey);
-    bool readSurfaceTemperatures(
-        uint64_t socketKey,
-        std::vector<std::vector<float>>& temperatures,
-        std::string& outError);
+    bool readSurfaceTemperatures(uint64_t socketKey, std::vector<std::vector<float>>& temperatures, std::string& outError);
     const Config* getConfig(uint64_t socketKey) const;
     uint64_t getCurrentComputeHash(uint64_t socketKey) const {
         const auto it = configuredConfigs.find(socketKey);

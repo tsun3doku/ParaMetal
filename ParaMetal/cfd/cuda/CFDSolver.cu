@@ -36,12 +36,14 @@ bool CFDSolver::initialize(VulkanDevice& vulkanDevice) {
         !cudaUtils::cudaCheck(cudaEventCreate(&stepEnd), "create step end event")) {
         return false;
     }
-    if (!boundaryConditionGpu.allocate(BoundaryConditionCount)) {
+    const uint32_t conditionCount = boundaryConditionCount();
+    if (!boundaryConditionGpu.allocate(conditionCount)) {
         return false;
     }
-    const std::array<BoundaryConditionGpu, BoundaryConditionCount> gpuConditions =
-        toGpuArray(boundaryConditions);
-    if (!boundaryConditionGpu.uploadAsync(gpuConditions.data(), BoundaryConditionCount, flowStream) ||
+    const std::vector<BoundaryConditionGpu> gpuConditions =
+        buildGpuConditionTable(boundaryConditions);
+    if (!boundaryConditionGpu.uploadAsync(
+            gpuConditions.data(), conditionCount, flowStream) ||
         !cudaUtils::cudaCheck(cudaStreamSynchronize(flowStream), "sync boundary conditions")) {
         return false;
     }
@@ -108,6 +110,10 @@ void CFDSolver::cleanup() {
         flowStream = nullptr;
     }
     boundaryConditionGpu.reset();
+    boundaryConditions.clear();
+    boundaryMappingHash = 0;
+    boundaryTypeHash = 0;
+    boundaryValueHash = 0;
     externalVelocity = nullptr;
     externalVelocityGradients = nullptr;
     externalCanonicalFaceFlux = nullptr;
@@ -248,32 +254,52 @@ bool CFDSolver::buildTopology(
     return true;
 }
 
-bool CFDSolver::setBoundaryConditions(const DomainBoundaryConditions& conditions) {
-    bool typesChanged = false;
-    for (uint32_t index = 0u; index < DomainBoundaryCount; ++index) {
-        if (boundaryConditions[index].type != conditions[index].type) {
-            typesChanged = true;
-            break;
+bool CFDSolver::setBoundaryConditions(
+    const DomainBoundaryConditions& conditions,
+    uint64_t mappingHash,
+    uint64_t typeHash,
+    uint64_t valueHash) {
+    for (const BoundaryCondition& condition : conditions) {
+        if (static_cast<uint32_t>(condition.type) > BoundaryTypePressureOutlet) {
+            failed = true;
+            return false;
         }
     }
+    bool typesChanged = conditions.size() != boundaryConditions.size();
+    if (!typesChanged) {
+        for (size_t index = 0u; index < conditions.size(); ++index) {
+            if (boundaryConditions[index].type != conditions[index].type) {
+                typesChanged = true;
+                break;
+            }
+        }
+    }
+    if (typeHash != 0u && boundaryTypeHash != 0u && typeHash != boundaryTypeHash) {
+        typesChanged = true;
+    }
+    const bool mappingChanged = mappingHash != 0u && mappingHash != boundaryMappingHash;
     boundaryConditions = conditions;
+    boundaryMappingHash = mappingHash;
+    boundaryTypeHash = typeHash;
+    boundaryValueHash = valueHash;
     if (!initialized || flowStream == nullptr) return true;
-    if (typesChanged && runtime != nullptr) {
+    const uint32_t conditionCount = boundaryConditionCount();
+    if ((mappingChanged || typesChanged) && runtime != nullptr) {
         waitForIdle();
         if (macrostepExec != nullptr) {
             cudaGraphExecDestroy(macrostepExec);
             macrostepExec = nullptr;
         }
     }
-    if (boundaryConditionGpu.size() < BoundaryConditionCount &&
-        !boundaryConditionGpu.allocate(BoundaryConditionCount)) {
+    if (boundaryConditionGpu.size() < conditionCount &&
+        !boundaryConditionGpu.allocate(conditionCount)) {
         failed = true;
         return false;
     }
-    const std::array<BoundaryConditionGpu, BoundaryConditionCount> gpuConditions =
-        toGpuArray(boundaryConditions);
+    const std::vector<BoundaryConditionGpu> gpuConditions =
+        buildGpuConditionTable(boundaryConditions);
     if (!boundaryConditionGpu.uploadAsync(
-            gpuConditions.data(), BoundaryConditionCount, flowStream)) {
+            gpuConditions.data(), conditionCount, flowStream)) {
         failed = true;
         return false;
     }
@@ -282,14 +308,14 @@ bool CFDSolver::setBoundaryConditions(const DomainBoundaryConditions& conditions
         failed = true;
         return false;
     }
-    if (typesChanged && runtime != nullptr) {
+    if ((mappingChanged || typesChanged) && runtime != nullptr) {
         if (!buildCompatiblePressureOperator(*runtime, flowStream)) {
-            std::cerr << "[CFDSolver] compatible pressure operator rebuild " "after boundary type change failed\n";
+            std::cerr << "[CFDSolver] compatible pressure operator rebuild " "after boundary change failed\n";
             failed = true;
             return false;
         }
         if (!buildViscousRates(*runtime, flowStream)) {
-            std::cerr << "[CFDSolver] viscous rebuild after boundary " "type change failed\n";
+            std::cerr << "[CFDSolver] viscous rebuild after boundary " "change failed\n";
             failed = true;
             return false;
         }
@@ -395,7 +421,7 @@ bool CFDSolver::initializeFaceFlux(cudaStream_t stream) {
     fluidkernels::launchInitializeFaceFlux(
         internalCount, externalCount, runtime->faceCellsCuda(),
         runtime->faceAreaVectorsCuda(), runtime->boundaryFacesCuda(),
-        boundaryConditionGpu.get(),
+        boundaryConditionGpu.get(), boundaryConditionCount(),
         flow.u0.get(), flow.acceptedFaceFlux.get(), stream);
     if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch initialize face flux")) {
         return false;

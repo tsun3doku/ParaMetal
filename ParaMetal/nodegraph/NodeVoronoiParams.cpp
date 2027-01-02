@@ -36,7 +36,10 @@ VoronoiNodeParams readVoronoiNodeParams(const NodeGraphNode& node) {
     if (params.lloydDamping <= 0.0 || params.lloydDamping > 1.0) {
         params.lloydDamping = lloydDamping;
     }
-    params.preview.showVoronoi = NodeParamUtils::readBoolParam(node, nodegraphparams::voronoi::ShowVoronoi, false);
+    params.preview.showDomainVoronoi = NodeParamUtils::readBoolParam(
+        node, nodegraphparams::voronoi::ShowDomainVoronoi, false);
+    params.preview.showEmbeddedVoronoi = NodeParamUtils::readBoolParam(
+        node, nodegraphparams::voronoi::ShowEmbeddedVoronoi, false);
     params.preview.showPoints = NodeParamUtils::readBoolParam(node, nodegraphparams::voronoi::ShowPoints, false);
     return params;
 }
@@ -48,6 +51,7 @@ bool writeVoronoiNodeParams(NodeGraphEditor& editor, NodeGraphNodeId nodeId, con
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::LloydIterations, NodeGraphParamType::Int, 0.0, params.lloydIterations}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::LloydVolumeThreshold, NodeGraphParamType::Float, params.lloydVolumeThreshold}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::LloydDamping, NodeGraphParamType::Float, params.lloydDamping}) &&
-        editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::ShowVoronoi, NodeGraphParamType::Bool, 0.0, 0, params.preview.showVoronoi}) &&
+        editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::ShowDomainVoronoi, NodeGraphParamType::Bool, 0.0, 0, params.preview.showDomainVoronoi}) &&
+        editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::ShowEmbeddedVoronoi, NodeGraphParamType::Bool, 0.0, 0, params.preview.showEmbeddedVoronoi}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::voronoi::ShowPoints, NodeGraphParamType::Bool, 0.0, 0, params.preview.showPoints});
 }

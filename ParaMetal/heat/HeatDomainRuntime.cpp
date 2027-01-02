@@ -60,7 +60,7 @@ bool HeatDomainRuntime::configureGlobalDomain(
     const std::vector<glm::dvec3>& faceAreaVectors,
     const std::vector<glm::dvec3>& faceMoments,
     const std::vector<uint8_t>& faceTypes,
-    const std::vector<uint32_t>& faceDomainFaces,
+    const std::vector<uint32_t>& faceBoundaryElements,
     const std::vector<uint32_t>& boundaryFaceIndices,
     const std::vector<uint32_t>& contactFaceA,
     const std::vector<uint32_t>& contactFragmentA,
@@ -87,7 +87,7 @@ bool HeatDomainRuntime::configureGlobalDomain(
         faceAreaVectors.size() != faceCount ||
         faceMoments.size() != faceCount ||
         faceTypes.size() != faceCount ||
-        faceDomainFaces.size() != faceCount ||
+        faceBoundaryElements.size() != faceCount ||
         contactFaceA.size() != contactFaceB.size() ||
         contactFaceA.size() != contactFragmentA.size() ||
         contactFaceA.size() != contactFragmentB.size() ||
@@ -128,7 +128,8 @@ bool HeatDomainRuntime::configureGlobalDomain(
         faceAreaVectors,
         faceMoments,
         faceTypes,
-        faceDomainFaces,
+        faceBoundaryElements,
+        boundaryConditionByElement,
         contactFaceA,
         contactFragmentA,
         contactFaceB,
@@ -149,15 +150,18 @@ bool HeatDomainRuntime::configureGlobalDomain(
             : InvalidSolverNode;
     }
     advectionBoundaryFaces.resize(boundaryFaceIndices.size());
+    advectionBoundaryFaceElements.resize(boundaryFaceIndices.size());
     for (size_t i = 0; i < boundaryFaceIndices.size(); ++i) {
         const uint32_t faceIndex = boundaryFaceIndices[i];
         advectionBoundaryFaces[i].node = faceIndex < faceFragmentA.size() &&
             faceFragmentA[faceIndex] < fragmentCount
             ? faceFragmentA[faceIndex]
             : InvalidSolverNode;
-        advectionBoundaryFaces[i].domainFace = faceIndex < faceDomainFaces.size()
-            ? faceDomainFaces[faceIndex]
+        const uint32_t element = faceIndex < faceBoundaryElements.size()
+            ? faceBoundaryElements[faceIndex]
             : UINT32_MAX;
+        advectionBoundaryFaceElements[i] = element;
+        advectionBoundaryFaces[i].conditionIndex = resolveBoundaryConditionIndex(element);
     }
 
     fragmentIdGridBuffer = newFragmentIdGridBuffer;
@@ -253,6 +257,7 @@ void HeatDomainRuntime::clearGlobalDomain() {
     volumeGridDim = glm::ivec3(0);
     advectionFaces.clear();
     advectionBoundaryFaces.clear();
+    advectionBoundaryFaceElements.clear();
     vemMeshCache = vem::VEMMesh{};
     globalSolver.reset();
     cleanupTemperatureState();
@@ -281,6 +286,45 @@ void HeatDomainRuntime::clearGlobalDomain() {
 void HeatDomainRuntime::cleanup() {
     clearGlobalDomain();
     activeModels.clear();
+}
+
+uint32_t HeatDomainRuntime::resolveBoundaryConditionIndex(uint32_t element) const {
+    if (element == UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    if (boundaryConditionByElement.empty()) {
+        return 0u;
+    }
+    if (element >= boundaryConditionByElement.size()) {
+        return UINT32_MAX;
+    }
+    return boundaryConditionByElement[element];
+}
+
+void HeatDomainRuntime::applyBoundaryConditionMapping() {
+    if (vemMeshCache.faceBoundaryElements.size() == vemMeshCache.faceIncidences.size()) {
+        for (size_t i = 0; i < vemMeshCache.faceIncidences.size(); ++i) {
+            vemMeshCache.faceIncidences[i].boundaryCondition =
+                resolveBoundaryConditionIndex(vemMeshCache.faceBoundaryElements[i]);
+        }
+    }
+    if (advectionBoundaryFaces.size() == advectionBoundaryFaceElements.size()) {
+        for (size_t i = 0; i < advectionBoundaryFaces.size(); ++i) {
+            advectionBoundaryFaces[i].conditionIndex =
+                resolveBoundaryConditionIndex(advectionBoundaryFaceElements[i]);
+        }
+    }
+}
+
+void HeatDomainRuntime::setBoundaryConditionMapping(const std::vector<uint32_t>& mapping) {
+    if (boundaryConditionByElement == mapping) {
+        return;
+    }
+    boundaryConditionByElement = mapping;
+    if (hasGlobalDomainFlag) {
+        applyBoundaryConditionMapping();
+        globalTopologyDirtyFlag = true;
+    }
 }
 
 std::vector<vem::DirichletTrace> HeatDomainRuntime::buildDirichletTraces(
@@ -320,7 +364,7 @@ bool HeatDomainRuntime::extractVEMInputs(
     std::vector<float>& cellCapacityOverDt,
     std::vector<float>& cellSourceAdditions,
     std::vector<float>& fixedCellTemperatures,
-    std::array<vem::BoundaryCondition, 6>& vemBcs) const {
+    std::vector<vem::BoundaryCondition>& vemBcs) const {
 
     if (!hasGlobalDomainFlag || vemMeshCache.cells.empty()) {
         return false;
@@ -381,7 +425,8 @@ bool HeatDomainRuntime::extractVEMInputs(
         }
     }
 
-    for (size_t i = 0; i < 6; ++i) {
+    vemBcs.assign(domainBoundaries.size(), vem::BoundaryCondition{});
+    for (size_t i = 0; i < domainBoundaries.size(); ++i) {
         const auto& bc = domainBoundaries[i];
         switch (bc.type) {
         case heat::BoundaryType::Adiabatic:
@@ -426,7 +471,7 @@ bool HeatDomainRuntime::rebuildGlobalSolver(
     std::vector<float> cellCapacityOverDt;
     std::vector<float> cellSourceAdditions;
     std::vector<float> fixedCellTemperatures;
-    std::array<vem::BoundaryCondition, 6> vemBcs;
+    std::vector<vem::BoundaryCondition> vemBcs;
     if (!extractVEMInputs(models, fluidRuntime, fixedTimeStep,
                           cellConductivity, cellCapacityOverDt, cellSourceAdditions, fixedCellTemperatures, vemBcs)) {
         return false;
@@ -526,9 +571,15 @@ bool HeatDomainRuntime::rebuildGlobalSolver(
                 cellVolumes[c] = static_cast<float>(vemMeshCache.cells[c].volume);
             }
 
+            std::vector<float> inflowTemps;
+            inflowTemps.reserve(domainBoundaries.size());
+            for (const auto& bc : domainBoundaries) {
+                inflowTemps.push_back(bc.inflowTemperatureC);
+            }
             if (!globalSolver->configureAdvectionTopology(
                     static_cast<uint32_t>(advectionFaces.size()),
                     static_cast<uint32_t>(advectionBoundaryFaces.size()),
+                    static_cast<uint32_t>(inflowTemps.size()),
                     advectionFaces, advectionBoundaryFaces,
                     reinterpret_cast<const float*>(advectionFaceFluxCuda.getPointer()),
                     reinterpret_cast<const float*>(advectionBoundaryFluxCuda.getPointer()),
@@ -537,16 +588,12 @@ bool HeatDomainRuntime::rebuildGlobalSolver(
                 clearGlobalSynchronization();
                 return false;
             }
-        }
-
-        float inflowTemps[6];
-        for (size_t i = 0; i < 6; ++i) {
-            inflowTemps[i] = domainBoundaries[i].inflowTemperatureC;
-        }
-        if (!globalSolver->updateAdvectionStep(
-            inflowTemps,
-            fixedTimeStep)) {
-            return false;
+            if (!globalSolver->updateAdvectionStep(
+                    inflowTemps.empty() ? nullptr : inflowTemps.data(),
+                    static_cast<uint32_t>(inflowTemps.size()),
+                    fixedTimeStep)) {
+                return false;
+            }
         }
     } else {
         advectionFaceFluxCuda.cleanup();
@@ -586,7 +633,7 @@ bool HeatDomainRuntime::updateGlobalValues(
     std::vector<float> cellCapacityOverDt;
     std::vector<float> cellSourceAdditions;
     std::vector<float> fixedCellTemperatures;
-    std::array<vem::BoundaryCondition, 6> vemBcs;
+    std::vector<vem::BoundaryCondition> vemBcs;
     if (!extractVEMInputs(models, fluidRuntime, fixedTimeStep,
                           cellConductivity, cellCapacityOverDt, cellSourceAdditions, fixedCellTemperatures, vemBcs)) {
         return false;
@@ -648,13 +695,15 @@ bool HeatDomainRuntime::updateGlobalAdvection(float fixedTimeStep) {
     }
 
     if (advectionActive()) {
-        float inflowTemps[6];
-        for (size_t i = 0; i < 6; ++i) {
-            inflowTemps[i] = domainBoundaries[i].inflowTemperatureC;
+        std::vector<float> inflowTemps;
+        inflowTemps.reserve(domainBoundaries.size());
+        for (const auto& bc : domainBoundaries) {
+            inflowTemps.push_back(bc.inflowTemperatureC);
         }
         if (!globalSolver->updateAdvectionStep(
-            inflowTemps,
-            fixedTimeStep)) {
+                inflowTemps.empty() ? nullptr : inflowTemps.data(),
+                static_cast<uint32_t>(inflowTemps.size()),
+                fixedTimeStep)) {
             return false;
         }
     }

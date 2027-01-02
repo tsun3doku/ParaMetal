@@ -67,6 +67,7 @@ struct RestrictedDeviceInput {
 
 struct RestrictedDeviceOutput {
   double4 *moments = nullptr;
+  uint8_t *cellCoverage = nullptr;
   uint32_t *planarPatchCounts = nullptr;
   const uint32_t *planarPatchOffsets = nullptr;
   uint32_t *planarVertexCounts = nullptr;
@@ -107,7 +108,7 @@ struct RestrictedCellWork {
   int3 voxelMinimum{};
   int3 voxelMaximum{};
   float3 cellOrigin{};
-  float3 seedMomentCenter{};
+  double3 seedMomentCenter{};
   bool referenceInside = false;
   bool surfaceOnly = false;
   int uniqueCount = 0;
@@ -398,7 +399,7 @@ __device__ bool prepareCell(
   voxelBounds(input, cellMinimum, cellMaximum, work.voxelMinimum, work.voxelMaximum);
 
   const float4 seed = input.knn.seeds[seedId];
-  work.seedMomentCenter = cudaGeometry::canonicalFromWorld(
+  work.seedMomentCenter = cudaGeometry::canonicalFromWorldDouble(
       input.baseGrid, make_float3(seed.x, seed.y, seed.z));
   return true;
 }
@@ -923,6 +924,9 @@ __device__ bool writeIntegratedCell(
   if (output.moments != nullptr) {
     output.moments[seedId] = moment;
   }
+  if (output.cellCoverage != nullptr) {
+    output.cellCoverage[seedId] = uint8_t(RVDCellCoverage::Partial);
+  }
   output.statuses[seedId] = RVDStatus::Success;
   return true;
 }
@@ -932,6 +936,9 @@ __device__ inline bool writeEmptyRestrictedCell(
     RestrictedDeviceOutput output) {
   if (output.moments != nullptr) {
     output.moments[seedId] = make_double4(0.0, 0.0, 0.0, 0.0);
+  }
+  if (output.cellCoverage != nullptr) {
+    output.cellCoverage[seedId] = uint8_t(RVDCellCoverage::Empty);
   }
   failCell(seedId, RVDStatus::EmptyCell, output);
   return false;
@@ -971,6 +978,9 @@ __device__ inline bool writeFullBaseCell(
 
   if (output.moments != nullptr) {
     output.moments[seedId] = fullMoment;
+  }
+  if (output.cellCoverage != nullptr) {
+    output.cellCoverage[seedId] = uint8_t(RVDCellCoverage::Full);
   }
   output.statuses[seedId] = RVDStatus::Success;
   return true;
@@ -1214,6 +1224,7 @@ bool launchRestrictionPass(
 
 struct RestrictionPassBuffers {
   cudaUtils::CudaBuffer<double4> moments;
+  cudaUtils::CudaBuffer<uint8_t> cellCoverage;
   cudaUtils::CudaBuffer<uint32_t> planarPatchCounts;
   cudaUtils::CudaBuffer<uint32_t> planarVertexCounts;
   cudaUtils::CudaBuffer<uint32_t> planarPatchOffsets;
@@ -1242,6 +1253,7 @@ bool allocatePassBuffers(
     uint32_t storageCount,
     RestrictionPassBuffers &buffers) {
   if (!buffers.moments.allocate(count) ||
+      !buffers.cellCoverage.allocate(count) ||
       !buffers.planarPatchCounts.allocate(count) ||
       !buffers.planarVertexCounts.allocate(count) ||
       !buffers.planarPatchOffsets.allocate(count) ||
@@ -1263,7 +1275,10 @@ bool clearPassBuffers(
     uint32_t totalPlanes,
     cudaStream_t stream) {
   if (!rvdHost::zero(
-          buffers.moments.get(), count * sizeof(double4), stream, "clear moments")) {
+          buffers.moments.get(), count * sizeof(double4), stream, "clear moments") ||
+      !rvdHost::zero(
+          buffers.cellCoverage.get(), count * sizeof(uint8_t), stream,
+          "clear cell coverage")) {
     return false;
   }
   if (totalPlanes == 0) return true;
@@ -1313,6 +1328,7 @@ RestrictedDeviceOutput makeCountPassOutput(
     RvdPackedError *packedError) {
   RestrictedDeviceOutput output{};
   output.moments = buffers.moments.get();
+  output.cellCoverage = buffers.cellCoverage.get();
   output.planarPatchCounts = buffers.planarPatchCounts.get();
   output.planarVertexCounts = buffers.planarVertexCounts.get();
   output.restrictedPlaneOffsets = baseDomain.devCellPlaneOffsets.get();
@@ -1428,6 +1444,7 @@ RestrictedDeviceOutput makeWritePassOutput(
 
 void moveRestrictionOutputs(RestrictionPassBuffers &buffers, const RestrictionTotals &totals, ModelRestriction &restriction) {
   restriction.devMoments = std::move(buffers.moments);
+  restriction.devCellCoverage = std::move(buffers.cellCoverage);
   restriction.devRestrictedPlaneAreas = std::move(buffers.restrictedPlaneAreas);
   restriction.devSurfaces = std::move(buffers.surfaces);
   restriction.devSurfaceNormals = std::move(buffers.surfaceNormals);

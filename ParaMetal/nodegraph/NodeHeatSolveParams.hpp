@@ -14,7 +14,6 @@ struct HeatPreviewSettings {
     bool showFluxVectors = false;
     bool showHeatPalette = false;
     bool showIsocontours = false;
-    bool showDomainBox = false;
     bool showFluidVolume = false;
     double fluidVolumeOpacity = 0.25;
     double fluxVectorScale = 1.0;
@@ -45,7 +44,6 @@ constexpr uint32_t FluxVectorScale = 8;
 constexpr uint32_t ShowHeatPalette = 9;
 constexpr uint32_t RewindFrame = 10;
 constexpr uint32_t SimulationDuration = 11;
-constexpr uint32_t ShowDomainBox = 14;
 constexpr uint32_t ShowFluidVolume = 15;
 constexpr uint32_t FluidVolumeOpacity = 16;
 constexpr uint32_t SolverMaxIterations = 30;

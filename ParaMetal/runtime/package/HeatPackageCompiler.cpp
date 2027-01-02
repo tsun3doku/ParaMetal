@@ -1,5 +1,6 @@
 #include "HeatPackageCompiler.hpp"
 
+#include "BoundaryPackageCompiler.hpp"
 #include "PackageCompileContext.hpp"
 #include "domain/BoundaryData.hpp"
 #include "domain/CFDData.hpp"
@@ -109,21 +110,15 @@ static void sealHeatPackage(
     }
     combineProductHandleHash(simulationHash, package.domainVoronoiProduct, HashDomain::Geometry);
     combineProductHandleHash(simulationHash, package.cfdProduct, HashDomain::Simulation);
-
-    for (uint32_t face = 0; face < 6; ++face) {
-        HashBuilder::combine(simulationHash, static_cast<uint64_t>(package.domainBoundaryTypes[face]));
-        HashBuilder::combineFloat(simulationHash, package.domainBoundaryTemperaturesC[face]);
-        HashBuilder::combineFloat(simulationHash, package.domainBoundaryHeatFluxes[face]);
-        HashBuilder::combineFloat(simulationHash, package.domainBoundaryHeatTransferCoefficients[face]);
-        HashBuilder::combineFloat(simulationHash, package.domainBoundaryInflowTemperaturesC[face]);
-    }
+    HashBuilder::combine(simulationHash, package.boundaryMappingHash);
+    HashBuilder::combine(simulationHash, package.boundaryTypeHash);
+    HashBuilder::combine(simulationHash, package.boundaryValueHash);
 
     uint64_t displayHash = HashBuilder::start();
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showHeatOverlay ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showFluxVectors ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showHeatPalette ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showIsocontours ? 1u : 0u));
-    HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showDomainBox ? 1u : 0u));
     HashBuilder::combine(displayHash, static_cast<uint64_t>(package.display.showFluidVolume ? 1u : 0u));
     HashBuilder::combineFloat(displayHash, package.display.fluidVolumeOpacity);
     HashBuilder::combineFloat(displayHash, package.display.fluxVectorScale);
@@ -187,7 +182,6 @@ bool compileHeatPackage(const PackageCompileContext& context) {
     package.display.showFluxVectors = params.preview.showFluxVectors;
     package.display.showHeatPalette = params.preview.showHeatPalette;
     package.display.showIsocontours = params.preview.showIsocontours;
-    package.display.showDomainBox = params.preview.showDomainBox;
     package.display.showFluidVolume = params.preview.showFluidVolume;
     package.display.fluidVolumeOpacity = static_cast<float>(params.preview.fluidVolumeOpacity);
     package.display.fluxVectorScale = static_cast<float>(params.preview.fluxVectorScale);
@@ -196,16 +190,6 @@ bool compileHeatPackage(const PackageCompileContext& context) {
     const BoundaryData* boundary = heat->boundaryHandle.key != 0
         ? context.payloads.get<BoundaryData>(heat->boundaryHandle)
         : nullptr;
-    if (boundary) {
-        for (uint32_t face = 0; face < 6; ++face) {
-            const BoundaryData::Face& authored = boundary->faces[face];
-            package.domainBoundaryTypes[face] = static_cast<uint32_t>(authored.thermalType);
-            package.domainBoundaryTemperaturesC[face] = authored.temperatureC;
-            package.domainBoundaryHeatFluxes[face] = authored.heatFlux;
-            package.domainBoundaryHeatTransferCoefficients[face] = authored.htc;
-            package.domainBoundaryInflowTemperaturesC[face] = authored.inflowTemperatureC;
-        }
-    }
 
     struct AuthoredHeatModel {
         const HeatModelData* data = nullptr;
@@ -268,13 +252,34 @@ bool compileHeatPackage(const PackageCompileContext& context) {
         domainPackage = nullptr;
     }
 
-    if (heat->active) {
-        if (modelsByRemesh.empty()) {
-            context.errors.push_back("HeatSolve requires at least one heat model.");
+    if (domainPackage && boundary && (heat->active || !boundary->assignments.empty())) {
+        ResolvedBoundaryConditions resolved{};
+        if (!voronoi || !resolveBoundaryConditions(
+                context, *voronoi, *domainPackage, boundary,
+                resolved, context.errors)) {
             return false;
         }
+        package.boundaryConditionByElement = std::move(resolved.conditionByElement);
+        package.boundaryMappingHash = resolved.mappingHash;
+        package.boundaryTypeHash = resolved.typeHash;
+        package.boundaryValueHash = resolved.valueHash;
+        package.domainBoundaryTypes.reserve(resolved.conditions.size());
+        package.domainBoundaryTemperaturesC.reserve(resolved.conditions.size());
+        package.domainBoundaryHeatFluxes.reserve(resolved.conditions.size());
+        package.domainBoundaryHeatTransferCoefficients.reserve(resolved.conditions.size());
+        package.domainBoundaryInflowTemperaturesC.reserve(resolved.conditions.size());
+        for (const BoundaryData::Face& condition : resolved.conditions) {
+            package.domainBoundaryTypes.push_back(static_cast<uint32_t>(condition.thermalType));
+            package.domainBoundaryTemperaturesC.push_back(condition.temperatureC);
+            package.domainBoundaryHeatFluxes.push_back(condition.heatFlux);
+            package.domainBoundaryHeatTransferCoefficients.push_back(condition.htc);
+            package.domainBoundaryInflowTemperaturesC.push_back(condition.inflowTemperatureC);
+        }
+    }
+
+    if (heat->active) {
         std::unordered_set<uint64_t> domainRemeshKeys;
-        for (const NodeDataHandle& handle : voronoi->modelMeshHandles) {
+        for (const NodeDataHandle& handle : voronoi->embeddedRemeshHandles) {
             NodeDataHandle resolvedRemeshHandle{};
             if (!context.payloads.resolveRemesh(handle, &resolvedRemeshHandle) ||
                 resolvedRemeshHandle.key == 0 ||
@@ -298,7 +303,7 @@ bool compileHeatPackage(const PackageCompileContext& context) {
 
     std::unordered_set<uint64_t> domainProductKeys;
     if (heat->active) {
-        for (const ProductHandle& handle : domainPackage->globalRemeshProducts) {
+        for (const ProductHandle& handle : domainPackage->embeddedRemeshProducts) {
             if (!handle.isValid() || !domainProductKeys.insert(handle.outputSocketKey).second) {
                 context.errors.push_back("Heat package's global Voronoi domain contains duplicate or invalid remesh publications.");
                 return false;
@@ -333,7 +338,7 @@ bool compileHeatPackage(const PackageCompileContext& context) {
                 return false;
             }
             bool inDomain = false;
-            for (const ProductHandle& handle : domainPackage->globalRemeshProducts) {
+            for (const ProductHandle& handle : domainPackage->embeddedRemeshProducts) {
                 inDomain = inDomain || isSamePublication(handle, remeshPackage->productHandle);
             }
             if (!inDomain) {
@@ -382,6 +387,11 @@ bool compileHeatPackage(const PackageCompileContext& context) {
             package.fluidConductivity = fluid->conductivity;
             package.fluidInitialTemperatureC = fluid->initialTemperatureC;
         }
+    }
+    if (heat->active && package.models.empty() && !package.hasFluid) {
+        context.errors.push_back(
+            "HeatSolve requires at least one heat model or a Fluid input for a fluid-only thermal domain.");
+        return false;
     }
     if (heat->cfdHandle.key != 0) {
         const CFDPackage* cfdPackage = context.packages.findAny<CFDPackage>(heat->cfdHandle.key);

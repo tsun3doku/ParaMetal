@@ -4,7 +4,7 @@
 #include "CameraController.hpp"
 #include "ModelSelection.hpp"
 #include "render/WindowRuntimeState.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <cmath>
 

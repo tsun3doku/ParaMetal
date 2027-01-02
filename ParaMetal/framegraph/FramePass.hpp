@@ -4,6 +4,7 @@
 #include "scene/SceneView.hpp"
 #include "scene/SubselectionPickState.hpp"
 
+#include <unordered_set>
 #include <vector>
 
 class ModelSelection;
@@ -35,6 +36,7 @@ struct RenderServices {
     WireframeRenderer* wireframeRenderer = nullptr;
     const SubselectionPickState* subselectionPick = nullptr;
     const std::vector<uint32_t>* displayedModelIds = nullptr;
+    const std::unordered_set<uint32_t>* excludedRuntimeModelIds = nullptr;
 };
 
 class Pass {

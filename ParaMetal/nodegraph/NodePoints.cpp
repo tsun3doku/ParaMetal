@@ -277,9 +277,6 @@ void NodePoints::execute(NodeKernelEval& eval) const {
         const float dimY = std::max(params.dimY, 0.001f);
         const float dimZ = std::max(params.dimZ, 0.001f);
 
-        payload.domainMinimum = glm::vec3(-dimX, -dimY, -dimZ) * 0.5f;
-        payload.domainMaximum = glm::vec3( dimX,  dimY,  dimZ) * 0.5f;
-
         if (params.distribution == PointsDistribution::UniformGrid) {
             generateUniformGrid(count, dimX, dimY, dimZ, payload.positions);
         } else {

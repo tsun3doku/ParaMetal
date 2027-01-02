@@ -40,7 +40,7 @@ static_assert(sizeof(AdvectionFace) == 8, "AdvectionFace must match GPU stride")
 
 struct AdvectionBoundaryFace {
     uint32_t node = 0;
-    uint32_t domainFace = UINT32_MAX;
+    uint32_t conditionIndex = UINT32_MAX;
 };
 static_assert(sizeof(AdvectionBoundaryFace) == 8, "AdvectionBoundaryFace must match GPU stride");
 

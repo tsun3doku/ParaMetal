@@ -71,6 +71,8 @@ struct DeviceModelGeometryView {
   uint32_t runtimeModelId = 0;
   float3 boundsMin{0.0f};
   float3 boundsMax{0.0f};
+  const uint32_t *triangleComponents = nullptr;
+  uint32_t componentCount = 0;
 };
 
 struct DeviceModelGeometry {
@@ -100,6 +102,9 @@ struct DeviceModelGeometry {
   cudaUtils::CudaBuffer<uint32_t> intrinsicElementIds;
   cudaUtils::CudaBuffer<glm::vec3> intrinsicBaryCoords;
   uint32_t intrinsicVertexCount = 0;
+
+  cudaUtils::CudaBuffer<uint32_t> triangleComponents;
+  uint32_t componentCount = 0;
 
   void reset();
   size_t voxelCellCount() const;
@@ -359,6 +364,15 @@ __host__ __device__ inline float3 canonicalFromWorld(const DeviceVoxelGrid &grid
       (point.z - grid.gridMin.z) * grid.scale);
 }
 
+__host__ __device__ inline double3 canonicalFromWorldDouble(
+    const DeviceVoxelGrid &grid,
+    float3 point) {
+  return make_double3(
+      (double(point.x) - double(grid.gridMin.x)) * double(grid.scale),
+      (double(point.y) - double(grid.gridMin.y)) * double(grid.scale),
+      (double(point.z) - double(grid.gridMin.z)) * double(grid.scale));
+}
+
 __host__ __device__ inline double3 canonicalToWorld(
     double3 point,
     double3 domainMin,
@@ -393,6 +407,42 @@ bool uploadGeometries(
     const RVDInput& input,
     std::vector<DeviceModelGeometry>& geometries,
     RVDGeometryStatus& geometryStatus,
+    cudaStream_t stream = nullptr);
+
+bool uploadDomainGeometry(
+    const ModelGeometry& source,
+    DeviceModelGeometry& geometry,
+    RVDGeometryStatus& geometryStatus,
+    cudaStream_t stream = nullptr);
+
+bool buildGeometryComponents(
+    const std::vector<uint32_t>& indices,
+    std::vector<uint32_t>& triangleComponents,
+    uint32_t& componentCount);
+
+bool computeGeometryComponentVolumeSigns(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    const std::vector<uint32_t>& triangleComponents,
+    uint32_t componentCount,
+    std::vector<int32_t>& signs);
+
+bool uploadTriangleComponents(
+    DeviceModelGeometry& geometry,
+    const std::vector<uint32_t>& triangleComponents,
+    uint32_t componentCount,
+    cudaStream_t stream = nullptr);
+
+bool classifyGeometryPoints(
+    const DeviceModelGeometry& geometry,
+    const std::vector<glm::vec4>& points,
+    std::vector<uint32_t>& classifications,
+    cudaStream_t stream = nullptr);
+
+bool computeGeometryPointComponentWindings(
+    const DeviceModelGeometry& geometry,
+    const std::vector<glm::vec4>& points,
+    std::vector<double>& windings,
     cudaStream_t stream = nullptr);
 
 bool uploadIntrinsicSurfaceGeometry(

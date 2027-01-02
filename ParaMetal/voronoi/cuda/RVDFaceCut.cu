@@ -122,17 +122,19 @@ static __global__ void verifyFaceCuts(const FaceBoundarySegment *segments, uint3
   }
 }
 
-bool canonicalizeFaceCutVertices(std::vector<ModelRestriction> &models, cudaStream_t stream) {
+bool canonicalizeFaceCutVertices(
+    std::vector<ModelRestriction> &models,
+    ModelRestriction *domainRestriction,
+    cudaStream_t stream) {
   constexpr uint32_t BlockSize = 256;
   cudaUtils::CudaBuffer<uint8_t> scanScratch;
   uint32_t segmentIdOffset = 0u;
   uint32_t canonicalBase = 0u;
 
-  for (size_t m = 0; m < models.size(); ++m) {
-    ModelRestriction &model = models[m];
+  const auto canonicalizeModel = [&](ModelRestriction &model) -> bool {
     const size_t segmentCount = model.devFaceSegments.size();
     const size_t vertexCount = model.devRestrictedVertexKeys.size();
-    if (segmentCount == 0 && vertexCount == 0) continue;
+    if (segmentCount == 0 && vertexCount == 0) return true;
     if (segmentCount > 0 && vertexCount == 0) return false;
     if (segmentCount > size_t(UINT32_MAX) - segmentIdOffset) return false;
     if (vertexCount > size_t(RvdGeneratedVertexIdBit)) return false;
@@ -226,6 +228,14 @@ bool canonicalizeFaceCutVertices(std::vector<ModelRestriction> &models, cudaStre
       return false;
     }
     model.devRestrictedVertexKeys.reset();
+    return true;
+  };
+
+  for (ModelRestriction &model : models) {
+    if (!canonicalizeModel(model)) return false;
+  }
+  if (domainRestriction != nullptr && !canonicalizeModel(*domainRestriction)) {
+    return false;
   }
   return true;
 }

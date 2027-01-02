@@ -20,7 +20,7 @@ class KNNNeighbors;
 
 constexpr uint32_t RVDRetryPlaneCount = 128;
 constexpr uint32_t RVDRetryVertexCount = 128;
-constexpr uint32_t RVDRetryTriangleCount = 768;
+constexpr uint32_t RVDRetryTriangleCount = 4096;
 
 constexpr uint32_t RVDOverflowPlaneCount = 512;
 constexpr uint32_t RVDOverflowVertexCount = 512;
@@ -48,10 +48,13 @@ struct ModelGeometry {
 struct RVDInput {
   const std::vector<glm::vec4> *seeds = nullptr;
   KNNNeighbors *seedSpatialIndex = nullptr;
-  const std::array<glm::vec3, 8> *domainCorners = nullptr;
-  const std::vector<ModelGeometry> *geometries = nullptr;};
+  const ModelGeometry *domainGeometry = nullptr;
+  const std::vector<ModelGeometry> *embeddedGeometries = nullptr;
+};
 
 inline constexpr uint32_t InvalidId = 0xffffffffu;
+inline constexpr uint32_t UnresolvedMaterial = 0xfffffffeu;
+inline constexpr uint32_t ExteriorRegionId = 0xfffffffdu;
 
 struct RestrictedSurface {
   uint32_t cellId = 0;
@@ -107,6 +110,11 @@ inline const char *rvdGeometryStatusName(RVDGeometryStatus status) {
 
 struct RVDResult {
   std::vector<glm::vec4> seedPositions;
+  cudaUtils::CudaBuffer<VoronoiSurfaceVertex> surfaceVertices;
+  uint32_t domainSurfaceVertexCount = 0;
+  std::vector<uint32_t> embeddedSurfaceVertexCounts;
+  cudaUtils::CudaBuffer<uint32_t> cellNeighborOffsets;
+  cudaUtils::CudaBuffer<uint32_t> cellNeighbors;
   RVDGeometryStatus geometryStatus = RVDGeometryStatus::Success;
 };
 
@@ -131,12 +139,13 @@ public:
   const glm::dvec3 *faceAreaVectorsCuda() const;
   const glm::dvec3 *faceMomentsCuda() const;
   const uint8_t *faceTypesCuda() const;
-  const uint32_t *faceDomainFacesCuda() const;
+  const uint32_t *faceBoundaryElementsCuda() const;
   const uint32_t *faceLoopOffsetsCuda() const;
   const uint32_t *loopVertexOffsetsCuda() const;
   const glm::dvec3 *loopVerticesCuda() const;
   const uint32_t *cellFragmentOffsetsCuda() const;
   const uint32_t *cellFragmentsCuda() const;
+  const uint8_t *cellFullyOccupiedCuda() const;
   const uint32_t *fragmentFaceOffsetsCuda() const;
   const uint32_t *fragmentFaceSidesCuda() const;
   const uint32_t *boundaryFaceIndicesCuda() const;

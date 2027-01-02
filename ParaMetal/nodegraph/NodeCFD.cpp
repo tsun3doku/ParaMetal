@@ -43,7 +43,6 @@ static NodeTypeDefinition buildCFDNode() {
             makeEnumParamDefinition(nodegraphparams::cfd::MomentumFlux, "Momentum Flux", "Upwind", {"Upwind", "Central"}),
 
             {nodegraphparams::cfd::ShowStreamlines, "Show Streamlines", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
-            {nodegraphparams::cfd::ShowDomainBox, "Show Domain Box", NodeGraphParamType::Bool, 0.0, 0, true, "", false},
             {nodegraphparams::cfd::ShowVelocityPalette, "Show Velocity Palette", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
             {nodegraphparams::cfd::ShowSlice, "Show Slice", NodeGraphParamType::Bool, 0.0, 0, false, "", false},
             makeEnumParamDefinition(nodegraphparams::cfd::SliceAxis, "Slice Axis", "X", {"X", "Y", "Z"}),

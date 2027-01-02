@@ -23,6 +23,7 @@ __global__ void countPressureFactorKernel(
     const uint32_t* __restrict__ incidenceFaces,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     uint32_t* __restrict__ counts,
     double3* __restrict__ outletAreas,
     uint32_t* __restrict__ error) {
@@ -42,7 +43,7 @@ __global__ void countPressureFactorKernel(
             continue;
         }
         const CFDBoundaryFaceGpu& boundary = boundaryFaces[boundaryIndex];
-        if (boundary.boundaryCondition >= BoundaryConditionCount) {
+        if (boundary.boundaryCondition >= boundaryConditionCount) {
             atomicOr(error, ErrorInvalidBoundary);
             continue;
         }
@@ -109,6 +110,7 @@ __global__ void markOutletComponentsKernel(
     uint32_t boundaryFaceCount,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const uint32_t* __restrict__ components,
     uint32_t componentCount,
     uint32_t* __restrict__ componentHasOutlet,
@@ -121,7 +123,7 @@ __global__ void markOutletComponentsKernel(
         return;
     }
     const uint32_t conditionIndex = boundary.boundaryCondition;
-    if (conditionIndex >= BoundaryConditionCount) {
+    if (conditionIndex >= boundaryConditionCount) {
         atomicOr(error, ErrorInvalidBoundary);
         return;
     }
@@ -272,9 +274,11 @@ bool CFDSolver::buildCompatiblePressureOperator(
     if (runtime.getFluidNodeCount() == 0u ||
         runtime.flowFaceCount() == 0u ||
         runtime.pressureComponentsCuda() == nullptr ||
-        boundaryConditionGpu.size() < BoundaryConditionCount) {
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
+        boundaryConditionCount() == 0u) {
         return false;
     }
+    const uint32_t conditionCount = boundaryConditionCount();
     const uint32_t cellCount = runtime.getFluidNodeCount();
     const uint32_t faceCount = runtime.flowFaceCount();
     const uint32_t boundaryFaceCount = runtime.flowBoundaryFaceCount();
@@ -338,7 +342,8 @@ bool CFDSolver::buildCompatiblePressureOperator(
         pressureKernels::markOutletComponentsKernel<<<
             boundaryBlocks, pressureKernels::BlockSize, 0u, stream>>>(
             cellCount, boundaryFaceCount, runtime.boundaryFacesCuda(),
-            boundaryConditionGpu.get(), runtime.pressureComponentsCuda(),
+            boundaryConditionGpu.get(), conditionCount,
+            runtime.pressureComponentsCuda(),
             componentCount, pressure.componentHasOutlet.get(),
             pressure.error.get());
     }
@@ -368,6 +373,7 @@ bool CFDSolver::buildCompatiblePressureOperator(
         cellCount, faceCount, boundaryFaceCount,
         runtime.incidenceOffsetsCuda(), runtime.incidenceFacesCuda(),
         runtime.boundaryFacesCuda(), boundaryConditionGpu.get(),
+        conditionCount,
         factorCounts.get(), pressure.factorOutletAreas.get(), factorError.get());
     if (!cudaUtils::cudaCheck(cudaGetLastError(), "count pressure factor entries") ||
         !cudaUtils::cudaCheck(
@@ -456,7 +462,7 @@ bool CFDSolver::buildCompatiblePressureOperator(
     std::vector<uint2> hostFaceCells(faceCount);
     std::vector<float4> hostFaceAreaVectors(faceCount);
     std::vector<CFDBoundaryFaceGpu> hostBoundary(boundaryFaceCount);
-    std::vector<BoundaryConditionGpu> hostConditions(BoundaryConditionCount);
+    std::vector<BoundaryConditionGpu> hostConditions(conditionCount);
     std::vector<float> hostVolumes(cellCount);
     if (!cudaUtils::cudaCheck(
             cudaMemcpyAsync(
@@ -480,7 +486,7 @@ bool CFDSolver::buildCompatiblePressureOperator(
         !cudaUtils::cudaCheck(
             cudaMemcpyAsync(
                 hostConditions.data(), boundaryConditionGpu.get(),
-                size_t(BoundaryConditionCount) * sizeof(BoundaryConditionGpu),
+                size_t(conditionCount) * sizeof(BoundaryConditionGpu),
                 cudaMemcpyDeviceToHost, stream),
             "read boundary conditions for compatible pressure") ||
         !cudaUtils::cudaCheck(
@@ -513,7 +519,7 @@ bool CFDSolver::buildCompatiblePressureOperator(
     for (uint32_t boundary = 0u; boundary < boundaryFaceCount; ++boundary) {
         const CFDBoundaryFaceGpu& face = hostBoundary[boundary];
         if (face.cell >= cellCount ||
-            face.boundaryCondition >= BoundaryConditionCount) {
+            face.boundaryCondition >= conditionCount) {
             return false;
         }
         if (hostConditions[face.boundaryCondition].type !=

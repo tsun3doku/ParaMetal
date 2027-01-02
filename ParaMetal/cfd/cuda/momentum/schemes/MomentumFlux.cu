@@ -184,6 +184,7 @@ static __global__ void boundaryMomentumFluxKernel(
     uint32_t faceCount,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const float4* __restrict__ viscousFaceGeometry,
     const float4* __restrict__ cellGradients,
     const float* __restrict__ coefficients,
@@ -205,7 +206,7 @@ static __global__ void boundaryMomentumFluxKernel(
         return;
     }
     const uint32_t conditionIndex = boundary.boundaryCondition;
-    if (conditionIndex >= BoundaryConditionCount) {
+    if (conditionIndex >= boundaryConditionCount) {
         atomicOr(error, ErrorInvalidBoundary);
         faceMomentumFlux[face] =
             make_float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -315,6 +316,7 @@ void launchMomentumFluxes(
     const float4* viscousFaceGeometry,
     const CFDBoundaryFaceGpu* boundaryFaces,
     const BoundaryConditionGpu* boundaryConditions,
+    uint32_t boundaryConditionCount,
     const float4* cellGradients,
     const float* coefficients,
     const glm::vec4* cellAverages,
@@ -338,6 +340,7 @@ void launchMomentumFluxes(
             (boundaryFaceCount + BlockSize - 1u) / BlockSize;
         boundaryMomentumFluxKernel<<<blocks, BlockSize, 0, stream>>>(
             boundaryFaceCount, faceCount, boundaryFaces, boundaryConditions,
+            boundaryConditionCount,
             viscousFaceGeometry, cellGradients, coefficients, cellAverages,
             faceConvectiveMoments, viscosity, faceFlux, faceMomentumFlux,
             error);

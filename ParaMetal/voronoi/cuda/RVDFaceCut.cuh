@@ -6,6 +6,9 @@
 
 namespace voronoi {
 
-bool canonicalizeFaceCutVertices(std::vector<ModelRestriction> &models, cudaStream_t stream);
+bool canonicalizeFaceCutVertices(
+    std::vector<ModelRestriction> &models,
+    ModelRestriction *domainRestriction,
+    cudaStream_t stream);
 
 } // namespace voronoi

@@ -8,7 +8,6 @@ struct NodeGraphNode;
 
 struct CFDPreviewSettings {
     bool showStreamlines = false;
-    bool showDomainBox = false;
     bool showVelocityPalette = false;
     bool showSlice = false;
     int sliceAxis = 0;
@@ -47,7 +46,6 @@ constexpr uint32_t Duration = 9;
 constexpr uint32_t TimeScheme = 36;
 constexpr uint32_t ReconstructionScheme = 37;
 constexpr uint32_t MomentumFlux = 39;
-constexpr uint32_t ShowDomainBox = 24;
 constexpr uint32_t ShowStreamlines = 28;
 constexpr uint32_t ShowVelocityPalette = 29;
 constexpr uint32_t ShowSlice = 30;

@@ -513,17 +513,14 @@ void SimVolumeRenderer::setVolumeGrid(const glm::vec3& gridMin, const glm::ivec3
     }
 }
 
-void SimVolumeRenderer::setVolumeDomain(const std::array<glm::vec3, 8>& corners) {
-    const glm::vec3 origin = corners[0];
-    const glm::vec3 axisX = corners[1] - origin;
-    const glm::vec3 axisY = corners[2] - origin;
-    const glm::vec3 axisZ = corners[4] - origin;
+void SimVolumeRenderer::setVolumeDomain(const glm::vec3& domainMin, const glm::vec3& domainMax) {
+    const glm::vec3 size = domainMax - domainMin;
 
     glm::mat4 domainToWorld(1.0f);
-    domainToWorld[0] = glm::vec4(axisX, 0.0f);
-    domainToWorld[1] = glm::vec4(axisY, 0.0f);
-    domainToWorld[2] = glm::vec4(axisZ, 0.0f);
-    domainToWorld[3] = glm::vec4(origin, 1.0f);
+    domainToWorld[0] = glm::vec4(size.x, 0.0f, 0.0f, 0.0f);
+    domainToWorld[1] = glm::vec4(0.0f, size.y, 0.0f, 0.0f);
+    domainToWorld[2] = glm::vec4(0.0f, 0.0f, size.z, 0.0f);
+    domainToWorld[3] = glm::vec4(domainMin, 1.0f);
 
     if (std::abs(glm::determinant(domainToWorld)) > 1e-12f) {
         worldToDomain = glm::inverse(domainToWorld);

@@ -171,11 +171,6 @@ void ViewportRenderer::synchronize(QQuickRhiItem* item) {
             runtime.cancelProbePicking();
         }
     }
-    int boundaryFaceNode = 0;
-    bool boundaryFaceArmed = false;
-    if (mailbox.takeBoundaryFaceEditing(boundaryFaceNode, boundaryFaceArmed, runtimeFresh)) {
-        runtime.setBoundaryFaceEditing(boundaryFaceNode, boundaryFaceArmed);
-    }
     runtime.applyInteractionMailbox(mailbox, runtimeFresh);
     float paletteMin = 0.0f, paletteMax = 100.0f;
     if (mailbox.takeHeatPaletteRange(paletteMin, paletteMax, runtimeFresh)) runtime.setHeatPaletteRange(paletteMin, paletteMax);

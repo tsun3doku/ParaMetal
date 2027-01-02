@@ -94,9 +94,7 @@ static bool buildBaseElements(
         }
 
         std::sort(elements.begin(), elements.end());
-        elements.erase(
-            std::unique(elements.begin(), elements.end()),
-            elements.end());
+        elements.erase(std::unique(elements.begin(), elements.end()), elements.end());
 
         return true;
     }
@@ -115,19 +113,13 @@ static bool buildBaseElements(
 
     switch (elementType) {
     case MeshElementType::Vertex:
-        elements.assign(
-            remesh.surfaceVertexIds.begin(),
-            remesh.surfaceVertexIds.end());
+        elements.assign(remesh.surfaceVertexIds.begin(), remesh.surfaceVertexIds.end());
         break;
     case MeshElementType::Edge:
-        elements.assign(
-            remesh.surfaceEdgeIds.begin(),
-            remesh.surfaceEdgeIds.end());
+        elements.assign(remesh.surfaceEdgeIds.begin(), remesh.surfaceEdgeIds.end());
         break;
     case MeshElementType::Face:
-        elements.assign(
-            remesh.surfaceFaceIds.begin(),
-            remesh.surfaceFaceIds.end());
+        elements.assign(remesh.surfaceFaceIds.begin(), remesh.surfaceFaceIds.end());
         break;
     default:
         error = "Unsupported intrinsic selection type.";
@@ -138,10 +130,7 @@ static bool buildBaseElements(
     return true;
 }
 
-static bool groupSourceSocketKey(
-    const NodeGraphState& graph,
-    const NodeGraphNode& group,
-    uint64_t& outSocketKey);
+static bool groupSourceSocketKey(const NodeGraphState& graph, const NodeGraphNode& group, uint64_t& outSocketKey);
 
 static std::string groupSelectionSignature(uint64_t geometryIdentity) {
     return "geometry:" + std::to_string(geometryIdentity);
@@ -151,14 +140,34 @@ static std::string groupSelectionSignature(const RemeshData& remesh) {
     return "remesh:" + std::to_string(remesh.surfaceGeometryHash);
 }
 
+static uint64_t geometryTopologyIdentity(const GeometryData& geometry) {
+    uint64_t hash = HashBuilder::start();
+    HashBuilder::combineString(hash, "geometry.topology.v1");
+    HashBuilder::combine(hash, static_cast<uint64_t>(geometry.vertexPositions.size() / 3));
+    HashBuilder::combinePodVector(hash, geometry.triangleIndices);
+    HashBuilder::combine(hash, static_cast<uint64_t>(geometry.groups.size()));
+    for (const MeshGroup& group : geometry.groups) {
+        HashBuilder::combineString(hash, group.key);
+        HashBuilder::combineString(hash, group.name);
+        HashBuilder::combineString(hash, group.source);
+        HashBuilder::combine(hash, static_cast<uint64_t>(group.elementType));
+        HashBuilder::combine(hash, static_cast<uint64_t>(group.elements.size()));
+        for (uint64_t element : group.elements) {
+            HashBuilder::combine(hash, element);
+        }
+    }
+    return hash;
+}
+
 static uint64_t groupGeometryIdentity(
     const NodePayloadRegistry& payloads,
     const NodeDataHandle& handle) {
     NodeDataHandle geometryHandle{};
-    if (!payloads.resolveGeometry(handle, &geometryHandle)) {
+    const GeometryData* geometry = payloads.resolveGeometry(handle, &geometryHandle);
+    if (!geometry) {
         return 0;
     }
-    return payloads.resolveHash(geometryHandle, HashDomain::Geometry);
+    return geometryTopologyIdentity(*geometry);
 }
 
 static bool validateGroupSelection(
@@ -213,8 +222,7 @@ static bool validateGroupSelection(
             uint32_t a = 0;
             uint32_t b = 0;
             unpackMeshEdge(element, a, b);
-            if (a == b || a >= vertexCount || b >= vertexCount ||
-                edges.find(element) == edges.end()) {
+            if (a == b || a >= vertexCount || b >= vertexCount || edges.find(element) == edges.end()) {
                 error = "Selection references a missing edge.";
                 return false;
             }
@@ -233,11 +241,8 @@ static bool validateGroupSelection(
     std::string& error) {
     error.clear();
 
-    if (!std::is_sorted(
-            selection.elements.begin(), selection.elements.end()) ||
-        std::adjacent_find(
-            selection.elements.begin(), selection.elements.end()) !=
-            selection.elements.end()) {
+    if (!std::is_sorted(selection.elements.begin(), selection.elements.end()) ||
+        std::adjacent_find(selection.elements.begin(), selection.elements.end()) != selection.elements.end()) {
         error = "Selection elements must be sorted and unique.";
         return false;
     }
@@ -246,8 +251,7 @@ static bool validateGroupSelection(
     switch (selection.elementType) {
     case MeshElementType::Face:
         if (remesh.surfaceTriangleIndices.size() % 3 != 0 ||
-            remesh.surfaceFaceIds.size() !=
-                remesh.surfaceTriangleIndices.size() / 3) {
+            remesh.surfaceFaceIds.size() != remesh.surfaceTriangleIndices.size() / 3) {
             error = "Intrinsic face mapping does not match surface topology.";
             return false;
         }
@@ -262,8 +266,7 @@ static bool validateGroupSelection(
         break;
     case MeshElementType::Edge:
         if (remesh.surfaceEdgeIds.empty() ||
-            !std::is_sorted(
-                remesh.surfaceEdgeIds.begin(), remesh.surfaceEdgeIds.end())) {
+            !std::is_sorted(remesh.surfaceEdgeIds.begin(), remesh.surfaceEdgeIds.end())) {
             error = "Intrinsic edge mapping is invalid.";
             return false;
         }
@@ -285,8 +288,7 @@ static bool validateGroupSelection(
 
     for (uint64_t element : selection.elements) {
         if (element > UINT32_MAX ||
-            validElements.find(static_cast<uint32_t>(element)) ==
-                validElements.end()) {
+            validElements.find(static_cast<uint32_t>(element)) == validElements.end()) {
             error = "Selection references a missing intrinsic element.";
             return false;
         }
@@ -333,8 +335,7 @@ static bool loadAuthoredMeshSelection(
         return false;
     }
     if (!outSelection.elements.empty() &&
-        params.selectionSignature !=
-            groupSelectionSignature(geometryIdentity)) {
+        params.selectionSignature != groupSelectionSignature(geometryIdentity)) {
         error = "Group selection is stale for the current input geometry.";
         return false;
     }
@@ -414,17 +415,12 @@ static bool loadAuthoredIntrinsicSelection(
     return validateGroupSelection(remesh, outSelection, error);
 }
 
-static bool groupSourceSocketKey(
-    const NodeGraphState& graph,
-    const NodeGraphNode& group,
-    uint64_t& outSocketKey) {
-    const std::size_t meshInputIndex =
-        inputIndexOf(group, "Mesh");
+static bool groupSourceSocketKey(const NodeGraphState& graph, const NodeGraphNode& group, uint64_t& outSocketKey) {
+    const std::size_t meshInputIndex = inputIndexOf(group, "Mesh");
     if (meshInputIndex >= group.inputs.size()) {
         return false;
     }
-    const NodeGraphEdge* edge = graph.edges.incomingEdge(
-        group.id, group.inputs[meshInputIndex].id);
+    const NodeGraphEdge* edge = graph.edges.incomingEdge(group.id, group.inputs[meshInputIndex].id);
     if (!edge) {
         return false;
     }
@@ -481,6 +477,7 @@ static NodeTypeDefinition buildGroupNode() {
 NodeTypeDefinition buildGroupDefinition() {
     NodeTypeDefinition definition = buildGroupNode();
     definition.actions.push_back({
+
         nodegraphparams::group::ActionSelectElements,
         "Select Elements",
         NodeInteractionType::MeshSubselection,
@@ -549,13 +546,10 @@ void NodeGroup::execute(NodeKernelEval& eval) const {
     std::string selectionError;
     const uint64_t geometryIdentity = inputRemesh
         ? 0
-        : groupGeometryIdentity(
-              *payloadRegistry, inputBlock->payloadHandle);
+        : groupGeometryIdentity(*payloadRegistry, inputBlock->payloadHandle);
     const bool selectionLoaded = inputRemesh
-        ? loadAuthoredIntrinsicSelection(
-            params, *inputRemesh, selection, selectionError)
-        : loadAuthoredMeshSelection(
-            params, *inputGeometry, geometryIdentity, selection, selectionError);
+        ? loadAuthoredIntrinsicSelection(params, *inputRemesh, selection, selectionError)
+        : loadAuthoredMeshSelection(params, *inputGeometry, geometryIdentity, selection, selectionError);
     if (!selectionLoaded) {
         eval.error = std::move(selectionError);
         return;
@@ -566,18 +560,15 @@ void NodeGroup::execute(NodeKernelEval& eval) const {
         params.operation != GroupOperation::Replace) {
         std::string baseError;
         const bool baseBuilt = inputRemesh
-            ? buildBaseElements(
-                *inputRemesh, params.elementType, baseElements, baseError)
-            : buildBaseElements(
-                *inputGeometry, params.elementType, baseElements, baseError);
+            ? buildBaseElements(*inputRemesh, params.elementType, baseElements, baseError)
+            : buildBaseElements(*inputGeometry, params.elementType, baseElements, baseError);
         if (!baseBuilt) {
             eval.error = std::move(baseError);
             return;
         }
     }
 
-    const std::vector<uint64_t> resultElements =
-        combineSelection(baseElements, selection.elements, params.operation);
+    const std::vector<uint64_t> resultElements = combineSelection(baseElements, selection.elements, params.operation);
 
     const std::string outputKey = groupOutputKey(eval.node);
 
@@ -598,16 +589,12 @@ void NodeGroup::execute(NodeKernelEval& eval) const {
     }
 }
 
-void NodeGroup::inspect(
-    const NodeAuthoringContext& context,
-    NodeInspection& out) const {
+void NodeGroup::inspect(const NodeAuthoringContext& context, NodeInspection& out) const {
     out = {};
 
     if (!context.node.outputs.empty()) {
-        const uint64_t outputKey =
-            NodeSocketKey(context.node.id, context.node.outputs.front().id).value;
-        const EvaluatedSocketValue* evaluated =
-            context.evaluation.outputFor(outputKey);
+        const uint64_t outputKey = NodeSocketKey(context.node.id, context.node.outputs.front().id).value;
+        const EvaluatedSocketValue* evaluated = context.evaluation.outputFor(outputKey);
         if (evaluated) {
             if (evaluated->status == EvaluatedSocketStatus::Error) {
                 out.fields.push_back({
@@ -679,43 +666,32 @@ bool NodeGroup::beginInteraction(
         : groupGeometryIdentity(
               context.payloads, evaluated->data.payloadHandle);
     const bool hasAuthoredSelection = !params.selectedElements.empty();
-    const bool selectionStale =
-        hasAuthoredSelection &&
-        !params.selectionSignature.empty() &&
-        (remesh
+    const bool selectionStale = hasAuthoredSelection && !params.selectionSignature.empty() && (remesh
              ? params.selectionSignature != groupSelectionSignature(*remesh)
-             : geometryIdentity != 0 &&
-               params.selectionSignature !=
-                   groupSelectionSignature(geometryIdentity));
+             : geometryIdentity != 0 && params.selectionSignature != groupSelectionSignature(geometryIdentity));
 
     MeshSelection selection{};
     if (selectionStale) {
         selection.elementType = params.elementType;
     } else {
         const bool loaded = remesh
-            ? loadAuthoredIntrinsicSelection(
-                params, *remesh, selection, error)
-            : loadAuthoredMeshSelection(
-                params, *geometry, geometryIdentity, selection, error);
+            ? loadAuthoredIntrinsicSelection(params, *remesh, selection, error)
+            : loadAuthoredMeshSelection(params, *geometry, geometryIdentity, selection, error);
         if (!loaded) {
             return false;
         }
     }
 
-    const NodeGraphSocket* output =
-        context.node.outputOfType(payloadtypes::Group);
+    const NodeGraphSocket* output = context.node.outputOfType(payloadtypes::Group);
     if (!output) {
         error = "Group output is missing.";
         return false;
     }
 
-    uint64_t displaySocketKey =
-        NodeSocketKey(context.node.id, output->id).value;
+    uint64_t displaySocketKey = NodeSocketKey(context.node.id, output->id).value;
     if (remesh) {
         NodeDataHandle remeshHandle{};
-        if (!context.payloads.resolveRemesh(
-                evaluated->data.payloadHandle, &remeshHandle) ||
-            remeshHandle.key == 0) {
+        if (!context.payloads.resolveRemesh(evaluated->data.payloadHandle, &remeshHandle) || remeshHandle.key == 0) {
             error = "Group intrinsic display surface is unavailable.";
             return false;
         }
@@ -743,8 +719,7 @@ bool NodeGroup::previewInteraction(
         return false;
     }
 
-    const MeshSelection* selection =
-        std::get_if<MeshSelection>(&authored);
+    const MeshSelection* selection = std::get_if<MeshSelection>(&authored);
     if (!selection) {
         error = "Expected a mesh selection.";
         return false;
@@ -786,20 +761,15 @@ bool NodeGroup::previewInteraction(
     if (params.useBaseGroup &&
         params.operation != GroupOperation::Replace) {
         const bool baseBuilt = remesh
-            ? buildBaseElements(
-                *remesh, params.elementType, baseElements, error)
-            : buildBaseElements(
-                *geometry, params.elementType, baseElements, error);
+            ? buildBaseElements(*remesh, params.elementType, baseElements, error)
+            : buildBaseElements(*geometry, params.elementType, baseElements, error);
         if (!baseBuilt) {
             return false;
         }
     }
 
     MeshSelection preview = *selection;
-    preview.elements = combineSelection(
-        baseElements,
-        selection->elements,
-        params.operation);
+    preview.elements = combineSelection(baseElements, selection->elements, params.operation);
     display = std::move(preview);
     return true;
 }
@@ -817,8 +787,7 @@ bool NodeGroup::completeInteraction(
         return false;
     }
 
-    const MeshSelection* selection =
-        std::get_if<MeshSelection>(&result.value);
+    const MeshSelection* selection = std::get_if<MeshSelection>(&result.value);
     if (!selection) {
         error = "Expected a mesh selection result.";
         return false;
@@ -842,8 +811,7 @@ bool NodeGroup::completeInteraction(
             error)) {
         return false;
     }
-    if (sourceSocketKey != session.sourceSocketKey ||
-        binding != session.binding) {
+    if (sourceSocketKey != session.sourceSocketKey || binding != session.binding) {
         error = "Group input changed during selection editing.";
         return false;
     }
@@ -857,8 +825,7 @@ bool NodeGroup::completeInteraction(
 
     const uint64_t geometryIdentity = remesh
         ? 0
-        : groupGeometryIdentity(
-              context.payloads, evaluated->data.payloadHandle);
+        : groupGeometryIdentity(context.payloads, evaluated->data.payloadHandle);
     if (!remesh && !selection->elements.empty() && geometryIdentity == 0) {
         error = "Group input geometry identity is unavailable.";
         return false;
@@ -867,8 +834,7 @@ bool NodeGroup::completeInteraction(
     NodeGraphParamValue elementTypeParam{};
     elementTypeParam.id = nodegraphparams::group::ElementType;
     elementTypeParam.type = NodeGraphParamType::Enum;
-    elementTypeParam.enumValue =
-        groupElementTypeName(selection->elementType);
+    elementTypeParam.enumValue = groupElementTypeName(selection->elementType);
     elementTypeParam.intValue = static_cast<int64_t>(selection->elementType);
 
     NodeGraphParamValue selectionParam{};

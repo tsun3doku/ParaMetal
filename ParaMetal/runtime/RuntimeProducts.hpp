@@ -155,24 +155,23 @@ struct RemeshProduct {
 
 };
 
-struct SurfaceIncidence {
-    std::vector<uint32_t> runtimeModelIds;
-    std::vector<uint32_t> vertexCounts;
-    const uint32_t* vertexOffsets = nullptr;
-    const uint32_t* vertexFragments = nullptr;
-};
-
 struct VoronoiProduct {
-    uint32_t candidateNodeCount = 0;
-    VkBuffer candidateNeighborIndicesBuffer = VK_NULL_HANDLE;
-    VkDeviceSize candidateNeighborIndicesBufferOffset = 0;
+    uint32_t surfaceVertexCount = 0;
+    uint32_t domainSurfaceVertexCount = 0;
+    std::vector<uint32_t> embeddedSurfaceVertexCounts;
+    VkBuffer surfaceVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize surfaceVertexBufferOffset = 0;
+    VkBuffer cellNeighborOffsetsBuffer = VK_NULL_HANDLE;
+    VkDeviceSize cellNeighborOffsetsBufferOffset = 0;
+    VkBuffer cellNeighborsBuffer = VK_NULL_HANDLE;
+    VkDeviceSize cellNeighborsBufferOffset = 0;
     VkBuffer seedPositionBuffer = VK_NULL_HANDLE;
     VkDeviceSize seedPositionBufferOffset = 0;
-    VkBuffer candidatePointVertexBuffer = VK_NULL_HANDLE;
-    VkDeviceSize candidatePointVertexBufferOffset = 0;
+    VkBuffer pointVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize pointVertexBufferOffset = 0;
 
-    VkBuffer globalFragmentIdGridBuffer = VK_NULL_HANDLE;
-    VkDeviceSize globalFragmentIdGridBufferOffset = 0;
+    VkBuffer fragmentIdGridBuffer = VK_NULL_HANDLE;
+    VkDeviceSize fragmentIdGridBufferOffset = 0;
 
     const uint32_t* fragmentOwnerModelIdsCuda = nullptr;
     const glm::dvec3* fragmentCentroidsCuda = nullptr;
@@ -183,7 +182,7 @@ struct VoronoiProduct {
     const glm::dvec3* faceAreaVectorsCuda = nullptr;
     const glm::dvec3* faceMomentsCuda = nullptr;
     const uint8_t* faceTypesCuda = nullptr;
-    const uint32_t* faceDomainFacesCuda = nullptr;
+    const uint32_t* faceBoundaryElementsCuda = nullptr;
     const uint32_t* faceLoopOffsetsCuda = nullptr;
     const uint32_t* loopVertexOffsetsCuda = nullptr;
     const glm::dvec3* loopVerticesCuda = nullptr;
@@ -197,6 +196,8 @@ struct VoronoiProduct {
     uint32_t deviceContactCouplingCount = 0;
     uint32_t deviceSpaceFragmentCount = 0;
     uint32_t deviceSeedCount = 0;
+    uint32_t domainElementCount = 0;
+    uint32_t embeddedModelCount = 0;
 
     const uint32_t* boundaryFaceIndicesCuda = nullptr;
 
@@ -208,28 +209,23 @@ struct VoronoiProduct {
 
     const uint32_t* fragmentToSpaceIndexCuda = nullptr;
     const uint32_t* spaceToFragmentIndexCuda = nullptr;
-    glm::vec3 domainMin{0.0f};
-    glm::vec3 domainMax{0.0f};
+    glm::vec3 domainBoundsMin{0.0f};
+    glm::vec3 domainBoundsMax{0.0f};
     glm::vec3 volumeGridMin{0.0f};
     glm::ivec3 volumeGridDim{0, 0, 0};
     float volumeGridCellSize = 0.0f;
-    std::array<glm::vec3, 8> globalDomainCorners{};
-
-    std::vector<uint32_t> globalDisplayRuntimeModelIds;
-    std::vector<VkBuffer> globalDisplayVertexBuffers;
-    std::vector<VkDeviceSize> globalDisplayVertexBufferOffsets;
-    std::vector<VkBuffer> globalDisplayFaceIndexBuffers;
-    std::vector<VkDeviceSize> globalDisplayFaceIndexBufferOffsets;
-    std::vector<VkBuffer> globalDisplayCandidateBuffers;
-    std::vector<VkDeviceSize> globalDisplayCandidateBufferOffsets;
-    SurfaceIncidence surfaceIncidence;
+    std::vector<uint32_t> surfaceIncidenceRuntimeModelIds;
+    std::vector<uint32_t> surfaceIncidenceVertexCounts;
+    const uint32_t* surfaceIncidenceVertexOffsetsCuda = nullptr;
+    const uint32_t* surfaceIncidenceVertexFragmentsCuda = nullptr;
 
     HashValues hashes{};
 
     bool isValid() const {
         if (deviceFragmentCount == 0 || deviceFaceCount == 0 ||
             deviceSeedCount == 0 || deviceSpaceFragmentCount == 0 ||
-            deviceLoopCount == 0 || deviceLoopVertexCount == 0) {
+            deviceLoopCount == 0 || deviceLoopVertexCount == 0 ||
+            domainElementCount == 0) {
             return false;
         }
         if (fragmentOwnerModelIdsCuda == nullptr ||
@@ -238,7 +234,7 @@ struct VoronoiProduct {
             faceAreasCuda == nullptr ||
             faceAreaVectorsCuda == nullptr ||
             faceMomentsCuda == nullptr ||
-            faceTypesCuda == nullptr || faceDomainFacesCuda == nullptr ||
+            faceTypesCuda == nullptr || faceBoundaryElementsCuda == nullptr ||
             faceLoopOffsetsCuda == nullptr || loopVertexOffsetsCuda == nullptr ||
             loopVerticesCuda == nullptr ||
             fragmentFaceOffsetsCuda == nullptr ||
@@ -258,22 +254,21 @@ struct VoronoiProduct {
              contactCouplingAreasCuda == nullptr)) {
             return false;
         }
-        if (globalDisplayVertexBuffers.size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayVertexBufferOffsets.size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayFaceIndexBuffers.size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayFaceIndexBufferOffsets.size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayCandidateBuffers.size() != globalDisplayRuntimeModelIds.size() ||
-            globalDisplayCandidateBufferOffsets.size() != globalDisplayRuntimeModelIds.size()) {
-            return false;
-        }
         if (!(volumeGridDim.x >= 2 && volumeGridDim.y >= 2 && volumeGridDim.z >= 2) ||
             !(volumeGridCellSize > 0.0f)) {
             return false;
         }
-        if (surfaceIncidence.runtimeModelIds.empty() ||
-            surfaceIncidence.runtimeModelIds.size() != surfaceIncidence.vertexCounts.size() ||
-            surfaceIncidence.vertexOffsets == nullptr ||
-            surfaceIncidence.vertexFragments == nullptr) {
+        if (embeddedModelCount > 0u) {
+            if (surfaceIncidenceRuntimeModelIds.empty() ||
+                surfaceIncidenceRuntimeModelIds.size() != surfaceIncidenceVertexCounts.size() ||
+                surfaceIncidenceVertexOffsetsCuda == nullptr ||
+                surfaceIncidenceVertexFragmentsCuda == nullptr) {
+                return false;
+            }
+        } else if (!surfaceIncidenceRuntimeModelIds.empty() &&
+                   (surfaceIncidenceRuntimeModelIds.size() != surfaceIncidenceVertexCounts.size() ||
+                    surfaceIncidenceVertexOffsetsCuda == nullptr ||
+                    surfaceIncidenceVertexFragmentsCuda == nullptr)) {
             return false;
         }
         return true;
@@ -309,8 +304,7 @@ struct HeatProduct {
     HashValues hashes{};
 
     bool isValid() const {
-        return !modelRuntimeModelIds.empty() &&
-            modelRuntimeModelIds.size() == modelSurfaceBuffers.size() &&
+        return modelRuntimeModelIds.size() == modelSurfaceBuffers.size() &&
             modelRuntimeModelIds.size() == modelSurfaceBufferOffsets.size() &&
             modelRuntimeModelIds.size() == modelSurfacePointCounts.size() &&
             modelRuntimeModelIds.size() == modelSurfaceGradientBuffers.size() &&

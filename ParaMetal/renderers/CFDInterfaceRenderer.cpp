@@ -186,7 +186,8 @@ bool CFDInterfaceRenderer::updateGeometry(const RenderBinding &b) {
   if (!cfd::buildCFDInterfaceMeshCuda(
           b.boundaryFacesCuda, b.boundarySourceFacesCuda, b.boundaryFaceCount,
           b.faceLoopOffsetsCuda, b.loopVertexOffsetsCuda, b.loopVerticesCuda,
-          b.faceCount, b.loopCount, b.loopVertexCount, nullptr, 0, &n))
+          b.faceCount, b.loopCount, b.loopVertexCount,
+          b.embeddedWallBoundary, nullptr, 0, &n))
     return false;
   if (!n) {
     g.failed = false;
@@ -204,6 +205,7 @@ bool CFDInterfaceRenderer::updateGeometry(const RenderBinding &b) {
           b.boundaryFacesCuda, b.boundarySourceFacesCuda, b.boundaryFaceCount,
           b.faceLoopOffsetsCuda, b.loopVertexOffsetsCuda, b.loopVerticesCuda,
           b.faceCount, b.loopCount, b.loopVertexCount,
+          b.embeddedWallBoundary,
           reinterpret_cast<cfd::CFDInterfaceVertex *>(g.mapping.getPointer()),
           n, &g.count) ||
       cudaDeviceSynchronize() != cudaSuccess)

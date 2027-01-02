@@ -26,6 +26,7 @@ void launchMomentumFluxes(
     const float4* viscousFaceGeometry,
     const CFDBoundaryFaceGpu* boundaryFaces,
     const BoundaryConditionGpu* boundaryConditions,
+    uint32_t boundaryConditionCount,
     const float4* cellGradients,
     const float* coefficients,
     const glm::vec4* cellAverages,

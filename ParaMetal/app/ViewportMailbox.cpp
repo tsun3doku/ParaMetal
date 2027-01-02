@@ -119,12 +119,6 @@ void ViewportMailbox::requestInspectionTarget(int nodeId) {
     inspectionTargetDirty = true;
 }
 
-void ViewportMailbox::requestBoundaryFaceEditing(int nodeId, bool armed) {
-    requestedBoundaryFaceNode = std::max(0, nodeId);
-    requestedBoundaryFaceArmed = armed;
-    boundaryFaceDirty = true;
-}
-
 void ViewportMailbox::requestNodeAction(const NodeActionMessage& message) {
     if (message.type == NodeActionMessage::Type::Begin &&
         (message.nodeId.value == 0 ||
@@ -325,14 +319,6 @@ bool ViewportMailbox::takeInspectionTarget(int& outNodeId) {
     if (!inspectionTargetDirty) return false;
     outNodeId = requestedInspectionTargetNode;
     inspectionTargetDirty = false;
-    return true;
-}
-
-bool ViewportMailbox::takeBoundaryFaceEditing(int& outNodeId, bool& outArmed, bool force) {
-    if (!force && !boundaryFaceDirty) return false;
-    outNodeId = requestedBoundaryFaceNode;
-    outArmed = requestedBoundaryFaceArmed;
-    boundaryFaceDirty = false;
     return true;
 }
 

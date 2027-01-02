@@ -30,7 +30,7 @@ bool CFDStreamlineStage::buildSeeds(
     int cudaDevice,
     const uint32_t* boundaryFaceIndices,
     const uint32_t* faceFragmentA,
-    const uint32_t* faceDomainFaces,
+    const uint32_t* faceBoundaryElements,
     const double* faceAreas,
     const glm::dvec3* faceAreaVectors,
     const glm::dvec3* faceMoments,
@@ -52,7 +52,7 @@ bool CFDStreamlineStage::buildSeeds(
     if (!runtime.buildStreamlineSeeds(
             boundaryFaceIndices,
             faceFragmentA,
-            faceDomainFaces,
+            faceBoundaryElements,
             faceAreas,
             faceAreaVectors,
             faceMoments,

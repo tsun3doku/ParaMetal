@@ -63,13 +63,15 @@ static HeatSystemComputeController::Config makeRetainedConfig(
     retained.advectionBoundaryFluxBufferSize = config.advectionBoundaryFluxBufferSize;
     retained.advectionFaceCount = config.advectionFaceCount;
     retained.advectionBoundaryFaceCount = config.advectionBoundaryFaceCount;
-    for (size_t i = 0; i < 6; ++i) {
-        retained.domainBoundaryTypes[i] = config.domainBoundaryTypes[i];
-        retained.domainBoundaryTemperaturesC[i] = config.domainBoundaryTemperaturesC[i];
-        retained.domainBoundaryHeatFluxes[i] = config.domainBoundaryHeatFluxes[i];
-        retained.domainBoundaryHeatTransferCoefficients[i] = config.domainBoundaryHeatTransferCoefficients[i];
-        retained.domainBoundaryInflowTemperaturesC[i] = config.domainBoundaryInflowTemperaturesC[i];
-    }
+    retained.domainBoundaryTypes = config.domainBoundaryTypes;
+    retained.domainBoundaryTemperaturesC = config.domainBoundaryTemperaturesC;
+    retained.domainBoundaryHeatFluxes = config.domainBoundaryHeatFluxes;
+    retained.domainBoundaryHeatTransferCoefficients = config.domainBoundaryHeatTransferCoefficients;
+    retained.domainBoundaryInflowTemperaturesC = config.domainBoundaryInflowTemperaturesC;
+    retained.boundaryConditionByElement = config.boundaryConditionByElement;
+    retained.boundaryMappingHash = config.boundaryMappingHash;
+    retained.boundaryTypeHash = config.boundaryTypeHash;
+    retained.boundaryValueHash = config.boundaryValueHash;
     retained.solverMaxIterations = config.solverMaxIterations;
     retained.solverConvergenceTolerance = config.solverConvergenceTolerance;
     retained.modelSurfacePositions = config.modelSurfacePositions;
@@ -135,7 +137,18 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
     } else {
         system.clearAdvectionInput();
     }
-    if (config.inFragmentCount != 0) {
+    system.setDomainBoundaryConditions(
+        config.domainBoundaryTypes,
+        config.domainBoundaryTemperaturesC,
+        config.domainBoundaryHeatFluxes,
+        config.domainBoundaryHeatTransferCoefficients,
+        config.domainBoundaryInflowTemperaturesC,
+        config.boundaryConditionByElement,
+        config.boundaryMappingHash,
+        config.boundaryTypeHash,
+        config.boundaryValueHash);
+    const HeatDomainRuntime::DeviceTopology& deviceTopology = config.deviceTopology;
+    if (deviceTopology.fragmentCount != 0) {
         const int cudaDevice = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
         if (cudaDevice < 0 || cudaSetDevice(cudaDevice) != cudaSuccess) {
             std::cerr << "[HeatSystemComputeController] Failed to select CUDA device\n";
@@ -151,7 +164,7 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         std::vector<glm::dvec3> faceAreaVectors;
         std::vector<glm::dvec3> faceMoments;
         std::vector<uint8_t> faceTypes;
-        std::vector<uint32_t> faceDomainFaces;
+        std::vector<uint32_t> faceBoundaryElements;
         std::vector<uint32_t> boundaryFaceIndices;
         std::vector<uint32_t> contactCouplingFaceA;
         std::vector<uint32_t> contactCouplingFragmentA;
@@ -160,22 +173,22 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         std::vector<double> contactCouplingAreas;
         static_assert(sizeof(glm::dvec3) == sizeof(double3), "glm::dvec3 must pack as double3");
 
-        if (!copyDeviceVector(fragmentInstanceIds, config.inFragmentOwnerModelIds, config.inFragmentCount) ||
-            !copyDeviceDVec3(fragmentCentroids, config.inFragmentCentroids, config.inFragmentCount) ||
-            !copyDeviceVector(fragmentVolumes, config.inFragmentVolumes, config.inFragmentCount) ||
-            !copyDeviceVector(faceFragmentA, config.inFaceFragmentA, config.inFaceCount) ||
-            !copyDeviceVector(faceFragmentB, config.inFaceFragmentB, config.inFaceCount) ||
-            !copyDeviceVector(faceAreas, config.inFaceAreas, config.inFaceCount) ||
-            !copyDeviceDVec3(faceAreaVectors, config.inFaceAreaVectors, config.inFaceCount) ||
-            !copyDeviceDVec3(faceMoments, config.inFaceMoments, config.inFaceCount) ||
-            !copyDeviceVector(faceTypes, config.inFaceTypes, config.inFaceCount) ||
-            !copyDeviceVector(faceDomainFaces, config.inFaceDomainFaces, config.inFaceCount) ||
-            !copyDeviceVector(boundaryFaceIndices, config.inBoundaryFaceIndices, config.inBoundaryFaceCount) ||
+        if (!copyDeviceVector(fragmentInstanceIds, deviceTopology.fragmentOwnerModelIds, deviceTopology.fragmentCount) ||
+            !copyDeviceDVec3(fragmentCentroids, deviceTopology.fragmentCentroids, deviceTopology.fragmentCount) ||
+            !copyDeviceVector(fragmentVolumes, config.inFragmentVolumes, deviceTopology.fragmentCount) ||
+            !copyDeviceVector(faceFragmentA, deviceTopology.faceFragmentA, deviceTopology.faceCount) ||
+            !copyDeviceVector(faceFragmentB, deviceTopology.faceFragmentB, deviceTopology.faceCount) ||
+            !copyDeviceVector(faceAreas, config.inFaceAreas, deviceTopology.faceCount) ||
+            !copyDeviceDVec3(faceAreaVectors, config.inFaceAreaVectors, deviceTopology.faceCount) ||
+            !copyDeviceDVec3(faceMoments, config.inFaceMoments, deviceTopology.faceCount) ||
+            !copyDeviceVector(faceTypes, config.inFaceTypes, deviceTopology.faceCount) ||
+            !copyDeviceVector(faceBoundaryElements, config.inFaceBoundaryElements, deviceTopology.faceCount) ||
+            !copyDeviceVector(boundaryFaceIndices, config.inBoundaryFaceIndices,config.inBoundaryFaceCount) ||
             !copyDeviceVector(contactCouplingFaceA, config.inContactCouplingFaceA, config.inContactCouplingCount) ||
             !copyDeviceVector(contactCouplingFragmentA, config.inContactCouplingFragmentA, config.inContactCouplingCount) ||
             !copyDeviceVector(contactCouplingFaceB, config.inContactCouplingFaceB, config.inContactCouplingCount) ||
             !copyDeviceVector(contactCouplingFragmentB, config.inContactCouplingFragmentB, config.inContactCouplingCount) ||
-            !copyDeviceVector(contactCouplingAreas, config.inContactCouplingAreas, config.inContactCouplingCount) ) {
+            !copyDeviceVector(contactCouplingAreas, config.inContactCouplingAreas, config.inContactCouplingCount)) {
             std::cerr << "[HeatSystemComputeController] Failed to read published domain topology\n";
             return false;
         }
@@ -190,7 +203,7 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
                 faceAreaVectors,
                 faceMoments,
                 faceTypes,
-                faceDomainFaces,
+                faceBoundaryElements,
                 boundaryFaceIndices,
                 contactCouplingFaceA,
                 contactCouplingFragmentA,
@@ -219,17 +232,8 @@ bool HeatSystemComputeController::configureHeatSystem(HeatSystem& system, const 
         config.modelConductivity,
         config.worldUnit);
     system.setParams(config.simulationDuration);
-    system.setDomainBoundaryConditions(
-        config.domainBoundaryTypes,
-        config.domainBoundaryTemperaturesC,
-        config.domainBoundaryHeatFluxes,
-        config.domainBoundaryHeatTransferCoefficients,
-        config.domainBoundaryInflowTemperaturesC);
     system.setGlobalSolverParameters(config.solverMaxIterations, config.solverConvergenceTolerance);
-    system.setVisualizationGeneration(
-        config.generateSurfaceTemperatures,
-        config.generateSurfaceGradients,
-        config.generateFluidVolume);
+    system.setVisualizationGeneration(config.generateSurfaceTemperatures, config.generateSurfaceGradients, config.generateFluidVolume);
     return true;
 }
 
@@ -249,10 +253,7 @@ bool HeatSystemComputeController::apply(uint64_t socketKey, const Config& config
         configIt->second.generateFluidVolume = config.generateFluidVolume;
         if (HeatSystem* system = getSystem(socketKey)) {
             system->syncHeatProbes(config.heatProbesBySourceKey);
-            system->setVisualizationGeneration(
-                config.generateSurfaceTemperatures,
-                config.generateSurfaceGradients,
-                config.generateFluidVolume);
+            system->setVisualizationGeneration(config.generateSurfaceTemperatures, config.generateSurfaceGradients, config.generateFluidVolume);
         }
         syncSerialInputs();
         cancelCandidate(socketKey);
@@ -295,10 +296,7 @@ bool HeatSystemComputeController::apply(uint64_t socketKey, const Config& config
         if (!runtime) {
             runtime = std::make_unique<SerialTemperatureRuntime>();
         }
-        runtime->configure(
-            config.serialEnabledBySourceKey.at(sourceKey),
-            portName,
-            config.serialBaudRatesBySourceKey.at(sourceKey));
+        runtime->configure(config.serialEnabledBySourceKey.at(sourceKey), portName, config.serialBaudRatesBySourceKey.at(sourceKey));
     }
     return true;
 }
@@ -466,7 +464,6 @@ void HeatSystemComputeController::publishSerialTelemetry(ConnectionTelemetryRece
             continue;
         }
         TelemetryConnection telemetry;
-        // Serial source keys are packed NodeSocketKey values: (nodeId << 32) | socketId.
         telemetry.nodeId = static_cast<uint32_t>(sourceKey >> 32);
         telemetry.status = &runtime->status();
         receiver.onConnection(telemetry);
@@ -548,14 +545,14 @@ bool HeatSystemComputeController::buildProduct(uint64_t socketKey, HeatProduct& 
         outProduct.modelSurfaceGradientBufferOffsets.push_back(model->getSurfaceGradientBufferOffset());
     }
 
+    outProduct.fluidTemperatureVolumeView = system.getFluidTemperatureVolumeView();
+    outProduct.fluidTemperatureVolumeSampler = system.getFluidTemperatureVolumeSampler();
+    outProduct.hasFluidVolume = (outProduct.fluidTemperatureVolumeView != VK_NULL_HANDLE);
+
     if (!outProduct.isValid()) {
         outProduct = {};
         return false;
     }
-
-    outProduct.fluidTemperatureVolumeView = system.getFluidTemperatureVolumeView();
-    outProduct.fluidTemperatureVolumeSampler = system.getFluidTemperatureVolumeSampler();
-    outProduct.hasFluidVolume = (outProduct.fluidTemperatureVolumeView != VK_NULL_HANDLE);
 
     HashProduct::seal(outProduct, config->geometryHash, config->computeHash);
     return true;

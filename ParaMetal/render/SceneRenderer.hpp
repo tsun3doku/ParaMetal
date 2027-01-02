@@ -35,7 +35,7 @@ class WireframeRenderer;
 namespace render { class CFDOverlayRenderer; }
 namespace render { class HeatOverlayRenderer; }
 namespace render { class PointOverlayRenderer; }
-namespace render { class VoronoiOverlayRenderer; }
+namespace render { class VoronoiDisplayRenderer; }
 namespace render { class SimVolumeRenderer; }
 
 namespace render {
@@ -80,7 +80,7 @@ public:
     render::HeatOverlayRenderer* getHeatOverlayRenderer() const;
     render::CFDOverlayRenderer* getCFDOverlayRenderer() const;
     render::PointOverlayRenderer* getPointOverlayRenderer() const;
-    render::VoronoiOverlayRenderer* getVoronoiOverlayRenderer() const;
+    render::VoronoiDisplayRenderer* getVoronoiDisplayRenderer() const;
     render::SimVolumeRenderer* getHeatVolumeRenderer() const;
     void setHeatPaletteRange(float minimum, float maximum);
     void setHeatPalette(int palette);
@@ -163,7 +163,7 @@ private:
     render::BlendPass* blendPass = nullptr;
     std::unique_ptr<render::HeatOverlayRenderer> heatOverlayRenderer;
     std::unique_ptr<render::CFDOverlayRenderer> cfdOverlayRenderer;
-    std::unique_ptr<render::VoronoiOverlayRenderer> voronoiOverlayRenderer;
+    std::unique_ptr<render::VoronoiDisplayRenderer> voronoiDisplayRenderer;
     std::unique_ptr<IntrinsicRenderer> intrinsicRenderer;
     std::unique_ptr<GizmoRenderer> gizmoRenderer;
     std::unique_ptr<NavigationGizmoRenderer> navigationGizmoRenderer;

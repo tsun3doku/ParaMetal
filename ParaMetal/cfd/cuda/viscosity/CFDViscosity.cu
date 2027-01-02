@@ -147,6 +147,7 @@ __global__ void buildViscousRateKernel(
     const float4* __restrict__ faceAreaVectors,
     const CFDBoundaryFaceGpu* __restrict__ boundaryFaces,
     const BoundaryConditionGpu* __restrict__ boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* __restrict__ cellCentroids,
     const float* __restrict__ cellVolumes,
     const uint32_t* __restrict__ incidenceOffsets,
@@ -204,7 +205,7 @@ __global__ void buildViscousRateKernel(
             if (boundaryIndex >= boundaryFaceCount) continue;
             const CFDBoundaryFaceGpu& boundary = boundaryFaces[boundaryIndex];
             const uint32_t conditionIndex = boundary.boundaryCondition;
-            if (conditionIndex >= BoundaryConditionCount) continue;
+            if (conditionIndex >= boundaryConditionCount) continue;
             const double area = double(boundary.area);
             if (!(area > 0.0) || !isfinite(area)) continue;
             allFaceArea += area;
@@ -262,6 +263,7 @@ void launchBuildViscousRates(
     const float4* faceAreaVectors,
     const CFDBoundaryFaceGpu* boundaryFaces,
     const BoundaryConditionGpu* boundaryConditions,
+    uint32_t boundaryConditionCount,
     const glm::vec4* cellCentroids,
     const float* cellVolumes,
     const uint32_t* incidenceOffsets,
@@ -271,7 +273,8 @@ void launchBuildViscousRates(
     cudaStream_t stream) {
     if (cellCount == 0u || faceCells == nullptr ||
         faceAreaVectors == nullptr || boundaryFaces == nullptr ||
-        boundaryConditions == nullptr || cellCentroids == nullptr ||
+        boundaryConditions == nullptr || boundaryConditionCount == 0u ||
+        cellCentroids == nullptr ||
         cellVolumes == nullptr || incidenceOffsets == nullptr ||
         incidenceFaces == nullptr || cellRate == nullptr ||
         diagnostics == nullptr) {
@@ -280,7 +283,8 @@ void launchBuildViscousRates(
     const uint32_t blocks = (cellCount + BlockSize - 1u) / BlockSize;
     buildViscousRateKernel<<<blocks, BlockSize, 0u, stream>>>(
         cellCount, faceCount, boundaryFaceCount, faceCells,
-        faceAreaVectors, boundaryFaces, boundaryConditions, cellCentroids,
+        faceAreaVectors, boundaryFaces, boundaryConditions,
+        boundaryConditionCount, cellCentroids,
         cellVolumes, incidenceOffsets, incidenceFaces, cellRate, diagnostics);
 }
 
@@ -295,6 +299,7 @@ bool CFDSolver::buildViscousRates(
         runtime.boundaryFacesCuda() == nullptr ||
         runtime.cellCentroidsCuda() == nullptr ||
         boundaryConditionGpu.get() == nullptr ||
+        boundaryConditionGpu.size() < boundaryConditionCount() ||
         viscous.cellRate.get() == nullptr) {
         return false;
     }
@@ -306,7 +311,8 @@ bool CFDSolver::buildViscousRates(
         runtime.getFluidNodeCount(), runtime.flowFaceCount(),
         runtime.flowBoundaryFaceCount(), runtime.faceCellsCuda(),
         runtime.faceAreaVectorsCuda(), runtime.boundaryFacesCuda(),
-        boundaryConditionGpu.get(), runtime.cellCentroidsCuda(),
+        boundaryConditionGpu.get(), boundaryConditionCount(),
+        runtime.cellCentroidsCuda(),
         runtime.cellVolumesCuda(), runtime.incidenceOffsetsCuda(),
         runtime.incidenceFacesCuda(), viscous.cellRate.get(),
         diagnostics.get(), stream);

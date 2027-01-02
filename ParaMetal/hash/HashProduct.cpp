@@ -135,39 +135,37 @@ void HashProduct::seal(VoronoiProduct& p) {
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceContactCouplingCount));
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSpaceFragmentCount));
     HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.deviceSeedCount));
-    combineVec3(geometryHash, p.domainMin);
-    combineVec3(geometryHash, p.domainMax);
+    combineVec3(geometryHash, p.domainBoundsMin);
+    combineVec3(geometryHash, p.domainBoundsMax);
     combineVec3(geometryHash, p.volumeGridMin);
     combineIVec3(geometryHash, p.volumeGridDim);
     HashBuilder::combineFloat(geometryHash, p.volumeGridCellSize);
-    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidence.runtimeModelIds.size()));
-    for (uint32_t runtimeModelId : p.surfaceIncidence.runtimeModelIds) {
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidenceRuntimeModelIds.size()));
+    for (uint32_t runtimeModelId : p.surfaceIncidenceRuntimeModelIds) {
         HashBuilder::combine(geometryHash, static_cast<uint64_t>(runtimeModelId));
     }
-    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidence.vertexCounts.size()));
-    for (uint32_t vertexCount : p.surfaceIncidence.vertexCounts) {
+    HashBuilder::combine(geometryHash, static_cast<uint64_t>(p.surfaceIncidenceVertexCounts.size()));
+    for (uint32_t vertexCount : p.surfaceIncidenceVertexCounts) {
         HashBuilder::combine(geometryHash, static_cast<uint64_t>(vertexCount));
     }
 
     uint64_t displayHash = HashBuilder::start();
-    HashBuilder::combine(displayHash, p.candidateNodeCount);
-    combineVkBuffer(displayHash, p.candidateNeighborIndicesBuffer);
-    HashBuilder::combine(displayHash, p.candidateNeighborIndicesBufferOffset);
+    HashBuilder::combine(displayHash, static_cast<uint64_t>(p.surfaceVertexCount));
+    HashBuilder::combine(displayHash, static_cast<uint64_t>(p.domainSurfaceVertexCount));
+    HashBuilder::combine(displayHash, static_cast<uint64_t>(p.embeddedSurfaceVertexCounts.size()));
+    for (uint32_t count : p.embeddedSurfaceVertexCounts) {
+        HashBuilder::combine(displayHash, static_cast<uint64_t>(count));
+    }
+    combineVkBuffer(displayHash, p.surfaceVertexBuffer);
+    HashBuilder::combine(displayHash, p.surfaceVertexBufferOffset);
+    combineVkBuffer(displayHash, p.cellNeighborOffsetsBuffer);
+    HashBuilder::combine(displayHash, p.cellNeighborOffsetsBufferOffset);
+    combineVkBuffer(displayHash, p.cellNeighborsBuffer);
+    HashBuilder::combine(displayHash, p.cellNeighborsBufferOffset);
     combineVkBuffer(displayHash, p.seedPositionBuffer);
     HashBuilder::combine(displayHash, p.seedPositionBufferOffset);
-    combineVkBuffer(displayHash, p.candidatePointVertexBuffer);
-    HashBuilder::combine(displayHash, p.candidatePointVertexBufferOffset);
-    HashBuilder::combine(
-        displayHash, static_cast<uint64_t>(p.globalDisplayRuntimeModelIds.size()));
-    for (size_t i = 0; i < p.globalDisplayRuntimeModelIds.size(); ++i) {
-        HashBuilder::combine(displayHash, p.globalDisplayRuntimeModelIds[i]);
-        combineVkBuffer(displayHash, p.globalDisplayVertexBuffers[i]);
-        HashBuilder::combine(displayHash, p.globalDisplayVertexBufferOffsets[i]);
-        combineVkBuffer(displayHash, p.globalDisplayFaceIndexBuffers[i]);
-        HashBuilder::combine(displayHash, p.globalDisplayFaceIndexBufferOffsets[i]);
-        combineVkBuffer(displayHash, p.globalDisplayCandidateBuffers[i]);
-        HashBuilder::combine(displayHash, p.globalDisplayCandidateBufferOffsets[i]);
-    }
+    combineVkBuffer(displayHash, p.pointVertexBuffer);
+    HashBuilder::combine(displayHash, p.pointVertexBufferOffset);
 
     uint64_t fullHash = HashBuilder::start();
     HashBuilder::combine(fullHash, geometryHash);

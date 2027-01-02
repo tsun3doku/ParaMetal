@@ -1,5 +1,6 @@
 #include "NodePayloadRegistry.hpp"
 
+#include "domain/BoundaryData.hpp"
 #include "domain/CFDData.hpp"
 #include "domain/GeometryData.hpp"
 #include "domain/GroupData.hpp"
@@ -61,12 +62,18 @@ void NodePayloadRegistry::collectDependencies(
         outDependencies.push_back(cfd->fluidHandle);
         outDependencies.push_back(cfd->boundaryHandle);
     }
+    if (const BoundaryData* boundary = get<BoundaryData>(handle)) {
+        for (const BoundaryData::Assignment& assignment : boundary->assignments) {
+            outDependencies.push_back(assignment.groupHandle);
+        }
+    }
     if (const VoronoiData* voronoi = get<VoronoiData>(handle)) {
         outDependencies.push_back(voronoi->pointsPayloadHandle);
+        outDependencies.push_back(voronoi->domainSourceHandle);
         outDependencies.insert(
             outDependencies.end(),
-            voronoi->modelMeshHandles.begin(),
-            voronoi->modelMeshHandles.end());
+            voronoi->embeddedRemeshHandles.begin(),
+            voronoi->embeddedRemeshHandles.end());
     }
 }
 

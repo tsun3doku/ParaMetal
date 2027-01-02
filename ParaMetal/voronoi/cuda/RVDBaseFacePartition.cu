@@ -22,7 +22,7 @@ using cudaRobust::orient2dFilteredDouble;
 namespace {
 
 constexpr uint32_t MaxFaceVertices = 64, BaseVertexCanonicalBit = 0x80000000u, MaxRegionsPerCutFace = 16;
-constexpr uint32_t UnresolvedMaterial = 0xfffffffeu, OverlayBlockSize = 64, OverlayBatchSize = 2048;
+constexpr uint32_t OverlayBlockSize = 64, OverlayBatchSize = 2048;
 
 enum FaceCanonicalKeyType : uint32_t {
   FaceCanonicalBaseVertex = 0,
@@ -546,10 +546,134 @@ __device__ inline FaceDart faceNextDart(const FaceArrangementScratch &work, int 
   return reverse;
 }
 
+struct FacePartitionInput {
+  const BaseFace *baseFaces = nullptr;
+  const uint32_t *faceVertexOffsets = nullptr, *faceVertexIds = nullptr;
+  const double3 *faceVertices = nullptr;
+  const BaseFaceMeasure *baseMeasures = nullptr;
+  const cudaGeometry::DeviceModelGeometryView *models = nullptr;
+  const FaceBoundarySegment *const *modelSegments = nullptr;
+  const uint32_t *const *modelSegmentOffsets = nullptr;
+  const double *const *modelRestrictedPlaneAreas = nullptr;
+  cudaGeometry::DeviceModelGeometryView domainView{};
+  const FaceBoundarySegment *domainSegments = nullptr;
+  const uint32_t *domainSegmentOffsets = nullptr;
+  const double *domainRestrictedPlaneAreas = nullptr;
+  bool hasDomain = false;
+  DeviceBaseCells baseCells{};
+  const uint32_t *cellPlaneOffsets = nullptr;
+  double invBaseAreaScale = 1.0;
+  uint32_t modelCount = 0;
+};
+
 __device__ inline uint32_t faceClassifyRegion(
     FacePoint2 sample, double3 sample3, double3 normal,
     const cudaGeometry::DeviceModelGeometryView *views, uint32_t modelCount,
-    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB) {
+    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB,
+    const FacePartitionInput &input, const BaseFace &baseFace, double baseArea);
+
+__device__ inline uint32_t faceClassifyRegionImpl(
+    FacePoint2 sample, double3 sample3, double3 normal,
+    const cudaGeometry::DeviceModelGeometryView *views, uint32_t modelCount,
+    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB,
+    const FacePartitionInput &input, const BaseFace &baseFace, double baseArea);
+
+__device__ inline uint32_t faceClassifyRegion(
+    FacePoint2 sample, double3 sample3, double3 normal,
+    const cudaGeometry::DeviceModelGeometryView *views, uint32_t modelCount,
+    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB,
+    const FacePartitionInput &input, const BaseFace &baseFace, double baseArea) {
+  materialA = InvalidId; materialB = InvalidId;
+  if (input.hasDomain) {
+    const cudaGeometry::DeviceModelGeometryView &domain = input.domainView;
+    double3 coplanarNormal = make_double3(0.0, 0.0, 0.0);
+    bool hasCoplanar = false;
+    for (uint32_t s = 0; s < work.segmentCount; ++s) {
+      const Segment &segment = work.segments[s];
+      if (segment.runtimeModelId == ExteriorRegionId &&
+          segment.segmentType == uint32_t(FaceCutSegmentType::Coplanar)) {
+        hasCoplanar = true;
+        coplanarNormal = work.segmentPlaneNormals[s];
+        break;
+      }
+    }
+    uint32_t domainClass = cudaGeometry::PointOutside;
+    if (domain.triangles != nullptr && domain.nodes != nullptr &&
+        domain.root != cudaGeometry::InvalidNodeId) {
+      const float3 sampleF = make_float3(float(sample3.x), float(sample3.y), float(sample3.z));
+      if (aabbContainsOrIntersects(sampleF, domain.boundsMin, domain.boundsMax)) {
+        domainClass = cudaGeometry::classifyPoint(
+            domain.triangles, domain.nodes, domain.root, sample3);
+      }
+    }
+    if (domainClass == cudaGeometry::PointOutside) {
+      materialA = materialB = ExteriorRegionId;
+      return FacePartitionSuccess;
+    }
+    if (domainClass == cudaGeometry::PointUnresolved) {
+      return AmbiguousOwnership;
+    }
+    if (domainClass == cudaGeometry::PointOnSurface) {
+      const double tol = fmax(256.0 * DBL_EPSILON * baseArea, fabs(baseArea) * 1.0e-6);
+      double aArea = 0.0, bArea = 0.0;
+      if (input.domainRestrictedPlaneAreas != nullptr) {
+        if (baseFace.slotA != InvalidId) {
+          aArea = input.domainRestrictedPlaneAreas[baseFace.slotA];
+        }
+        if (baseFace.slotB != InvalidId) {
+          bArea = input.domainRestrictedPlaneAreas[baseFace.slotB];
+        }
+      }
+      bool aInside = aArea > tol;
+      bool bInside = bArea > tol;
+      if (aInside == bInside && aArea != bArea) {
+        aInside = aArea > bArea;
+        bInside = !aInside;
+      }
+      if (aInside == bInside && domain.triangles != nullptr &&
+          domain.nodes != nullptr && domain.root != cudaGeometry::InvalidNodeId) {
+        const double extent = sqrt(fmax(baseArea, 1.0e-30));
+        const double offset = fmax(1.0e-6 * extent, 1.0e-9);
+        const double3 plusPoint = add3(sample3, mul3(normal, offset));
+        const double3 minusPoint = add3(sample3, mul3(normal, -offset));
+        const uint32_t plusClass = cudaGeometry::classifyPoint(
+            domain.triangles, domain.nodes, domain.root, plusPoint);
+        const uint32_t minusClass = cudaGeometry::classifyPoint(
+            domain.triangles, domain.nodes, domain.root, minusPoint);
+        if (minusClass == cudaGeometry::PointInside &&
+            plusClass == cudaGeometry::PointOutside) {
+          aInside = true;
+          bInside = false;
+        } else if (plusClass == cudaGeometry::PointInside &&
+                   minusClass == cudaGeometry::PointOutside) {
+          aInside = false;
+          bInside = true;
+        }
+      }
+      (void)hasCoplanar;
+      (void)coplanarNormal;
+      if (aInside == bInside) return AmbiguousOwnership;
+      if (aInside) {
+        materialA = InvalidId;
+        materialB = ExteriorRegionId;
+      } else {
+        materialA = ExteriorRegionId;
+        materialB = InvalidId;
+      }
+      return FacePartitionSuccess;
+    }
+  }
+  return faceClassifyRegionImpl(
+      sample, sample3, normal, views, modelCount, work,
+      materialA, materialB, input, baseFace, baseArea);
+}
+
+__device__ inline uint32_t faceClassifyRegionImpl(
+    FacePoint2 sample, double3 sample3, double3 normal,
+    const cudaGeometry::DeviceModelGeometryView *views, uint32_t modelCount,
+    const FaceArrangementScratch &work, uint32_t &materialA, uint32_t &materialB,
+    const FacePartitionInput &input, const BaseFace &baseFace, double baseArea) {
+  (void)input; (void)baseFace; (void)baseArea;
   materialA = InvalidId; materialB = InvalidId;
   for (uint32_t model = 0; model < modelCount; ++model) {
     const cudaGeometry::DeviceModelGeometryView &view = views[model];
@@ -643,6 +767,8 @@ __device__ inline uint32_t faceCollectRestrictedSegments(
     double3 u, double3 v, double scale,
     const FaceBoundarySegment *const *modelSegments,
     const uint32_t *const *modelSegmentOffsets, uint32_t modelCount,
+    const FaceBoundarySegment *domainSegments,
+    const uint32_t *domainSegmentOffsets,
     uint32_t &boundaryCount, FaceArrangementScratch &work) {
   work.segmentCount = boundaryCount = 0;
   for (uint32_t i = 0; i < boundary.count; ++i) {
@@ -655,19 +781,34 @@ FaceCanonicalKey kB{FaceCanonicalBaseVertex, boundary.sourceVertexId[(i + 1) % b
         kA, kB, BaseVertexCanonicalBit | i, InvalidId, uint32_t(FaceCutSegmentType::Crossing)};
   }
   boundaryCount = work.segmentCount;
-  if (!modelSegments || !modelSegmentOffsets) return FacePartitionSuccess;
 
   const uint32_t slots[2] = {face.slotA, face.slotB};
   for (uint32_t s = 0; s < 2; ++s) {
     const uint32_t slot = slots[s];
     if (slot == InvalidId) continue;
-    for (uint32_t g = 0; g < modelCount; ++g) {
-      if (!modelSegments[g] || !modelSegmentOffsets[g]) continue;
-      const uint32_t begin = modelSegmentOffsets[g][slot], end = modelSegmentOffsets[g][slot + 1];
-      for (uint32_t i = begin; i < end; ++i) {
-        const FaceBoundarySegment &seg = modelSegments[g][i];
+    if (modelSegments != nullptr && modelSegmentOffsets != nullptr) {
+      for (uint32_t g = 0; g < modelCount; ++g) {
+        if (!modelSegments[g] || !modelSegmentOffsets[g]) continue;
+        const uint32_t begin = modelSegmentOffsets[g][slot], end = modelSegmentOffsets[g][slot + 1];
+        for (uint32_t i = begin; i < end; ++i) {
+          const FaceBoundarySegment &seg = modelSegments[g][i];
 FaceCanonicalKey kA{FaceCanonicalCadVertex, seg.canonicalA, InvalidId};
 FaceCanonicalKey kB{FaceCanonicalCadVertex, seg.canonicalB, InvalidId};
+          const uint32_t err = faceAddSegment(
+              work, faceProject(seg.a, origin, u, v), faceProject(seg.b, origin, u, v),
+              kA, kB, seg.segmentId, boundary, scale, seg.planeNormal,
+              seg.runtimeModelId, seg.segmentType);
+          if (err) return err;
+        }
+      }
+    }
+    if (domainSegments != nullptr && domainSegmentOffsets != nullptr) {
+      const uint32_t begin = domainSegmentOffsets[slot];
+      const uint32_t end = domainSegmentOffsets[slot + 1u];
+      for (uint32_t i = begin; i < end; ++i) {
+        const FaceBoundarySegment &seg = domainSegments[i];
+        FaceCanonicalKey kA{FaceCanonicalCadVertex, seg.canonicalA, InvalidId};
+        FaceCanonicalKey kB{FaceCanonicalCadVertex, seg.canonicalB, InvalidId};
         const uint32_t err = faceAddSegment(
             work, faceProject(seg.a, origin, u, v), faceProject(seg.b, origin, u, v),
             kA, kB, seg.segmentId, boundary, scale, seg.planeNormal,
@@ -688,10 +829,12 @@ __device__ inline void faceDiscardCycle(
 }
 
 __device__ inline uint32_t faceBuildOverlay(
-    uint32_t faceId, const BaseFaceMeasure &base, const FacePolygon &boundary,
+    uint32_t faceId, const BaseFaceMeasure &base, const BaseFace &baseFace,
+    const FacePolygon &boundary,
     double3 origin, double3 u, double3 v,
     double3 normal, double scale, const cudaGeometry::DeviceModelGeometryView *models,
-    uint32_t modelCount, uint32_t boundaryCount, FaceArrangementScratch &work) {
+    uint32_t modelCount, uint32_t boundaryCount, FaceArrangementScratch &work,
+    const FacePartitionInput &input) {
   const double eps = 1024.0 * DBL_EPSILON * fmax(scale, 1.0);
   Segment *split = work.splitSegments;
   int *splitSource = work.splitSources;
@@ -854,7 +997,8 @@ __device__ inline uint32_t faceBuildOverlay(
       const double3 sample3 = add3(origin, add3(mul3(u, sample.x), mul3(v, sample.y)));
       uint32_t materialA = InvalidId, materialB = InvalidId;
       const uint32_t classify = faceClassifyRegion(
-          sample, sample3, normal, models, modelCount, work, materialA, materialB);
+          sample, sample3, normal, models, modelCount, work, materialA, materialB,
+          input, baseFace, base.area);
       if (classify) return classify;
       if (materialA == materialB) {
         work.regionMaterial[seed] = materialA;
@@ -873,6 +1017,7 @@ __device__ inline uint32_t faceBuildOverlay(
       const int r0 = regionOfCycle[c0], r1 = regionOfCycle[c1];
       if (r0 < 0 || r1 < 0 || r0 == r1) continue;
       const uint32_t edgeModel = work.edgeModelId[e];
+      if (edgeModel == ExteriorRegionId) continue;
       for (int pass = 0; pass < 2; ++pass) {
         const int fromR = pass == 0 ? r0 : r1, toR = pass == 0 ? r1 : r0;
         if (work.regionResolved[fromR] && !work.regionResolved[toR]) {
@@ -895,6 +1040,7 @@ __device__ inline uint32_t faceBuildOverlay(
     if (!work.regionResolved[r0] || !work.regionResolved[r1]) continue;
     const uint32_t m0 = work.regionMaterial[r0], m1 = work.regionMaterial[r1];
     const uint32_t edgeModel = work.edgeModelId[e];
+    if (edgeModel == ExteriorRegionId) continue;
     if (edgeModel == InvalidId) {
       if (m0 != m1) return MaterialInconsistency;
       continue;
@@ -916,7 +1062,8 @@ __device__ inline uint32_t faceBuildOverlay(
       if (!faceFindRegionSample(work, i, eps, sample)) return UnresolvedRegion;
       const double3 sample3 = add3(origin, add3(mul3(u, sample.x), mul3(v, sample.y)));
       const uint32_t classify = faceClassifyRegion(
-          sample, sample3, normal, models, modelCount, work, materialA, materialB);
+          sample, sample3, normal, models, modelCount, work, materialA, materialB,
+          input, baseFace, base.area);
       if (classify) return classify;
     }
     const double3 worldMoment = add3(mul3(origin, netArea[i]),
@@ -939,21 +1086,6 @@ const char *facePartitionErrorName(uint32_t code) {
   };
   return code <= UnresolvedIntersection ? names[code] : "Unknown";
 }
-
-struct FacePartitionInput {
-  const BaseFace *baseFaces = nullptr;
-  const uint32_t *faceVertexOffsets = nullptr, *faceVertexIds = nullptr;
-  const double3 *faceVertices = nullptr;
-  const BaseFaceMeasure *baseMeasures = nullptr;
-  const cudaGeometry::DeviceModelGeometryView *models = nullptr;
-  const FaceBoundarySegment *const *modelSegments = nullptr;
-  const uint32_t *const *modelSegmentOffsets = nullptr;
-  const double *const *modelRestrictedPlaneAreas = nullptr;
-  DeviceBaseCells baseCells{};
-  const uint32_t *cellPlaneOffsets = nullptr;
-  double invBaseAreaScale = 1.0;
-  uint32_t modelCount = 0;
-};
 
 __device__ inline bool cellSidePlaneArea(
     uint32_t cell,
@@ -986,16 +1118,44 @@ __device__ inline bool cellSidePlaneArea(
 __device__ inline uint32_t classifyUncutFaceSlot(
     uint32_t slot, double baseArea, double tolerance,
     const FacePartitionInput &input, uint32_t &outMaterial) {
-  outMaterial = InvalidId;
+  outMaterial = ExteriorRegionId;
   if (slot == InvalidId) return FacePartitionSuccess;
   if (!(baseArea > 2.0 * tolerance)) return UnresolvedRegion;
 
+  bool insideDomain = true;
+  if (input.hasDomain) {
+    if (input.domainRestrictedPlaneAreas == nullptr) return PassMismatch;
+    const double domainArea = input.domainRestrictedPlaneAreas[slot];
+    if (!isfinite(domainArea) || domainArea < -tolerance) {
+      return AreaConservation;
+    }
+    if (domainArea <= tolerance) {
+      insideDomain = false;
+    } else if (fabs(domainArea - baseArea) > tolerance) {
+      return AreaConservation;
+    }
+  }
+
+  if (!insideDomain) {
+    for (uint32_t m = 0; m < input.modelCount; ++m) {
+      const double *restrictedAreas =
+          input.modelRestrictedPlaneAreas != nullptr ? input.modelRestrictedPlaneAreas[m] : nullptr;
+      if (restrictedAreas == nullptr) return PassMismatch;
+      const double area = restrictedAreas[slot];
+      if (!isfinite(area) || area < -tolerance) return AreaConservation;
+      if (area > tolerance) return AreaConservation;
+    }
+    return FacePartitionSuccess;
+  }
+
+  outMaterial = InvalidId;
   for (uint32_t m = 0; m < input.modelCount; ++m) {
     const double *restrictedAreas =
         input.modelRestrictedPlaneAreas != nullptr ? input.modelRestrictedPlaneAreas[m] : nullptr;
     if (restrictedAreas == nullptr) return PassMismatch;
 
     const double area = restrictedAreas[slot];
+    if (!isfinite(area) || area < -tolerance) return AreaConservation;
     if (area <= tolerance) {
       continue;
     }
@@ -1031,7 +1191,7 @@ __device__ inline uint32_t classifyAndEmitUncutFace(
     return UnresolvedRegion;
   }
 
-  uint32_t materialA = InvalidId, materialB = InvalidId;
+  uint32_t materialA = InvalidId, materialB = ExteriorRegionId;
   uint32_t err = classifyUncutFaceSlot(
       baseFace.slotA, areaA, toleranceA, input, materialA);
   if (err) return err;
@@ -1075,7 +1235,10 @@ __device__ inline uint32_t partitionFaceArrangement(
   uint32_t boundaryCount = 0;
   const uint32_t segmentError = faceCollectRestrictedSegments(
       baseFace, boundary, origin, u, v, scale, input.modelSegments,
-      input.modelSegmentOffsets, input.modelCount, boundaryCount, work);
+      input.modelSegmentOffsets, input.modelCount,
+      input.hasDomain ? input.domainSegments : nullptr,
+      input.hasDomain ? input.domainSegmentOffsets : nullptr,
+      boundaryCount, work);
   if (segmentError) return segmentError;
   work.boundaryCount = boundaryCount;
 
@@ -1090,8 +1253,8 @@ __device__ inline uint32_t partitionFaceArrangement(
   }
 
   const uint32_t overlayError = faceBuildOverlay(
-      faceId, base, boundary, origin, u, v, normal, scale,
-      input.models, input.modelCount, boundaryCount, work);
+      faceId, base, baseFace, boundary, origin, u, v, normal, scale,
+      input.models, input.modelCount, boundaryCount, work, input);
   if (overlayError) return overlayError;
 
   return faceValidateConservation(work.groups, work.groupCount, base, scale);
@@ -1100,6 +1263,7 @@ __device__ inline uint32_t partitionFaceArrangement(
 __global__ void countFaceInputSegmentsKernel(
     const BaseFace *baseFaces, const uint32_t *faceVertexOffsets,
     const uint32_t *const *modelSegmentOffsets, uint32_t modelCount,
+    const uint32_t *domainSegmentOffsets, bool hasDomain,
     uint32_t faceCount, uint32_t *outCounts, uint32_t *outCadCounts) {
   const uint32_t faceId = blockIdx.x * blockDim.x + threadIdx.x;
   if (faceId >= faceCount) return;
@@ -1113,6 +1277,9 @@ __global__ void countFaceInputSegmentsKernel(
     for (uint32_t g = 0; g < modelCount; ++g) {
       if (modelSegmentOffsets[g] == nullptr) continue;
       cadCount += modelSegmentOffsets[g][slot + 1] - modelSegmentOffsets[g][slot];
+    }
+    if (hasDomain && domainSegmentOffsets != nullptr) {
+      cadCount += domainSegmentOffsets[slot + 1] - domainSegmentOffsets[slot];
     }
   }
   outCounts[faceId] = baseCount + cadCount;
@@ -1682,13 +1849,20 @@ bool uploadModelFacePointers(
 
 FacePartitionInput makePartitionInput(
     BaseFaceTopology &faceTopology, const ModelFacePointers &pointers,
-    const BaseCellDomain &baseDomain, uint32_t modelCount) {
+    const BaseCellDomain &baseDomain, uint32_t modelCount,
+    const cudaGeometry::DeviceModelGeometryView &domainView,
+    const ModelRestriction &domainRestriction) {
   FacePartitionInput in{};
   in.baseFaces = faceTopology.devBaseFaces.get(); in.faceVertexOffsets = faceTopology.devFaceVertexOffsets.get();
   in.faceVertices = faceTopology.devFaceVertices.get(); in.faceVertexIds = faceTopology.devFaceVertexIds.get();
   in.baseMeasures = faceTopology.devMeasures.get(); in.models = pointers.views.get();
   in.modelSegments = pointers.segments.get(); in.modelSegmentOffsets = pointers.segmentOffsets.get();
   in.modelRestrictedPlaneAreas = pointers.restrictedPlaneAreas.get();
+  in.domainView = domainView;
+  in.domainSegments = domainRestriction.devFaceSegments.get();
+  in.domainSegmentOffsets = domainRestriction.devFaceSegmentOffsets.get();
+  in.domainRestrictedPlaneAreas = domainRestriction.devRestrictedPlaneAreas.get();
+  in.hasDomain = true;
   in.baseCells = baseDomain.deviceView();
   in.cellPlaneOffsets = baseDomain.devCellPlaneOffsets.get();
   in.invBaseAreaScale = baseDomain.invBaseAreaScale;
@@ -1822,7 +1996,10 @@ __global__ void scatterLoopVerticesKernel(
 bool buildFacePartitionsGPU(
     const BaseCellDomain &baseDomain, BaseFaceTopology &faceTopology,
     const std::vector<cudaGeometry::DeviceModelGeometryView> &modelViews,
-    const std::vector<ModelRestriction> &models, cudaStream_t stream) {
+    const std::vector<ModelRestriction> &models,
+    const cudaGeometry::DeviceModelGeometryView &domainView,
+    const ModelRestriction &domainRestriction,
+    cudaStream_t stream) {
   const uint32_t faceCount = faceTopology.totalBaseFaces;
   if (modelViews.size() != models.size()) return false;
 
@@ -1843,7 +2020,9 @@ bool buildFacePartitionsGPU(
   if (!uploadModelFacePointers(modelViews, models, stream, pointers)) return false;
 
   FacePartitionInput input =
-      makePartitionInput(faceTopology, pointers, baseDomain, uint32_t(modelViews.size()));
+      makePartitionInput(
+          faceTopology, pointers, baseDomain, uint32_t(modelViews.size()),
+          domainView, domainRestriction);
 
   FacePartitionBuffers buffers;
   cudaUtils::CudaBuffer<uint32_t> inputSegmentCounts;
@@ -1852,7 +2031,8 @@ bool buildFacePartitionsGPU(
   countFaceInputSegmentsKernel<<<
       rvdHost::blockCount(faceCount, CountBlockSize), CountBlockSize, 0, stream>>>(
       input.baseFaces, input.faceVertexOffsets, input.modelSegmentOffsets,
-      input.modelCount, faceCount, inputSegmentCounts.get(), buffers.cadSegmentCounts.get());
+      input.modelCount, input.domainSegmentOffsets, input.hasDomain,
+      faceCount, inputSegmentCounts.get(), buffers.cadSegmentCounts.get());
   if (!rvdHost::checkLaunch("launch countFaceInputSegmentsKernel")) return false;
 
   cudaUtils::CudaBuffer<uint32_t> cutFlags, cutFaceOffsets;

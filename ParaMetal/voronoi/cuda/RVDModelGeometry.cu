@@ -882,6 +882,76 @@ __global__ void validateSolidIntersectionsKernel(
   }
 }
 
+__global__ void classifyGeometryPointsKernel(
+    DeviceModelGeometryView view,
+    uint32_t pointCount,
+    const float4* points,
+    uint32_t* classifications) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= pointCount) return;
+  const float4 point = points[index];
+  const double3 p = make_double3(double(point.x), double(point.y), double(point.z));
+  classifications[index] = classifyPoint(
+      view.triangles, view.nodes, view.root, p);
+}
+
+__global__ void computeGeometryComponentWindingsKernel(
+    DeviceModelGeometryView view,
+    uint32_t pointCount,
+    const float4* points,
+    uint32_t componentCount,
+    double* windings) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= pointCount || componentCount == 0u ||
+      view.triangles == nullptr || view.nodes == nullptr ||
+      view.root == InvalidNodeId || view.triangleComponents == nullptr) {
+    return;
+  }
+  const float4 point = points[index];
+  const double3 corner = make_double3(double(point.x), double(point.y), double(point.z));
+  double local[32] = {};
+  double* accum = componentCount <= 32u
+      ? local
+      : windings + size_t(index) * componentCount;
+  if (componentCount <= 32u) {
+    for (uint32_t c = 0u; c < componentCount; ++c) accum[c] = 0.0;
+  }
+
+  uint32_t stack[64];
+  int stackTop = 0;
+  uint32_t current = view.root;
+  while (true) {
+    const TriangleBvhNode node = view.nodes[current];
+    if (node.isLeaf()) {
+      const uint32_t triangleId = node.triangleId();
+      const uint32_t component = view.triangleComponents[triangleId];
+      if (component < componentCount) {
+        const DeviceTriangle tri = view.triangles[triangleId];
+        const double angle = triangleSolidAngle(
+            cudaMath::sub3(cudaMath::toDouble3(tri.v0), corner),
+            cudaMath::sub3(cudaMath::toDouble3(tri.v1), corner),
+            cudaMath::sub3(cudaMath::toDouble3(tri.v2), corner));
+        if (accum == local) accum[component] += angle;
+        else atomicAdd(&windings[size_t(index) * componentCount + component], angle);
+      }
+      if (stackTop == 0) break;
+      current = stack[--stackTop];
+      continue;
+    }
+    if (stackTop == 64) {
+      if (accum != local) return;
+      break;
+    }
+    stack[stackTop++] = node.rightChild();
+    current = node.leftChild();
+  }
+  if (accum == local) {
+    for (uint32_t c = 0u; c < componentCount; ++c) {
+      windings[size_t(index) * componentCount + c] = local[c];
+    }
+  }
+}
+
 __global__ void validateSolidWindingKernel(
     uint32_t shellCount,
     const DeviceTriangle* triangles,
@@ -1171,6 +1241,8 @@ void DeviceModelGeometry::reset() {
   intrinsicElementIds.reset();
   intrinsicBaryCoords.reset();
   intrinsicVertexCount = 0;
+  triangleComponents.reset();
+  componentCount = 0;
   voxelGrid = {};
   runtimeModelId = 0;
   boundsMin = make_float3(0.0f, 0.0f, 0.0f);
@@ -1202,6 +1274,8 @@ DeviceModelGeometryView DeviceModelGeometry::view() const {
   v.runtimeModelId = runtimeModelId;
   v.boundsMin = boundsMin;
   v.boundsMax = boundsMax;
+  v.triangleComponents = triangleComponents.get();
+  v.componentCount = componentCount;
   return v;
 }
 
@@ -1482,11 +1556,11 @@ bool uploadGeometries(
     cudaStream_t stream) {
   geometryStatus = RVDGeometryStatus::Success;
   geometries.clear();
-  if (input.geometries == nullptr || input.geometries->empty()) return true;
+  if (input.embeddedGeometries == nullptr || input.embeddedGeometries->empty()) return true;
 
-  geometries.resize(input.geometries->size());
-  for (size_t i = 0; i < input.geometries->size(); ++i) {
-    const ModelGeometry &source = (*input.geometries)[i];
+  geometries.resize(input.embeddedGeometries->size());
+  for (size_t i = 0; i < input.embeddedGeometries->size(); ++i) {
+    const ModelGeometry &source = (*input.embeddedGeometries)[i];
     if (source.positions == nullptr || source.indices == nullptr ||
         !uploadModelGeometry(
             *source.positions,
@@ -1505,6 +1579,213 @@ bool uploadGeometries(
     }
   }
 
+  return true;
+}
+
+bool uploadDomainGeometry(
+    const ModelGeometry& source,
+    DeviceModelGeometry& geometry,
+    RVDGeometryStatus& geometryStatus,
+    cudaStream_t stream) {
+  geometryStatus = RVDGeometryStatus::Success;
+  if (source.positions == nullptr || source.indices == nullptr) {
+    std::cerr << "[RVD] domain geometry descriptor is incomplete" << std::endl;
+    return false;
+  }
+  if (!uploadModelGeometry(
+          *source.positions,
+          *source.indices,
+          source.runtimeModelId,
+          source.voxelResolution,
+          geometry,
+          geometryStatus,
+          stream)) {
+    if (geometryStatus == RVDGeometryStatus::Success) {
+      std::cerr << "[RVD] failed to upload domain geometry" << std::endl;
+    }
+    return false;
+  }
+  return true;
+}
+
+bool buildGeometryComponents(
+    const std::vector<uint32_t>& indices,
+    std::vector<uint32_t>& triangleComponents,
+    uint32_t& componentCount) {
+  triangleComponents.clear();
+  componentCount = 0u;
+  if (indices.empty() || indices.size() % 3u != 0u) return false;
+  uint32_t maxVertex = 0u;
+  for (uint32_t index : indices) {
+    maxVertex = std::max(maxVertex, index);
+  }
+  if (maxVertex == UINT32_MAX) return false;
+  std::vector<uint32_t> parent(size_t(maxVertex) + 1u);
+  for (uint32_t i = 0u; i < parent.size(); ++i) parent[i] = i;
+  auto find = [&](uint32_t value) {
+    uint32_t root = value;
+    while (parent[root] != root) root = parent[root];
+    while (parent[value] != root) {
+      const uint32_t next = parent[value];
+      parent[value] = root;
+      value = next;
+    }
+    return root;
+  };
+  auto unite = [&](uint32_t a, uint32_t b) {
+    a = find(a); b = find(b);
+    if (a != b) parent[b] = a;
+  };
+  const size_t triangleCount = indices.size() / 3u;
+  for (size_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t a = indices[t * 3u];
+    const uint32_t b = indices[t * 3u + 1u];
+    const uint32_t c = indices[t * 3u + 2u];
+    unite(a, b);
+    unite(b, c);
+  }
+  std::vector<int32_t> rootComponent(parent.size(), -1);
+  triangleComponents.resize(triangleCount);
+  for (size_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t root = find(indices[t * 3u]);
+    int32_t& component = rootComponent[root];
+    if (component < 0) component = int32_t(componentCount++);
+    triangleComponents[t] = uint32_t(component);
+  }
+  return true;
+}
+
+bool computeGeometryComponentVolumeSigns(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<uint32_t>& indices,
+    const std::vector<uint32_t>& triangleComponents,
+    uint32_t componentCount,
+    std::vector<int32_t>& signs) {
+  signs.assign(componentCount, 0);
+  if (indices.size() % 3u != 0u) return false;
+  const size_t triangleCount = indices.size() / 3u;
+  if (triangleComponents.size() != triangleCount) return false;
+  std::vector<double3> anchors(componentCount);
+  std::vector<uint8_t> hasAnchor(componentCount, 0u);
+  std::vector<double> volumes(componentCount, 0.0);
+  std::vector<double> comps(componentCount, 0.0);
+  std::vector<double> absVolumes(componentCount, 0.0);
+  for (size_t t = 0u; t < triangleCount; ++t) {
+    const uint32_t component = triangleComponents[t];
+    if (component >= componentCount) return false;
+    const uint32_t i0 = indices[t * 3u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= positions.size() || i1 >= positions.size() || i2 >= positions.size()) {
+      return false;
+    }
+    if (!hasAnchor[component]) {
+      anchors[component] = toValidationDouble(positions[i0]);
+      hasAnchor[component] = 1u;
+    }
+    const double3 p0 = validationSub3(toValidationDouble(positions[i0]), anchors[component]);
+    const double3 p1 = validationSub3(toValidationDouble(positions[i1]), anchors[component]);
+    const double3 p2 = validationSub3(toValidationDouble(positions[i2]), anchors[component]);
+    const double term = validationDot3(p0, validationCross3(p1, p2)) / 6.0;
+    const double y = term - comps[component];
+    const double next = volumes[component] + y;
+    comps[component] = (next - volumes[component]) - y;
+    volumes[component] = next;
+    absVolumes[component] += fabs(term);
+  }
+  for (uint32_t c = 0u; c < componentCount; ++c) {
+    const double tolerance = 64.0 * GeometryDoubleEpsilon * absVolumes[c] + 1.0e-30;
+    if (volumes[c] > tolerance) signs[c] = 1;
+    else if (volumes[c] < -tolerance) signs[c] = -1;
+  }
+  return true;
+}
+
+bool uploadTriangleComponents(
+    DeviceModelGeometry& geometry,
+    const std::vector<uint32_t>& triangleComponents,
+    uint32_t componentCount,
+    cudaStream_t stream) {
+  geometry.triangleComponents.reset();
+  geometry.componentCount = 0u;
+  if (triangleComponents.empty()) {
+    geometry.componentCount = componentCount;
+    return true;
+  }
+  if (triangleComponents.size() != geometry.triangles.size()) return false;
+  if (!geometry.triangleComponents.allocate(triangleComponents.size()) ||
+      !geometry.triangleComponents.uploadAsync(
+          triangleComponents.data(), triangleComponents.size(), stream)) {
+    return false;
+  }
+  geometry.componentCount = componentCount;
+  return true;
+}
+
+bool classifyGeometryPoints(
+    const DeviceModelGeometry& geometry,
+    const std::vector<glm::vec4>& points,
+    std::vector<uint32_t>& classifications,
+    cudaStream_t stream) {
+  classifications.assign(points.size(), PointUnresolved);
+  if (points.empty()) return true;
+  const DeviceModelGeometryView view = geometry.view();
+  if (view.triangles == nullptr || view.nodes == nullptr) return false;
+  cudaUtils::CudaBuffer<float4> devicePoints;
+  cudaUtils::CudaBuffer<uint32_t> deviceClassifications;
+  if (!devicePoints.allocate(points.size()) ||
+      !deviceClassifications.allocate(points.size()) ||
+      !devicePoints.uploadAsync(
+          reinterpret_cast<const float4*>(points.data()), points.size(), stream)) {
+    return false;
+  }
+  const uint32_t count = uint32_t(points.size());
+  constexpr uint32_t Block = 128u;
+  classifyGeometryPointsKernel<<<
+      (count + Block - 1u) / Block, Block, 0, stream>>>(
+      view, count, devicePoints.get(), deviceClassifications.get());
+  if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch classifyGeometryPointsKernel") ||
+      !deviceClassifications.downloadAsync(classifications.data(), count, stream) ||
+      !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize geometry point classification")) {
+    return false;
+  }
+  return true;
+}
+
+bool computeGeometryPointComponentWindings(
+    const DeviceModelGeometry& geometry,
+    const std::vector<glm::vec4>& points,
+    std::vector<double>& windings,
+    cudaStream_t stream) {
+  const uint32_t componentCount = geometry.componentCount;
+  windings.assign(points.size() * size_t(componentCount), 0.0);
+  if (points.empty() || componentCount == 0u) return true;
+  const DeviceModelGeometryView view = geometry.view();
+  if (view.triangles == nullptr || view.nodes == nullptr ||
+      view.triangleComponents == nullptr) {
+    return false;
+  }
+  cudaUtils::CudaBuffer<float4> devicePoints;
+  cudaUtils::CudaBuffer<double> deviceWindings;
+  if (!devicePoints.allocate(points.size()) ||
+      !deviceWindings.allocate(windings.size()) ||
+      !devicePoints.uploadAsync(
+          reinterpret_cast<const float4*>(points.data()), points.size(), stream) ||
+      !deviceWindings.uploadAsync(windings.data(), windings.size(), stream)) {
+    return false;
+  }
+  const uint32_t count = uint32_t(points.size());
+  constexpr uint32_t Block = 64u;
+  computeGeometryComponentWindingsKernel<<<
+      (count + Block - 1u) / Block, Block, 0, stream>>>(
+      view, count, devicePoints.get(), componentCount, deviceWindings.get());
+  if (!cudaUtils::cudaCheck(cudaGetLastError(), "launch computeGeometryComponentWindingsKernel") ||
+      !deviceWindings.downloadAsync(windings.data(), windings.size(), stream) ||
+      !cudaUtils::cudaCheck(cudaStreamSynchronize(stream), "synchronize component windings")) {
+    return false;
+  }
+  constexpr double inverseFourPi = 1.0 / (4.0 * 3.14159265358979323846);
+  for (double &value : windings) value *= inverseFourPi;
   return true;
 }
 

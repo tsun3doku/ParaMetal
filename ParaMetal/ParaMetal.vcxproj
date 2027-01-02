@@ -308,6 +308,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="runtime\package\VoronoiPackageCompiler.cpp" />
     <ClCompile Include="runtime\package\HeatPackageCompiler.cpp" />
     <ClCompile Include="runtime\package\CFDPackageCompiler.cpp" />
+    <ClCompile Include="runtime\package\BoundaryPackageCompiler.cpp" />
     <ClCompile Include="runtime\package\RuntimePackageController.cpp" />
     <ClCompile Include="runtime\package\RuntimePackageManager.cpp" />
     <ClCompile Include="runtime\package\passes\CoordinatePass.cpp" />
@@ -380,6 +381,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <CudaCompile Include="voronoi\cuda\RVDBaseFacePartition.cu" />
     <CudaCompile Include="voronoi\cuda\RVDContact.cu" />
     <CudaCompile Include="voronoi\cuda\RVDSurfacePartition.cu" />
+    <CudaCompile Include="voronoi\cuda\RVDSurfaceGeometry.cu" />
     <CudaCompile Include="voronoi\cuda\RVDModelGeometry.cu" />
     <CudaCompile Include="voronoi\cuda\RVDLloyd.cu" />
     <CudaCompile Include="voronoi\cuda\RVDFragments.cu" />
@@ -403,7 +405,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="render\HeatOverlayRenderer.cpp" />
     <ClCompile Include="render\CFDOverlayRenderer.cpp" />
     <ClCompile Include="render\PointOverlayRenderer.cpp" />
-    <ClCompile Include="render\VoronoiOverlayRenderer.cpp" />
+    <ClCompile Include="render\VoronoiDisplayRenderer.cpp" />
     <ClCompile Include="render\GeometryPass.cpp" />
     <ClCompile Include="render\SurfacePass.cpp" />
     <ClCompile Include="render\LightingPass.cpp" />
@@ -416,7 +418,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="scene\GizmoController.cpp" />
     <ClCompile Include="scene\NavigationGizmoController.cpp" />
     <ClCompile Include="scene\MarkerInteractionController.cpp" />
-    <ClCompile Include="scene\DomainFaceInteractionController.cpp" />
     <ClCompile Include="scene\SubselectionInteractionController.cpp" />
     <ClCompile Include="scene\SubselectionPickService.cpp" />
     <ClCompile Include="interaction\InteractionContext.cpp" />
@@ -469,7 +470,11 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="nodegraph\NodePayloadRegistry.cpp" />
     <ClCompile Include="nodegraph\NodeGraphDebugCache.cpp" />
     <ClCompile Include="nodegraph\NodeModel.cpp" />
+    <ClCompile Include="nodegraph\NodeBox.cpp" />
+    <ClCompile Include="nodegraph\NodeSphere.cpp" />
     <ClCompile Include="nodegraph\NodeModelParams.cpp" />
+    <ClCompile Include="nodegraph\NodeBoxParams.cpp" />
+    <ClCompile Include="nodegraph\NodeSphereParams.cpp" />
     <ClCompile Include="nodegraph\NodeTransform.cpp" />
     <ClCompile Include="nodegraph\NodeTransformParams.cpp" />
     <ClCompile Include="nodegraph\NodeGroup.cpp" />
@@ -518,8 +523,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="nodegraph\ui\scene\NodeGraphSceneStyle.cpp" />
     <ClCompile Include="nodegraph\ui\scene\NodeGraphSceneUtils.cpp" />
     <ClCompile Include="nodegraph\NodeGraphValidator.cpp" />
-    <ClCompile Include="voronoi\VoronoiCandidate.cpp" />
-    <ClCompile Include="voronoi\VoronoiCandidateCompute.cpp" />
     <ClCompile Include="scene\InputController.cpp" />
     <ClCompile Include="mesh\\remesher\\iODT.cpp" />
     <ClCompile Include="app\App.cpp">
@@ -540,7 +543,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="app\ViewportUiModel.cpp" />
     <ClCompile Include="app\HeatPaletteUiModel.cpp" />
     <ClCompile Include="app\VelocityPaletteUiModel.cpp" />
-    <ClCompile Include="app\BoundaryFaceUiModel.cpp" />
     <ClCompile Include="app\TimelineUiModel.cpp" />
     <ClCompile Include="app\ConsoleUiModel.cpp" />
     <ClCompile Include="app\NodeGraphUiModel.cpp" />
@@ -567,7 +569,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClCompile Include="scene\Model.cpp" />
     <ClCompile Include="scene\MeshImporter.cpp" />
     <ClCompile Include="scene\ModelUploader.cpp" />
-    <ClCompile Include="vulkan\ModelRegistry.cpp" />
+    <ClCompile Include="scene\ModelRegistry.cpp" />
     <ClCompile Include="mesh\\remesher\\Remesher.cpp" />
     <ClCompile Include="mesh\\remesher\\SignPostMesh.cpp" />
     <ClCompile Include="vulkan\VulkanDevice.cpp" />
@@ -673,9 +675,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <None Include="shaders\probe_marker_frag.spv" />
     <None Include="shaders\viewport_blit.frag" />
     <None Include="shaders\viewport_blit.vert" />
-    <None Include="shaders\voronoi_candidates.slang" />
     <None Include="shaders\voronoi_surface.frag" />
-    <None Include="shaders\voronoi_surface.geom" />
     <None Include="shaders\voronoi_surface.vert" />
     <None Include="shaders\wireframe.frag" />
     <None Include="shaders\wireframe.vert" />
@@ -688,7 +688,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <QtMoc Include="app\ViewportUiModel.hpp" />
     <QtMoc Include="app\HeatPaletteUiModel.hpp" />
     <QtMoc Include="app\VelocityPaletteUiModel.hpp" />
-    <QtMoc Include="app\BoundaryFaceUiModel.hpp" />
     <QtMoc Include="app\TimelineUiModel.hpp" />
     <QtMoc Include="app\ConsoleUiModel.hpp" />
     <QtMoc Include="app\NodeGraphUiModel.hpp" />
@@ -765,7 +764,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="runtime\ModelDisplayController.hpp" />
     <ClInclude Include="runtime\RemeshDisplayController.hpp" />
     <ClInclude Include="render\PointOverlayRenderer.hpp" />
-    <ClInclude Include="render\VoronoiOverlayRenderer.hpp" />
+    <ClInclude Include="render\VoronoiDisplayRenderer.hpp" />
     <ClInclude Include="runtime\RuntimeModelComputeTransport.hpp" />
     <ClInclude Include="runtime\RuntimeModelDisplayTransport.hpp" />
     <ClInclude Include="runtime\RuntimePointComputeTransport.hpp" />
@@ -805,6 +804,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="runtime\package\VoronoiPackageCompiler.hpp" />
     <ClInclude Include="runtime\package\HeatPackageCompiler.hpp" />
     <ClInclude Include="runtime\package\CFDPackageCompiler.hpp" />
+    <ClInclude Include="runtime\package\BoundaryPackageCompiler.hpp" />
     <ClInclude Include="runtime\package\RuntimePackageController.hpp" />
     <ClInclude Include="runtime\package\passes\CoordinatePass.hpp" />
     <ClInclude Include="runtime\package\RuntimePackageManager.hpp" />
@@ -854,7 +854,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="scene\GizmoController.hpp" />
     <ClInclude Include="scene\NavigationGizmoController.hpp" />
     <ClInclude Include="scene\MarkerInteractionController.hpp" />
-    <ClInclude Include="scene\DomainFaceInteractionController.hpp" />
     <ClInclude Include="interaction\IViewportInteraction.hpp" />
     <ClInclude Include="interaction\InteractionContext.hpp" />
     <ClInclude Include="renderers\GizmoRenderer.hpp" />
@@ -916,7 +915,11 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="nodegraph\NodeGraphDebugCache.hpp" />
     <ClInclude Include="nodegraph\NodeGraphKernels.hpp" />
     <ClInclude Include="nodegraph\NodeModel.hpp" />
+    <ClInclude Include="nodegraph\NodeBox.hpp" />
+    <ClInclude Include="nodegraph\NodeSphere.hpp" />
     <ClInclude Include="nodegraph\NodeModelParams.hpp" />
+    <ClInclude Include="nodegraph\NodeBoxParams.hpp" />
+    <ClInclude Include="nodegraph\NodeSphereParams.hpp" />
     <ClInclude Include="nodegraph\NodeTransform.hpp" />
     <ClInclude Include="nodegraph\NodeTransformParams.hpp" />
     <ClInclude Include="nodegraph\NodeGroup.hpp" />
@@ -967,8 +970,6 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="nodegraph\NodeGraphLayout.hpp" />
     <ClInclude Include="nodegraph\NodeGraphTypes.hpp" />
     <ClInclude Include="nodegraph\NodeGraphValidator.hpp" />
-    <ClInclude Include="voronoi\VoronoiCandidate.hpp" />
-    <ClInclude Include="voronoi\VoronoiCandidateCompute.hpp" />
     <ClInclude Include="cuda\CudaVulkanDevice.hpp" />
     <ClInclude Include="cuda\CudaCheck.cuh" />
     <ClInclude Include="cuda\CudaBuffer.cuh" />
@@ -990,6 +991,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="voronoi\cuda\RVDContact.cuh" />
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.hpp" />
     <ClInclude Include="voronoi\cuda\RVDSurfacePartition.cuh" />
+    <ClInclude Include="voronoi\cuda\RVDSurfaceGeometry.cuh" />
     <ClInclude Include="voronoi\cuda\RVDFragments.cuh" />
     <ClInclude Include="voronoi\cuda\RVDFragmentPartition.cuh" />
     <ClInclude Include="voronoi\cuda\RVDAgglomeration.cuh" />
@@ -1026,7 +1028,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="scene\SubselectionInteractionController.hpp" />
     <ClInclude Include="scene\SubselectionPickService.hpp" />
     <ClInclude Include="scene\SubselectionPickState.hpp" />
-    <ClInclude Include="vulkan\ModelRegistry.hpp" />
+    <ClInclude Include="scene\ModelRegistry.hpp" />
     <ClInclude Include="mesh\\remesher\\Remesher.hpp" />
     <ClInclude Include="mesh\\remesher\\SignPostMesh.hpp" />
     <ClInclude Include="mesh\\remesher\\SupportingHalfedge.hpp" />
@@ -1037,6 +1039,7 @@ xcopy /y /d /e /i "$(ProjectDir)fonts" "$(OutDir)fonts"
     <ClInclude Include="scene\CameraController.hpp" />
     <ClInclude Include="scene\MousePicker.hpp" />
     <ClInclude Include="util\file_utils.h" />
+    <ClInclude Include="util\StencilValues.hpp" />
     <ClInclude Include="util\Structs.hpp" />
     <ClInclude Include="util\Units.hpp" />
     <ClInclude Include="ui\UiIconRegistry.hpp" />

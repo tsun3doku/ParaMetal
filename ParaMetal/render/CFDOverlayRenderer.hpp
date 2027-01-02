@@ -31,7 +31,6 @@ public:
     void initialize(VkRenderPass renderPass, uint32_t subpass, uint32_t maxFramesInFlight);
     void apply(uint64_t socketKey, const CFDDisplayController::Config& config);
     void remove(uint64_t socketKey);
-    void setBoundaryFaceHighlight(int selectedFace, int hoverFace, const std::array<glm::vec3, 8>& corners, bool valid);
     void renderOverlay(VkCommandBuffer commandBuffer, uint32_t frameIndex);
     const std::vector<StreamlineRenderer::RenderBinding>& getStreamlineBindings() const { return streamlineBindings; }
     const std::vector<CFDSliceRenderer::RenderBinding>& getSliceBindings() const { return sliceBindings; }

@@ -28,13 +28,14 @@ __device__ inline glm::vec3 fluidCellColor(uint32_t fluidId) {
 __global__ void countInterfaceGeometryKernel(
     const CFDBoundaryFaceGpu *boundaries, const uint32_t *sources, uint32_t n,
     const uint32_t *faceLoops, const uint32_t *pointOffsets, uint32_t faceCount,
-    uint32_t loopCount, uint32_t pointCount, uint64_t *vertexCaps,
-    uint64_t *workCaps, uint64_t *loopCaps, uint32_t *error) {
+    uint32_t loopCount, uint32_t pointCount, uint32_t embeddedWallBoundary,
+    uint64_t *vertexCaps, uint64_t *workCaps, uint64_t *loopCaps,
+    uint32_t *error) {
   uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n)
     return;
   vertexCaps[i] = workCaps[i] = loopCaps[i] = 0;
-  if (boundaries[i].boundaryCondition != EmbeddedWallBoundary)
+  if (boundaries[i].boundaryCondition != embeddedWallBoundary)
     return;
   uint32_t f = sources[i];
   if (f >= faceCount) {
@@ -101,17 +102,18 @@ __global__ void triangulateInterfaceGeometryKernel(
     const CFDBoundaryFaceGpu *boundaries, const uint32_t *sources, uint32_t n,
     const uint32_t *faceLoops, const uint32_t *pointOffsets,
     const double3 *points, uint32_t faceCount, uint32_t loopCount,
-    uint32_t pointCount, const uint64_t *vertexCaps,
-    const uint64_t *vertexOffsets, const uint64_t *workOffsets,
-    const uint64_t *loopScratchOffsets, uint32_t *workspace, double *areas,
-    int32_t *parents, CFDInterfaceVertex *temporaryVertices,
-    uint64_t *actualCounts, uint32_t *error) {
+    uint32_t pointCount, uint32_t embeddedWallBoundary,
+    const uint64_t *vertexCaps, const uint64_t *vertexOffsets,
+    const uint64_t *workOffsets, const uint64_t *loopScratchOffsets,
+    uint32_t *workspace, double *areas, int32_t *parents,
+    CFDInterfaceVertex *temporaryVertices, uint64_t *actualCounts,
+    uint32_t *error) {
   uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n)
     return;
   actualCounts[i] = 0;
   const auto &boundary = boundaries[i];
-  if (boundary.boundaryCondition != EmbeddedWallBoundary)
+  if (boundary.boundaryCondition != embeddedWallBoundary)
     return;
   uint32_t face = sources[i];
   if (face >= faceCount) {
@@ -216,8 +218,9 @@ bool buildCFDInterfaceMeshCuda(
     const CFDBoundaryFaceGpu *boundaries, const uint32_t *sources, uint32_t n,
     const uint32_t *faceLoops, const uint32_t *pointOffsets,
     const glm::dvec3 *loopVertices, uint32_t faceCount, uint32_t loopCount,
-    uint32_t pointCount, CFDInterfaceVertex *vertices, uint32_t vertexCapacity,
-    uint32_t *outCount, cudaStream_t stream) {
+    uint32_t pointCount, uint32_t embeddedWallBoundary,
+    CFDInterfaceVertex *vertices, uint32_t vertexCapacity, uint32_t *outCount,
+    cudaStream_t stream) {
   if (!outCount)
     return false;
   *outCount = 0;
@@ -272,7 +275,7 @@ bool buildCFDInterfaceMeshCuda(
   }
   countInterfaceGeometryKernel<<<(n + Block - 1) / Block, Block, 0, stream>>>(
       boundaries, sources, n, faceLoops, pointOffsets, faceCount, loopCount,
-      pointCount, vc, wc, lc, err);
+      pointCount, embeddedWallBoundary, vc, wc, lc, err);
   if (cudaGetLastError() != cudaSuccess) {
     done();
     return false;
@@ -389,8 +392,8 @@ bool buildCFDInterfaceMeshCuda(
                                        stream>>>(
       boundaries, sources, n, faceLoops, pointOffsets,
       reinterpret_cast<const double3 *>(loopVertices), faceCount, loopCount,
-      pointCount, vc, vo, wo, lo, workspace, areas, parents, temporaryVertices,
-      actual, err);
+      pointCount, embeddedWallBoundary, vc, vo, wo, lo, workspace, areas,
+      parents, temporaryVertices, actual, err);
   uint32_t errHost = 0;
   uint64_t lastActual = 0, lastOffset = 0;
   cudaMemcpyAsync(&errHost, err, sizeof(uint32_t), cudaMemcpyDeviceToHost,

@@ -22,9 +22,7 @@ constexpr double TargetOccupancy = 3.1;
 template <class T> using DeviceBuffer = cudaUtils::CudaBuffer<T>;
 constexpr auto cudaOk = cudaUtils::cudaCheck;
 
-static __global__ void countSeedCellsKernel(
-    const float4* seeds, uint32_t seedCount, DeviceGrid grid,
-    uint32_t* cellCounts) {
+static __global__ void countSeedCellsKernel(const float4* seeds, uint32_t seedCount, DeviceGrid grid, uint32_t* cellCounts) {
   const uint32_t seed = blockIdx.x * blockDim.x + threadIdx.x;
   if (seed >= seedCount) return;
   const float4 point = seeds[seed];
@@ -32,8 +30,7 @@ static __global__ void countSeedCellsKernel(
   atomicAdd(cellCounts + linearCell(index.x, index.y, index.z, grid), 1u);
 }
 
-static __global__ void initializeLastCellOffsetKernel(
-    uint32_t cellCount, uint32_t seedCount, uint32_t* cellStart) {
+static __global__ void initializeLastCellOffsetKernel(uint32_t cellCount, uint32_t seedCount, uint32_t* cellStart) {
   if (blockIdx.x == 0u && threadIdx.x == 0u) cellStart[cellCount] = seedCount;
 }
 
@@ -63,8 +60,7 @@ static bool computeAabb(const std::vector<glm::vec4> &seeds, HostAabb &aabb) {
   aabb.minx = aabb.miny = aabb.minz = std::numeric_limits<double>::max();
   aabb.maxx = aabb.maxy = aabb.maxz = std::numeric_limits<double>::lowest();
   for (const glm::vec4 &seed : seeds) {
-    if (!std::isfinite(seed.x) || !std::isfinite(seed.y) ||
-        !std::isfinite(seed.z))
+    if (!std::isfinite(seed.x) || !std::isfinite(seed.y) || !std::isfinite(seed.z))
       return false;
     aabb.minx = std::min(aabb.minx, double(seed.x));
     aabb.miny = std::min(aabb.miny, double(seed.y));
@@ -76,8 +72,7 @@ static bool computeAabb(const std::vector<glm::vec4> &seeds, HostAabb &aabb) {
   return true;
 }
 
-static bool computeGrid(const HostAabb &aabb, uint32_t seedCount,
-                        DeviceGrid &grid) {
+static bool computeGrid(const HostAabb &aabb, uint32_t seedCount, DeviceGrid &grid) {
   const double extentX = aabb.maxx - aabb.minx;
   const double extentY = aabb.maxy - aabb.miny;
   const double extentZ = aabb.maxz - aabb.minz;
@@ -86,8 +81,7 @@ static bool computeGrid(const HostAabb &aabb, uint32_t seedCount,
     return false;
 
   const double dimensionValue = std::cbrt(double(seedCount) / TargetOccupancy);
-  if (!std::isfinite(dimensionValue) ||
-      dimensionValue > double(std::numeric_limits<int>::max())) {
+  if (!std::isfinite(dimensionValue) || dimensionValue > double(std::numeric_limits<int>::max())) {
     return false;
   }
   const int dimension = std::max(1, int(std::llround(dimensionValue)));
@@ -97,13 +91,10 @@ static bool computeGrid(const HostAabb &aabb, uint32_t seedCount,
 
   grid.gridDim = make_int3(dimension, dimension, dimension);
   grid.dimXY = grid.gridDim.x * grid.gridDim.y;
-  grid.totalCells = uint32_t(grid.gridDim.x) * uint32_t(grid.gridDim.y) *
-                    uint32_t(grid.gridDim.z);
-  if (grid.totalCells == 0)
-    return false;
+  grid.totalCells = uint32_t(grid.gridDim.x) * uint32_t(grid.gridDim.y) * uint32_t(grid.gridDim.z);
+  if (grid.totalCells == 0) return false;
   grid.invCellWidth = float(1.0 / cellWidth);
-  grid.gridMin =
-      make_float3(float(aabb.minx), float(aabb.miny), float(aabb.minz));
+  grid.gridMin = make_float3(float(aabb.minx), float(aabb.miny), float(aabb.minz));
   return grid.invCellWidth > 0.0f && std::isfinite(grid.invCellWidth);
 }
 
@@ -111,32 +102,27 @@ static bool launchKnnChunks(const DeviceKnn &knn, uint32_t *neighbors,
                             double *distanceHeap, uint32_t *searchFailure,
                             uint32_t queryCount, uint32_t neighborCount,
                             uint32_t chunkSize, cudaStream_t stream) {
-  if (queryCount == 0)
-    return true;
+  if (queryCount == 0) return true;
 
   cudaUtils::CudaEvent chunkBegin;
   cudaUtils::CudaEvent chunkEnd;
-  if (!chunkBegin.create() || !chunkEnd.create())
-    return false;
+  if (!chunkBegin.create() || !chunkEnd.create()) return false;
 
   uint32_t currentChunkSize = std::max(1u, chunkSize);
   for (uint32_t begin = 0; begin < queryCount;) {
     const uint32_t chunkCount = std::min(currentChunkSize, queryCount - begin);
-    if (!chunkBegin.record(stream))
-      return false;
+    if (!chunkBegin.record(stream)) return false;
 
     const uint32_t blocks = (chunkCount + KNNBlockSize - 1) / KNNBlockSize;
     knnKernel<<<blocks, KNNBlockSize, 0, stream>>>(
         knn, neighbors, distanceHeap, neighborCount, searchFailure,
         chunkCount, begin);
 
-    if (!cudaOk(cudaGetLastError(), "launch KNN kernel") ||
-        !chunkEnd.record(stream) || !chunkEnd.synchronize())
+    if (!cudaOk(cudaGetLastError(), "launch KNN kernel") || !chunkEnd.record(stream) || !chunkEnd.synchronize())
       return false;
 
     float chunkMilliseconds = 0.0f;
-    if (!chunkEnd.elapsedSince(chunkBegin, chunkMilliseconds))
-      return false;
+    if (!chunkEnd.elapsedSince(chunkBegin, chunkMilliseconds)) return false;
     if (chunkMilliseconds > 100.0f && currentChunkSize > 1) {
       currentChunkSize = std::max(1u, currentChunkSize / 2);
     }
@@ -153,8 +139,7 @@ KNNNeighbors::Implementation::~Implementation() { cleanup(); }
 bool KNNNeighbors::Implementation::initialize(VulkanDevice &vulkanDevice) {
   const int ordinal = cudaVulkan::findDevice(vulkanDevice.getPhysicalDevice());
   if (ordinal < 0) {
-    std::cerr << "[KNN] Vulkan physical device has no matching CUDA UUID"
-              << std::endl;
+    std::cerr << "[KNN] Vulkan physical device has no matching CUDA UUID" << std::endl;
     return false;
   }
   return setupDevice(ordinal);
@@ -162,12 +147,10 @@ bool KNNNeighbors::Implementation::initialize(VulkanDevice &vulkanDevice) {
 
 bool KNNNeighbors::Implementation::setupDevice(int ordinal) {
   cleanup();
-  if (ordinal < 0)
-    return false;
+  if (ordinal < 0) return false;
 
   int deviceCount = 0;
-  if (cudaGetDeviceCount(&deviceCount) != cudaSuccess ||
-      ordinal >= deviceCount) {
+  if (cudaGetDeviceCount(&deviceCount) != cudaSuccess || ordinal >= deviceCount) {
     std::cerr << "[KNN] invalid CUDA device ordinal " << ordinal << std::endl;
     return false;
   }
@@ -201,10 +184,8 @@ void KNNNeighbors::Implementation::cleanup() {
   seedCountValue = 0;
 }
 
-bool KNNNeighbors::Implementation::buildSpatialIndex(
-    const std::vector<glm::vec4> &seedsIn) {
-  if (!initialized || seedsIn.empty() ||
-      seedsIn.size() > std::numeric_limits<uint32_t>::max())
+bool KNNNeighbors::Implementation::buildSpatialIndex(const std::vector<glm::vec4> &seedsIn) {
+  if (!initialized || seedsIn.empty() || seedsIn.size() > std::numeric_limits<uint32_t>::max())
     return false;
 
   seedCountValue = uint32_t(seedsIn.size());
@@ -225,17 +206,12 @@ bool KNNNeighbors::Implementation::buildSpatialIndex(
 
   std::vector<float4> uniformSeeds(seedCountValue);
   for (uint32_t i = 0; i < seedCountValue; ++i) {
-    uniformSeeds[i] = make_float4(
-        seedsIn[i].x, seedsIn[i].y, seedsIn[i].z, 0.0f);
+    uniformSeeds[i] = make_float4(seedsIn[i].x, seedsIn[i].y, seedsIn[i].z, 0.0f);
   }
   if (!seeds.uploadAsync(uniformSeeds.data(), seedCountValue, stream))
     return false;
 
-  const bool ok =
-      buildGrid() &&
-      cudaOk(
-          cudaStreamSynchronize(stream),
-          "synchronize KNN spatial index build");
+  const bool ok = buildGrid() && cudaOk(cudaStreamSynchronize(stream), "synchronize KNN spatial index build");
 
   return ok;
 }
@@ -262,8 +238,8 @@ bool KNNNeighbors::Implementation::buildGrid() {
       !cudaOk(cub::DeviceScan::ExclusiveSum(
           scanScratch.get(), scratchBytes, cellCounts.get(), cellStart.get(),
           int(grid.totalCells), stream), "scan KNN grid histogram")) return false;
-  initializeLastCellOffsetKernel<<<1u, 1u, 0u, stream>>>(
-      grid.totalCells, seedCountValue, cellStart.get());
+
+  initializeLastCellOffsetKernel<<<1u, 1u, 0u, stream>>>(grid.totalCells, seedCountValue, cellStart.get());
   if (!cudaOk(cudaGetLastError(), "publish KNN terminal cell offset")) return false;
   scatterSeedCellsKernel<<<(seedCountValue + 255u) / 256u, 256u, 0u, stream>>>(
       seeds.get(), seedCountValue, grid, cellStart.get(), cellCursor.get(),
@@ -277,10 +253,8 @@ DeviceKnn KNNNeighbors::Implementation::makeDeviceKnn() const {
           grid};
 }
 
-bool KNNNeighbors::Implementation::buildNeighbors(uint32_t k,
-                                                   uint32_t* output) {
-  if (!initialized || seedCountValue == 0u || k == 0u || k >= seedCountValue)
-    return false;
+bool KNNNeighbors::Implementation::buildNeighbors(uint32_t k, uint32_t* output) {
+  if (!initialized || seedCountValue == 0u || k == 0u || k >= seedCountValue) return false;
   if (output == nullptr ||
       !distanceHeap.allocate(size_t(std::min(seedCountValue, 8192u)) * k) ||
       !searchFailure.allocate(1u) ||

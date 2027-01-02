@@ -8,6 +8,11 @@
 
 namespace voronoi {
 
+inline constexpr uint32_t RVDSurfacePatchCapacity = 48u;
+inline constexpr uint32_t RVDMaxPatchCuts = 8u;
+inline constexpr uint32_t RVDSurfaceClipCapacity =
+    RVDSurfacePatchCapacity + RVDMaxPatchCuts + 1u;
+
 struct SurfaceRegionOutput {
   double3 moment;
   double3 normal;
@@ -20,6 +25,7 @@ struct SurfaceRegionOutput {
   uint32_t vertexCount;
   uint32_t contactFacing;
   uint32_t sourceTriangleId;
+  uint32_t isDomain;
 };
 
 struct SurfacePartitionDevice {

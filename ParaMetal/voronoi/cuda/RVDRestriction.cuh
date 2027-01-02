@@ -46,6 +46,12 @@ struct FaceBoundarySegment {
   uint32_t vertexB = InvalidId;
 };
 
+enum class RVDCellCoverage : uint8_t {
+  Empty = 0,
+  Partial = 1,
+  Full = 2,
+};
+
 enum class RVDRestrictionError : uint32_t {
   None = 0,
   PlaneAreaOutOfRange = 102,
@@ -73,6 +79,7 @@ struct ModelRestriction {
   uint32_t runtimeModelId = 0;
 
   cudaUtils::CudaBuffer<double4> devMoments;
+  cudaUtils::CudaBuffer<uint8_t> devCellCoverage;
   cudaUtils::CudaBuffer<double> devRestrictedPlaneAreas;
   cudaUtils::CudaBuffer<double3> devSurfaceNormals;
   cudaUtils::CudaBuffer<RestrictedSurface> devSurfaces;

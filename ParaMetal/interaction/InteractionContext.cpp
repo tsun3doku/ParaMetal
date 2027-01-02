@@ -2,13 +2,12 @@
 
 #include "IViewportInteraction.hpp"
 #include "scene/CameraController.hpp"
-#include "scene/DomainFaceInteractionController.hpp"
 #include "scene/GizmoController.hpp"
 #include "scene/MarkerInteractionController.hpp"
 #include "scene/NavigationGizmoController.hpp"
 #include "scene/SubselectionInteractionController.hpp"
 #include "scene/SubselectionPickService.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 InteractionContext::InteractionContext() = default;
 InteractionContext::~InteractionContext() = default;
@@ -24,14 +23,12 @@ bool InteractionContext::initialize(
     navigationGizmo = std::make_unique<NavigationGizmoController>(cameraController);
     markerInteraction = std::make_unique<MarkerInteractionController>(cameraController.getCamera(), modelRegistry, windowState);
     subselection = std::make_unique<SubselectionInteractionController>();
-    domainFace = std::make_unique<DomainFaceInteractionController>(cameraController.getCamera(), windowState);
     gizmo = std::make_unique<GizmoController>(cameraController, windowState);
 
     interactionStack = {
         navigationGizmo.get(),
         markerInteraction.get(),
         subselection.get(),
-        domainFace.get(),
         gizmo.get()
     };
 
@@ -42,7 +39,6 @@ bool InteractionContext::initialize(
 void InteractionContext::shutdown() {
     interactionStack.clear();
     gizmo.reset();
-    domainFace.reset();
     subselection.reset();
     markerInteraction.reset();
     navigationGizmo.reset();
@@ -77,14 +73,6 @@ void InteractionContext::setSubselectionPickService(SubselectionPickService* pic
     if (subselection) {
         subselection->setPickService(pickService);
     }
-}
-
-DomainFaceInteractionController& InteractionContext::domainFaceInteractionController() {
-    return *domainFace;
-}
-
-const DomainFaceInteractionController& InteractionContext::domainFaceInteractionController() const {
-    return *domainFace;
 }
 
 GizmoController& InteractionContext::gizmoController() {
@@ -190,10 +178,4 @@ void InteractionContext::cancelProbePicking() {
 
 bool InteractionContext::isProbePickingActive() const {
     return markerInteraction ? markerInteraction->isProbePickingActive() : false;
-}
-
-void InteractionContext::setBoundaryFaceEditing(int nodeId, bool armed) {
-    if (domainFace) {
-        domainFace->setEditingNode(nodeId, armed);
-    }
 }

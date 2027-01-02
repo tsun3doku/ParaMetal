@@ -76,7 +76,7 @@ public:
         const std::vector<glm::dvec3>& faceAreaVectors,
         const std::vector<glm::dvec3>& faceMoments,
         const std::vector<uint8_t>& faceTypes,
-        const std::vector<uint32_t>& faceDomainFaces,
+        const std::vector<uint32_t>& faceBoundaryElements,
         const std::vector<uint32_t>& boundaryFaceIndices,
         const std::vector<uint32_t>& contactFaceA,
         const std::vector<uint32_t>& contactFragmentA,
@@ -102,8 +102,11 @@ public:
     void markAdvectionDirty() { globalAdvectionDirtyFlag = true; }
 
     void setDomainBoundaryConditions(const heat::DomainBoundaryConditions& boundaries) {
-        domainBoundaries = boundaries;
+        domainBoundaries = boundaries.empty()
+            ? heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC)
+            : boundaries;
     }
+    void setBoundaryConditionMapping(const std::vector<uint32_t>& mapping);
 
     struct AdvectionInput {
         bool enabled = false;
@@ -189,7 +192,10 @@ private:
         std::vector<float>& cellCapacityOverDt,
         std::vector<float>& cellSourceAdditions,
         std::vector<float>& fixedCellTemperatures,
-        std::array<vem::BoundaryCondition, 6>& vemBcs) const;
+        std::vector<vem::BoundaryCondition>& vemBcs) const;
+
+    uint32_t resolveBoundaryConditionIndex(uint32_t element) const;
+    void applyBoundaryConditionMapping();
 
     std::vector<vem::DirichletTrace> buildDirichletTraces(
         const vem::VEMMesh& vemMesh,
@@ -204,9 +210,11 @@ private:
     glm::ivec3 volumeGridDim{0};
     std::vector<heat::AdvectionFace> advectionFaces;
     std::vector<heat::AdvectionBoundaryFace> advectionBoundaryFaces;
+    std::vector<uint32_t> advectionBoundaryFaceElements;
     // Cached VEM mesh from last topology build
     vem::VEMMesh vemMeshCache;
     heat::DomainBoundaryConditions domainBoundaries = heat::createDefaultDomainBoundaries(HeatSimDefaults::ambientTemperatureC);
+    std::vector<uint32_t> boundaryConditionByElement;
 
     bool globalTopologyDirtyFlag = false;
     bool globalValuesDirtyFlag = false;

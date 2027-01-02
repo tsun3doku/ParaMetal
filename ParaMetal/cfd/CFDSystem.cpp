@@ -41,7 +41,7 @@ bool CFDSystem::configure(
     const glm::dvec3* faceAreaVectorsCuda,
     const glm::dvec3* faceMomentsCuda,
     const uint8_t* faceTypesCuda,
-    const uint32_t* faceDomainFacesCuda,
+    const uint32_t* faceBoundaryElementsCuda,
     const uint32_t* boundaryFaceIndicesCuda,
     const uint32_t* faceLoopOffsetsCuda,
     const uint32_t* loopVertexOffsetsCuda,
@@ -58,8 +58,12 @@ bool CFDSystem::configure(
     uint32_t spaceFragmentCount,
     float kinematicViscosity,
     const glm::vec3& initialVelocity,
-    const uint32_t* domainBoundaryTypes,
-    const glm::vec3* domainBoundaryVelocities,
+    const std::vector<uint32_t>& domainBoundaryTypes,
+    const std::vector<glm::vec3>& domainBoundaryVelocities,
+    const std::vector<uint32_t>& boundaryConditionByElement,
+    uint64_t boundaryMappingHash,
+    uint64_t boundaryTypeHash,
+    uint64_t boundaryValueHash,
     float fixedTimeStep,
     float targetCourant,
     uint8_t timeScheme,
@@ -75,7 +79,7 @@ bool CFDSystem::configure(
          faceAreaVectorsCuda == nullptr ||
          faceMomentsCuda == nullptr ||
          faceTypesCuda == nullptr ||
-        faceDomainFacesCuda == nullptr || faceLoopOffsetsCuda == nullptr ||
+        faceBoundaryElementsCuda == nullptr || faceLoopOffsetsCuda == nullptr ||
         loopVertexOffsetsCuda == nullptr || loopVerticesCuda == nullptr ||
         inFragmentToFluid == nullptr ||
         inFluidToFragment == nullptr ||
@@ -104,11 +108,31 @@ bool CFDSystem::configure(
     this->targetCourant = targetCourant;
     this->simulationDuration = simulationDuration;
 
-    if (domainBoundaryTypes && domainBoundaryVelocities) {
-        boundaryConditions = fromFlatArrays(domainBoundaryTypes, domainBoundaryVelocities);
-    } else {
-        boundaryConditions = createDefaultDomainBoundaries(initialVelocity);
+    if (domainBoundaryTypes.size() != domainBoundaryVelocities.size()) {
+        std::cerr << "[CFDSystem] Invalid boundary condition table\n";
+        return false;
     }
+    for (uint32_t type : domainBoundaryTypes) {
+        if (type > BoundaryTypePressureOutlet) {
+            std::cerr << "[CFDSystem] Invalid boundary condition type\n";
+            return false;
+        }
+    }
+    const uint32_t domainConditionCount =
+        static_cast<uint32_t>(domainBoundaryTypes.size());
+    for (uint32_t condition : boundaryConditionByElement) {
+        if (condition >= domainConditionCount) {
+            std::cerr << "[CFDSystem] Invalid boundary condition mapping\n";
+            return false;
+        }
+    }
+    this->domainBoundaryTypes = domainBoundaryTypes;
+    this->domainBoundaryVelocities = domainBoundaryVelocities;
+    this->boundaryConditionByElement = boundaryConditionByElement;
+    this->boundaryMappingHash = boundaryMappingHash;
+    this->boundaryTypeHash = boundaryTypeHash;
+    this->boundaryValueHash = boundaryValueHash;
+    boundaryConditions = fromFlatArrays(domainBoundaryTypes, domainBoundaryVelocities);
     const uint32_t fluidCount = spaceFragmentCount;
     if (fluidCount == 0u) {
         cleanup();
@@ -135,7 +159,11 @@ bool CFDSystem::configure(
         return false;
     }
 
-    if (!solver.setBoundaryConditions(boundaryConditions)) {
+    if (!solver.setBoundaryConditions(
+            boundaryConditions,
+            boundaryMappingHash,
+            boundaryTypeHash,
+            boundaryValueHash)) {
         std::cerr << "[CFDSystem] failed to upload boundary conditions\n";
         cleanup();
         return false;
@@ -143,6 +171,17 @@ bool CFDSystem::configure(
 
     if (!runtime.initialize(vulkanDevice, solver.getCudaDevice(), fluidCount, faceCount, boundaryFaceCount)) {
         std::cerr << "[CFDSystem] Failed to initialize CFDRuntime\n";
+        cleanup();
+        return false;
+    }
+    if (!runtime.setBoundaryConditions(
+            domainBoundaryTypes,
+            domainBoundaryVelocities,
+            boundaryConditionByElement,
+            boundaryMappingHash,
+            boundaryTypeHash,
+            boundaryValueHash)) {
+        std::cerr << "[CFDSystem] Failed to configure boundary conditions\n";
         cleanup();
         return false;
     }
@@ -166,7 +205,7 @@ bool CFDSystem::configure(
             faceAreaVectorsCuda,
             faceMomentsCuda,
             faceTypesCuda,
-            faceDomainFacesCuda,
+            faceBoundaryElementsCuda,
             boundaryFaceIndicesCuda,
             inFragmentToFluid,
             inFluidToFragment,
@@ -221,10 +260,12 @@ bool CFDSystem::configure(
         return false;
     }
 
-    uint32_t boundaryTypesHost[DomainBoundaryCount];
-    for (uint32_t i = 0; i < DomainBoundaryCount; ++i) {
-        boundaryTypesHost[i] = static_cast<uint32_t>(boundaryConditions[i].type);
+    std::vector<uint32_t> boundaryTypesHost;
+    boundaryTypesHost.reserve(domainBoundaryTypes.size() + 1u);
+    for (uint32_t type : domainBoundaryTypes) {
+        boundaryTypesHost.push_back(type);
     }
+    boundaryTypesHost.push_back(BoundaryTypeNoSlipWall);
     if (!streamlineStage) {
         streamlineStage = std::make_unique<CFDStreamlineStage>(vulkanDevice);
     }
@@ -233,13 +274,13 @@ bool CFDSystem::configure(
             solver.getCudaDevice(),
             boundaryFaceIndicesCuda,
             faceFragmentACuda,
-            faceDomainFacesCuda,
+            faceBoundaryElementsCuda,
             faceAreasCuda,
             faceAreaVectorsCuda,
             faceMomentsCuda,
-            boundaryTypesHost,
+            boundaryTypesHost.data(),
             boundaryFaceCount,
-            DomainBoundaryCount,
+            static_cast<uint32_t>(boundaryTypesHost.size()),
             fragmentGeometry)) {
         std::cerr << "[CFDSystem] Streamline seed generation failed\n";
         cleanup();
@@ -518,7 +559,11 @@ bool CFDSystem::resetSimulationState() {
         return false;
     }
     playback.reset();
-    if (!solver.setBoundaryConditions(boundaryConditions)) {
+    if (!solver.setBoundaryConditions(
+            boundaryConditions,
+            boundaryMappingHash,
+            boundaryTypeHash,
+            boundaryValueHash)) {
         std::cerr << "[CFDSystem] failed to upload boundary conditions\n";
         return false;
     }

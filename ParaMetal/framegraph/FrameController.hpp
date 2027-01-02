@@ -21,6 +21,7 @@ class CameraController;
 class SceneContext;
 class InteractionContext;
 class ModelSelection;
+class SceneController;
 class SubselectionPickService;
 class VkFrameGraphRuntime;
 
@@ -38,6 +39,7 @@ public:
         InteractionContext& interaction,
         ModelSelection& modelSelection,
         SubselectionPickService& subselectionPickService,
+        const SceneController& sceneController,
         std::atomic<bool>& isOperating,
         std::atomic<bool>& isShuttingDown);
 

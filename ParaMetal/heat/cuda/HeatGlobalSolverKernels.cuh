@@ -38,6 +38,7 @@ __global__ void advectFineBoundaryKernel(
     float* __restrict__ deltaT,
     const float* __restrict__ x,
     const float* __restrict__ inflowTemperatures,
+    uint32_t inflowTemperatureCount,
     const float* __restrict__ invVolumes,
     const cudaSubcycle::SubcycleTimestep* __restrict__ timestep);
 

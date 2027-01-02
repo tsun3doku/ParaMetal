@@ -100,7 +100,6 @@ private:
 
         outConfig = {};
         outConfig.showStreamlines = package.display.showStreamlines;
-        outConfig.showDomainBox = package.display.showDomainBox;
         outConfig.showVelocityPalette = package.display.showVelocityPalette;
         outConfig.showSlice = package.display.showSlice;
         outConfig.showEmbeddedWalls = package.display.showEmbeddedWalls;
@@ -128,6 +127,8 @@ private:
         outConfig.boundaryFacesCuda = product->boundaryFacesCuda;
         outConfig.boundarySourceFaceCuda = product->boundarySourceFaceCuda;
         outConfig.flowBoundaryFaceCount = product->flowBoundaryFaceCount;
+        outConfig.embeddedWallBoundary =
+            static_cast<uint32_t>(package.domainBoundaryTypes.size());
 
         uint64_t productDisplayHash = product->hashes.display;
 
@@ -140,7 +141,8 @@ private:
                 if (product->hashes.geometry != voronoi->hashes.geometry) {
                     return false;
                 }
-                outConfig.globalDomainCorners = voronoi->globalDomainCorners;
+                outConfig.domainMin = voronoi->domainBoundsMin;
+                outConfig.domainMax = voronoi->domainBoundsMax;
                 outConfig.hasGlobalDomain = true;
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.geometry);
                 HashBuilder::combine(productDisplayHash, voronoi->hashes.display);

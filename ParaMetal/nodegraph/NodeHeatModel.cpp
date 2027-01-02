@@ -52,8 +52,7 @@ const char* NodeHeatModel::typeId() const {
 void NodeHeatModel::execute(NodeKernelEval& eval) const {
     const HeatModelNodeParams params = readHeatModelNodeParams(eval.node);
     const std::size_t meshSocketIndex = inputIndexOf(eval.node, NodeGraphValueType::Remesh);
-    const NodeDataBlock* inputMeshValue =
-        (meshSocketIndex < eval.inputs.size() && !eval.inputs[meshSocketIndex].empty())
+    const NodeDataBlock* inputMeshValue = (meshSocketIndex < eval.inputs.size() && !eval.inputs[meshSocketIndex].empty())
             ? eval.inputs[meshSocketIndex].front() : nullptr;
     NodePayloadRegistry* const payloadRegistry = eval.runtime.payloadRegistry;
 
@@ -111,8 +110,7 @@ HashValues NodeHeatModel::computeOutputHashes(const NodeKernelHash& hash) const 
     uint64_t simulationHash = HashBuilder::start();
     HashBuilder::combine(simulationHash, geometryHash);
     HashBuilder::combine(simulationHash, propertiesHash);
-    HashNodeCache::combineSocket(
-        simulationHash, hash, NodeGraphValueType::Remesh, HashDomain::Simulation);
+    HashNodeCache::combineSocket(simulationHash, hash, NodeGraphValueType::Remesh, HashDomain::Simulation);
 
     HashValues values{};
     values.full = simulationHash;

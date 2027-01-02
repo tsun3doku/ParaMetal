@@ -19,7 +19,6 @@ HeatSolveNodeParams readHeatSolveNodeParams(const NodeGraphNode& node) {
     params.preview.showFluxVectors = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::ShowFluxVectors, false);
     params.preview.showHeatPalette = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::ShowHeatPalette, false);
     params.preview.showIsocontours = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::ShowIsocontours, false);
-    params.preview.showDomainBox = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::ShowDomainBox, false);
     params.preview.showFluidVolume = NodeParamUtils::readBoolParam(node, nodegraphparams::heatsolve::ShowFluidVolume, false);
     params.preview.fluidVolumeOpacity = NodeParamUtils::readFloatParam(node, nodegraphparams::heatsolve::FluidVolumeOpacity, 0.25);
     params.preview.fluxVectorScale = NodeParamUtils::readFloatParam(node, nodegraphparams::heatsolve::FluxVectorScale, 1.0);
@@ -41,7 +40,6 @@ bool writeHeatSolveNodeParams(NodeGraphEditor& editor, NodeGraphNodeId nodeId, c
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::ShowFluxVectors, NodeGraphParamType::Bool, 0.0, 0, params.preview.showFluxVectors}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::ShowHeatPalette, NodeGraphParamType::Bool, 0.0, 0, params.preview.showHeatPalette}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::ShowIsocontours, NodeGraphParamType::Bool, 0.0, 0, params.preview.showIsocontours}) &&
-        editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::ShowDomainBox, NodeGraphParamType::Bool, 0.0, 0, params.preview.showDomainBox}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::ShowFluidVolume, NodeGraphParamType::Bool, 0.0, 0, params.preview.showFluidVolume}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::FluidVolumeOpacity, NodeGraphParamType::Float, params.preview.fluidVolumeOpacity}) &&
         editor.setNodeParameter(nodeId, NodeGraphParamValue{nodegraphparams::heatsolve::FluxVectorScale, NodeGraphParamType::Float, params.preview.fluxVectorScale});

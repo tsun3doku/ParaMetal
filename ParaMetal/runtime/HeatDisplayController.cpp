@@ -47,7 +47,7 @@ void HeatDisplayController::apply(uint64_t socketKey, const Config& config) {
                 volumeRenderer->setRange(overlayRenderer->getMinTemperature(), overlayRenderer->getMaxTemperature());
             }
             if (config.hasGlobalDomain) {
-                volumeRenderer->setVolumeDomain(config.globalDomainCorners);
+                volumeRenderer->setVolumeDomain(config.domainMin, config.domainMax);
             }
             volumeRenderer->setVolumeTexture(
                 config.fluidTemperatureVolumeView,

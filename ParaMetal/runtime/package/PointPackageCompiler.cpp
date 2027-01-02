@@ -57,13 +57,6 @@ static bool isFinite(const std::array<float, 16>& values) {
     return true;
 }
 
-static bool isFiniteDomain(const glm::vec3& minimum, const glm::vec3& maximum) {
-    return GeometryUtils::isFinite(minimum) && GeometryUtils::isFinite(maximum) &&
-        minimum.x <= maximum.x &&
-        minimum.y <= maximum.y &&
-        minimum.z <= maximum.z;
-}
-
 static bool isMergeTransformUsable(const std::array<float, 16>& values) {
     if (!isFinite(values)) {
         return false;
@@ -112,19 +105,6 @@ static bool isMergeTransformUsable(const std::array<float, 16>& values) {
 }
 
 
-static void computeBounds(
-    const std::vector<glm::vec4>& positions,
-    glm::vec3& outMinimum,
-    glm::vec3& outMaximum) {
-    outMinimum = glm::vec3(std::numeric_limits<float>::max());
-    outMaximum = glm::vec3(std::numeric_limits<float>::lowest());
-    for (const glm::vec4& position : positions) {
-        const glm::vec3 point(position);
-        outMinimum = glm::min(outMinimum, point);
-        outMaximum = glm::max(outMaximum, point);
-    }
-}
-
 static bool resolvePlacement(
     const PackageCompileContext& context,
     std::array<float, 16>& outPlacement,
@@ -164,8 +144,6 @@ static void sealPointPackage(PointPackage& package, const HashValues& sourceHash
     uint64_t geometryHash = HashBuilder::start();
     HashBuilder::combine(geometryHash, sourceHashes.geometry);
     HashBuilder::combinePodVector(geometryHash, package.positions);
-    HashBuilder::combinePod(geometryHash, package.domainMinimum);
-    HashBuilder::combinePod(geometryHash, package.domainMaximum);
     for (float value : package.localToWorld) {
         HashBuilder::combineFloat(geometryHash, value);
     }
@@ -201,10 +179,6 @@ static bool validatePointPackage(const PointPackage& package, std::string& error
         error = "Point package placement is not finite.";
         return false;
     }
-    if (!isFiniteDomain(package.domainMinimum, package.domainMaximum)) {
-        error = "Point package domain bounds are invalid.";
-        return false;
-    }
     return true;
 }
 
@@ -222,12 +196,6 @@ static bool resolveAuthored(
     }
 
     package.positions = points.positions;
-    package.domainMinimum = points.domainMinimum;
-    package.domainMaximum = points.domainMaximum;
-    if (!isFiniteDomain(package.domainMinimum, package.domainMaximum)) {
-        error = "Point payload has invalid domain bounds.";
-        return false;
-    }
     if (!resolvePlacement(context, package.localToWorld, error)) {
         return false;
     }
@@ -274,8 +242,6 @@ static bool resolveGeometrySource(
         }
         package.positions.push_back(position);
     }
-    computeBounds(package.positions, package.domainMinimum, package.domainMaximum);
-
     if (!resolvePlacement(context, package.localToWorld, error)) {
         return false;
     }
@@ -316,8 +282,6 @@ static bool resolveRemeshSource(
         }
         package.positions.emplace_back(position, 1.0f);
     }
-    computeBounds(package.positions, package.domainMinimum, package.domainMaximum);
-
     if (!resolvePlacement(context, package.localToWorld, error)) {
         return false;
     }
@@ -387,8 +351,6 @@ static bool mergePointPackages(
         static_cast<std::size_t>(std::numeric_limits<uint32_t>::max());
 
     package.positions.clear();
-    package.domainMinimum = glm::vec3(std::numeric_limits<float>::max());
-    package.domainMaximum = glm::vec3(std::numeric_limits<float>::lowest());
 
     for (std::size_t sourceIndex = 0; sourceIndex < sourcePackages.size(); ++sourceIndex) {
         const PointPackage* sourcePackage = sourcePackages[sourceIndex];
@@ -401,29 +363,8 @@ static bool mergePointPackages(
             error = "Point Merge input placement is not invertible.";
             return false;
         }
-        if (!isFiniteDomain(sourcePackage->domainMinimum, sourcePackage->domainMaximum)) {
-            error = "Point Merge input domain is invalid.";
-            return false;
-        }
-
         const glm::mat4 inputToWorld = toMat4(sourcePlacement);
         const glm::mat4 inputToReference = referenceInverse * inputToWorld;
-
-        for (uint32_t corner = 0; corner < 8; ++corner) {
-            const glm::vec4 point(
-                (corner & 1u) ? sourcePackage->domainMaximum.x : sourcePackage->domainMinimum.x,
-                (corner & 2u) ? sourcePackage->domainMaximum.y : sourcePackage->domainMinimum.y,
-                (corner & 4u) ? sourcePackage->domainMaximum.z : sourcePackage->domainMinimum.z,
-                1.0f);
-            const glm::vec4 transformed = inputToReference * point;
-            if (!isFinite(transformed)) {
-                error = "Point Merge domain transform produced a non-finite bound.";
-                return false;
-            }
-            const glm::vec3 transformedPoint(transformed);
-            package.domainMinimum = glm::min(package.domainMinimum, transformedPoint);
-            package.domainMaximum = glm::max(package.domainMaximum, transformedPoint);
-        }
 
         for (const glm::vec4& position : sourcePackage->positions) {
             if (!isFinite(position)) {

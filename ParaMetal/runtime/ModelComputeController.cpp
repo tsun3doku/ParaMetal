@@ -4,7 +4,7 @@
 #include "render/RenderConfig.hpp"
 #include "scene/Model.hpp"
 #include "scene/ModelUploader.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <chrono>
 #include <thread>

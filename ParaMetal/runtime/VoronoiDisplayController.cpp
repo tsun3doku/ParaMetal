@@ -1,11 +1,11 @@
 #include "VoronoiDisplayController.hpp"
 
-#include "render/VoronoiOverlayRenderer.hpp"
+#include "render/VoronoiDisplayRenderer.hpp"
 
 #include <vector>
 
-void VoronoiDisplayController::setOverlayRenderer(render::VoronoiOverlayRenderer* updatedOverlayRenderer) {
-    overlayRenderer = updatedOverlayRenderer;
+void VoronoiDisplayController::setDisplayRenderer(render::VoronoiDisplayRenderer* updatedDisplayRenderer) {
+    displayRenderer = updatedDisplayRenderer;
 }
 
 void VoronoiDisplayController::apply(uint64_t socketKey, const Config& config) {
@@ -25,8 +25,8 @@ void VoronoiDisplayController::apply(uint64_t socketKey, const Config& config) {
         return;
     }
 
-    if (overlayRenderer) {
-        overlayRenderer->apply(socketKey, config);
+    if (displayRenderer) {
+        displayRenderer->apply(socketKey, config);
     }
 
     configsBySocket[socketKey] = config;
@@ -37,8 +37,8 @@ void VoronoiDisplayController::remove(uint64_t socketKey) {
         return;
     }
 
-    if (overlayRenderer) {
-        overlayRenderer->remove(socketKey);
+    if (displayRenderer) {
+        displayRenderer->remove(socketKey);
     }
 
     configsBySocket.erase(socketKey);

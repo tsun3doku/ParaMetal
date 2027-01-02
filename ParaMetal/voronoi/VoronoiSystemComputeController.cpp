@@ -49,16 +49,16 @@ bool VoronoiSystemComputeController::apply(uint64_t socketKey, const Config& con
         config.lloydVolumeThreshold,
         config.lloydDamping);
     candidate->setContactRange(config.contactRange);
-    candidate->setSeedPositions(config.pointPositions, config.pointDomainCorners);
-    candidate->setGlobalGeometry(
-        config.globalRemeshRuntimeModelIds,
-        config.globalRemeshPositions,
-        config.globalRemeshTriangleIndices,
-        config.globalRemeshSurfacePositions,
-        config.globalRemeshSurfaceTriangleIndices,
-        config.globalRemeshSurfaceVertexLocationTypes,
-        config.globalRemeshSurfaceVertexElementIds,
-        config.globalRemeshSurfaceVertexBaryCoords,
+    candidate->setDomainGeometry(config.domainPositions, config.domainTriangleIndices);
+    candidate->setSeedPositions(config.pointPositions);
+    candidate->setEmbeddedGeometry(
+        config.embeddedRuntimeModelIds,
+        config.embeddedPositions,
+        config.embeddedTriangleIndices,
+        config.embeddedIntrinsicPositions,
+        config.embeddedIntrinsicVertexLocationTypes,
+        config.embeddedIntrinsicVertexElementIds,
+        config.embeddedIntrinsicVertexBaryCoords,
         config.volumePadding);
 
     if (!candidate->ensureConfigured()) {
@@ -179,17 +179,6 @@ void VoronoiSystemComputeController::quiescedClear() noexcept {
     configuredHashes.clear();
     pendingHashes.clear();
     failedComputeHashes.clear();
-}
-
-VoronoiSystem* VoronoiSystemComputeController::getSystem(uint64_t socketKey) {
-    if (configuredHashes.find(socketKey) == configuredHashes.end()) {
-        return nullptr;
-    }
-    const auto it = generationSlots.find(socketKey);
-    if (it == generationSlots.end() || !it->second.current || !it->second.current->isReady()) {
-        return nullptr;
-    }
-    return it->second.current.get();
 }
 
 bool VoronoiSystemComputeController::buildProduct(uint64_t socketKey, VoronoiProduct& outProduct) {

@@ -28,7 +28,7 @@ public:
         int cudaDevice,
         const uint32_t* boundaryFaceIndices,
         const uint32_t* faceFragmentA,
-        const uint32_t* faceDomainFaces,
+        const uint32_t* faceBoundaryElements,
         const double* faceAreas,
         const glm::dvec3* faceAreaVectors,
         const glm::dvec3* faceMoments,

@@ -10,7 +10,7 @@ ComputeApplyResult RuntimeHeatComputeTransport::apply(
     if (!controller || !products || socketKey == 0) {
         return ComputeApplyResult::Failed;
     }
-    if (package.models.empty()) {
+    if (package.models.empty() && !package.hasFluid) {
         return ComputeApplyResult::Failed;
     }
 
@@ -103,7 +103,7 @@ void RuntimeHeatComputeTransport::quiescedClear() {
 }
 
 bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatPackage& package, HeatSystemComputeController::Config& outConfig) const {
-    if (package.models.empty()) {
+    if (package.models.empty() && !package.hasFluid) {
         return false;
     }
 
@@ -136,48 +136,38 @@ bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatP
     }
     outConfig.geometryHash = voronoiProduct->hashes.geometry;
 
-    outConfig.inFragmentOwnerModelIds = voronoiProduct->fragmentOwnerModelIdsCuda;
-    outConfig.inFragmentCentroids = voronoiProduct->fragmentCentroidsCuda;
     outConfig.inFragmentVolumes = voronoiProduct->fragmentVolumesCuda;
-    outConfig.inFaceFragmentA = voronoiProduct->faceFragmentACuda;
-    outConfig.inFaceFragmentB = voronoiProduct->faceFragmentBCuda;
     outConfig.inFaceAreas = voronoiProduct->faceAreasCuda;
     outConfig.inFaceAreaVectors = voronoiProduct->faceAreaVectorsCuda;
     outConfig.inFaceMoments = voronoiProduct->faceMomentsCuda;
     outConfig.inFaceTypes = voronoiProduct->faceTypesCuda;
-    outConfig.inFaceDomainFaces = voronoiProduct->faceDomainFacesCuda;
+    outConfig.inFaceBoundaryElements = voronoiProduct->faceBoundaryElementsCuda;
     outConfig.inBoundaryFaceIndices = voronoiProduct->boundaryFaceIndicesCuda;
     outConfig.inContactCouplingFaceA = voronoiProduct->contactCouplingFaceACuda;
     outConfig.inContactCouplingFragmentA = voronoiProduct->contactCouplingFragmentACuda;
     outConfig.inContactCouplingFaceB = voronoiProduct->contactCouplingFaceBCuda;
     outConfig.inContactCouplingFragmentB = voronoiProduct->contactCouplingFragmentBCuda;
     outConfig.inContactCouplingAreas = voronoiProduct->contactCouplingAreasCuda;
-    outConfig.inFragmentCount = voronoiProduct->deviceFragmentCount;
-    outConfig.inFaceCount = voronoiProduct->deviceFaceCount;
     outConfig.inBoundaryFaceCount = voronoiProduct->deviceBoundaryFaceCount;
     outConfig.inContactCouplingCount = voronoiProduct->deviceContactCouplingCount;
-    outConfig.domainMin = voronoiProduct->domainMin;
-    outConfig.domainMax = voronoiProduct->domainMax;
+    outConfig.domainMin = voronoiProduct->domainBoundsMin;
+    outConfig.domainMax = voronoiProduct->domainBoundsMax;
     outConfig.volumeGridMin = voronoiProduct->volumeGridMin;
     outConfig.volumeGridDim = voronoiProduct->volumeGridDim;
     outConfig.volumeGridCellSize = voronoiProduct->volumeGridCellSize;
 
-    outConfig.fragmentIdGridBuffer = voronoiProduct->globalFragmentIdGridBuffer;
-    outConfig.fragmentIdGridBufferOffset = voronoiProduct->globalFragmentIdGridBufferOffset;
+    outConfig.fragmentIdGridBuffer = voronoiProduct->fragmentIdGridBuffer;
+    outConfig.fragmentIdGridBufferOffset = voronoiProduct->fragmentIdGridBufferOffset;
     outConfig.deviceTopology.fragmentOwnerModelIds = voronoiProduct->fragmentOwnerModelIdsCuda;
     outConfig.deviceTopology.fragmentCentroids = voronoiProduct->fragmentCentroidsCuda;
     outConfig.deviceTopology.faceFragmentA = voronoiProduct->faceFragmentACuda;
     outConfig.deviceTopology.faceFragmentB = voronoiProduct->faceFragmentBCuda;
     outConfig.deviceTopology.fragmentCount = voronoiProduct->deviceFragmentCount;
     outConfig.deviceTopology.faceCount = voronoiProduct->deviceFaceCount;
-    outConfig.deviceTopology.surfaceIncidenceRuntimeModelIds =
-        voronoiProduct->surfaceIncidence.runtimeModelIds;
-    outConfig.deviceTopology.surfaceIncidenceVertexCounts =
-        voronoiProduct->surfaceIncidence.vertexCounts;
-    outConfig.deviceTopology.surfaceIncidenceVertexOffsets =
-        voronoiProduct->surfaceIncidence.vertexOffsets;
-    outConfig.deviceTopology.surfaceIncidenceVertexFragments =
-        voronoiProduct->surfaceIncidence.vertexFragments;
+    outConfig.deviceTopology.surfaceIncidenceRuntimeModelIds = voronoiProduct->surfaceIncidenceRuntimeModelIds;
+    outConfig.deviceTopology.surfaceIncidenceVertexCounts = voronoiProduct->surfaceIncidenceVertexCounts;
+    outConfig.deviceTopology.surfaceIncidenceVertexOffsets = voronoiProduct->surfaceIncidenceVertexOffsetsCuda;
+    outConfig.deviceTopology.surfaceIncidenceVertexFragments = voronoiProduct->surfaceIncidenceVertexFragmentsCuda;
 
     const size_t modelCount = package.models.size();
     outConfig.modelSurfacePositions.reserve(modelCount);
@@ -228,13 +218,15 @@ bool RuntimeHeatComputeTransport::tryBuildConfig(uint64_t socketKey, const HeatP
         outConfig.advectionBoundaryFaceCount = cfdProduct->boundaryFluxCount;
     }
 
-    for (uint32_t face = 0; face < 6; ++face) {
-        outConfig.domainBoundaryTypes[face] = package.domainBoundaryTypes[face];
-        outConfig.domainBoundaryTemperaturesC[face] = package.domainBoundaryTemperaturesC[face];
-        outConfig.domainBoundaryHeatFluxes[face] = package.domainBoundaryHeatFluxes[face];
-        outConfig.domainBoundaryHeatTransferCoefficients[face] = package.domainBoundaryHeatTransferCoefficients[face];
-        outConfig.domainBoundaryInflowTemperaturesC[face] = package.domainBoundaryInflowTemperaturesC[face];
-    }
+    outConfig.domainBoundaryTypes = package.domainBoundaryTypes;
+    outConfig.domainBoundaryTemperaturesC = package.domainBoundaryTemperaturesC;
+    outConfig.domainBoundaryHeatFluxes = package.domainBoundaryHeatFluxes;
+    outConfig.domainBoundaryHeatTransferCoefficients = package.domainBoundaryHeatTransferCoefficients;
+    outConfig.domainBoundaryInflowTemperaturesC = package.domainBoundaryInflowTemperaturesC;
+    outConfig.boundaryConditionByElement = package.boundaryConditionByElement;
+    outConfig.boundaryMappingHash = package.boundaryMappingHash;
+    outConfig.boundaryTypeHash = package.boundaryTypeHash;
+    outConfig.boundaryValueHash = package.boundaryValueHash;
 
     return true;
 }

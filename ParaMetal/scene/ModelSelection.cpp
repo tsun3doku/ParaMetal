@@ -2,7 +2,7 @@
 #include "PickReadback.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "framegraph/VkFrameGraphRuntime.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "Model.hpp"
 
 #include <algorithm>

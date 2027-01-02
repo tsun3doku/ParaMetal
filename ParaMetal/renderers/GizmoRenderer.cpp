@@ -6,7 +6,7 @@
 #include "scene/GizmoController.hpp"
 #include "scene/ModelSelection.hpp"
 #include "scene/PickId.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 #include "vulkan/VulkanDevice.hpp"
 #include "vulkan/VulkanImage.hpp"
 

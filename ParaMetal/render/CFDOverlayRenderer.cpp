@@ -88,12 +88,8 @@ void CFDOverlayRenderer::rebuildBindings() {
             binding.velocityBuffer = config.velocityBuffer;
             binding.velocityBufferOffset = config.velocityBufferOffset;
             binding.fluidNodeCount = config.fluidNodeCount;
-            binding.domainMin = config.globalDomainCorners[0];
-            binding.domainMax = config.globalDomainCorners[0];
-            for (const glm::vec3& corner : config.globalDomainCorners) {
-                binding.domainMin = glm::min(binding.domainMin, corner);
-                binding.domainMax = glm::max(binding.domainMax, corner);
-            }
+            binding.domainMin = config.domainMin;
+            binding.domainMax = config.domainMax;
             binding.planeAxis = static_cast<uint32_t>(std::clamp(config.sliceAxis, 0, 2));
             binding.planeFraction = std::clamp(config.slicePosition, 0.0f, 1.0f);
             binding.showWireframe = config.showSliceWireframe;
@@ -130,6 +126,7 @@ void CFDOverlayRenderer::rebuildBindings() {
             binding.boundaryFacesCuda = static_cast<const cfd::CFDBoundaryFaceGpu*>(config.boundaryFacesCuda);
             binding.boundarySourceFacesCuda = config.boundarySourceFaceCuda;
             binding.boundaryFaceCount = config.flowBoundaryFaceCount;
+            binding.embeddedWallBoundary = config.embeddedWallBoundary;
             binding.faceLoopOffsetsCuda = config.inFaceLoopOffsetsCuda;
             binding.loopVertexOffsetsCuda = config.inLoopVertexOffsetsCuda;
             binding.loopVerticesCuda = config.inLoopVerticesCuda;
@@ -151,13 +148,6 @@ void CFDOverlayRenderer::rebuildBindings() {
             streamlineBindings.push_back(binding);
         }
 
-        if (config.hasGlobalDomain) {
-            HeatBoxRenderer::RenderBinding binding{};
-            binding.corners = config.globalDomainCorners;
-            binding.outline = config.showDomainBox;
-
-            boxBindings.push_back(binding);
-        }
     }
 }
 
@@ -170,17 +160,6 @@ void CFDOverlayRenderer::renderOverlay(VkCommandBuffer commandBuffer, uint32_t f
         boxRenderer->render(commandBuffer, frameIndex, boxBindings, boundaryHighlight);
     }
     if (interfaceRenderer) interfaceRenderer->render(commandBuffer, frameIndex, interfaceBindings);
-}
-
-void CFDOverlayRenderer::setBoundaryFaceHighlight(
-    int selectedFace,
-    int hoverFace,
-    const std::array<glm::vec3, 8>& corners,
-    bool valid) {
-    boundaryHighlight.selectedFace = selectedFace;
-    boundaryHighlight.hoverFace = hoverFace;
-    boundaryHighlight.corners = corners;
-    boundaryHighlight.boundsValid = valid;
 }
 
 void CFDOverlayRenderer::cleanup() {

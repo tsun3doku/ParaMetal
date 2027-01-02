@@ -17,14 +17,13 @@
 #include "render/HeatOverlayRenderer.hpp"
 #include "render/CFDOverlayRenderer.hpp"
 #include "scene/CameraController.hpp"
-#include "scene/DomainFaceInteractionController.hpp"
 #include "scene/InputController.hpp"
 #include "interaction/InteractionContext.hpp"
 #include "scene/MarkerInteractionController.hpp"
 #include "scene/SceneController.hpp"
 #include "scene/SubselectionInteractionController.hpp"
 #include "runtime/RenderContext.hpp"
-#include "vulkan/ModelRegistry.hpp"
+#include "scene/ModelRegistry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -105,7 +104,7 @@ bool RuntimeController::initializeInputPipeline(WindowRuntimeState& windowRuntim
         windowRuntimeState);
     interaction->setSubselectionPickService(&renderRuntime->getSubselectionPickService());
 
-    if (!renderRuntime->initializeFrameController(*scene, *interaction)) {
+    if (!renderRuntime->initializeFrameController(*scene, *interaction, *sceneControllerState)) {
         inputControllerState.reset();
         return false;
     }
@@ -167,42 +166,6 @@ void RuntimeController::tick(
         return;
     }
 
-    render::HeatOverlayRenderer* heatOverlay = nullptr;
-    render::CFDOverlayRenderer* cfdOverlay = nullptr;
-    DomainFaceInteractionController* faceEditing = nullptr;
-    bool domainBoxValid = false;
-
-    if (render->runtime() && interaction) {
-        SceneRenderer& sceneRenderer = render->runtime()->getSceneRenderer();
-        heatOverlay = sceneRenderer.getHeatOverlayRenderer();
-        cfdOverlay = sceneRenderer.getCFDOverlayRenderer();
-        faceEditing = &interaction->domainFaceInteractionController();
-
-        std::array<glm::vec3, 8> domainBox{};
-        bool boxSet = false;
-        bool boxAmbiguous = false;
-        const std::vector<HeatBoxRenderer::RenderBinding>* boxSources[2] = {
-            heatOverlay ? &heatOverlay->getBoxBindings() : nullptr,
-            cfdOverlay ? &cfdOverlay->getBoxBindings() : nullptr
-        };
-        for (const auto* boxes : boxSources) {
-            if (!boxes) {
-                continue;
-            }
-            for (const auto& binding : *boxes) {
-                if (!boxSet) {
-                    domainBox = binding.corners;
-                    boxSet = true;
-                } else if (binding.corners != domainBox) {
-                    boxAmbiguous = true;
-                }
-            }
-        }
-
-        domainBoxValid = boxSet && !boxAmbiguous;
-        faceEditing->setDomainBox(domainBox, domainBoxValid);
-    }
-
     updateRawMouseDrag();
     scene->cameraController().tick(deltaTime);
     viewportEdits->refreshPickCamera();
@@ -215,20 +178,6 @@ void RuntimeController::tick(
         render->runtime()->getSceneRenderer().setSubselectionPickState(
             subselection.pickState());
         syncSubselectionDisplay(subselection);
-    }
-
-    if (faceEditing) {
-        const int selectedFace = faceEditing->selectedFace();
-        const int hoverFace = faceEditing->hoverFace();
-        const bool highlightValid = domainBoxValid && faceEditing->editingNodeId() > 0;
-        if (heatOverlay) {
-            heatOverlay->setBoundaryFaceHighlight(
-                selectedFace, hoverFace, faceEditing->domainCorners(), highlightValid);
-        }
-        if (cfdOverlay) {
-            cfdOverlay->setBoundaryFaceHighlight(
-                selectedFace, hoverFace, faceEditing->domainCorners(), highlightValid);
-        }
     }
 
     if (render->runtime() && interaction) {
@@ -246,10 +195,6 @@ void RuntimeController::tick(
 
     NodeGraphController* graphController = nodeGraph->nodeGraphController();
     graphController->tick();
-    if (sceneControllerState && scene && scene->modelRegistry()) {
-        scene->modelRegistry()->setSceneExtent(
-            sceneControllerState->sceneWorldExtent());
-    }
     std::vector<uint32_t> displayedModelIds =
         graphController->getPackageController().displayedSourceModelIds();
     if (render->runtime()) {

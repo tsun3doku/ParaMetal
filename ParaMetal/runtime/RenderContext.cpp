@@ -69,7 +69,7 @@ bool RenderContext::initialize(VulkanCoreContext& core, SceneContext& scene, Fra
     subselectionDisplayControllerState =
         std::make_unique<SubselectionDisplayController>();
 
-    voronoiDisplayControllerState->setOverlayRenderer(renderRuntime->getSceneRenderer().getVoronoiOverlayRenderer());
+    voronoiDisplayControllerState->setDisplayRenderer(renderRuntime->getSceneRenderer().getVoronoiDisplayRenderer());
     heatDisplayControllerState->setOverlayRenderer(renderRuntime->getSceneRenderer().getHeatOverlayRenderer());
     heatDisplayControllerState->setVolumeRenderer(renderRuntime->getSceneRenderer().getHeatVolumeRenderer());
     cfdDisplayControllerState->setOverlayRenderer(renderRuntime->getSceneRenderer().getCFDOverlayRenderer());

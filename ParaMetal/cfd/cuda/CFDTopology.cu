@@ -170,6 +170,7 @@ __global__ void emitWallFacesKernel(
     const glm::dvec3* faceAreaVectors,
     const glm::dvec3* faceMoments,
     const uint32_t* fragmentToFluid,
+    uint32_t embeddedWallBoundary,
     CFDBoundaryFaceGpu* outFaces,
     uint32_t* outGlobalIndex,
     uint32_t* outSourceFace,
@@ -193,7 +194,7 @@ __global__ void emitWallFacesKernel(
     const uint32_t slot = offsets[face];
     writeBoundaryFace(
         outFaces, outGlobalIndex, outSourceFace, slot, face, InvalidIndex,
-        node, EmbeddedWallBoundary, areaVector, centroid, area);
+        node, embeddedWallBoundary, areaVector, centroid, area);
 }
 
 __global__ void markDomainBoundaryKernel(
@@ -235,7 +236,10 @@ __global__ void emitDomainBoundaryFacesKernel(
     const double* faceAreas,
     const glm::dvec3* faceAreaVectors,
     const glm::dvec3* faceMoments,
-    const uint32_t* faceDomainFaces,
+    const uint32_t* faceBoundaryElements,
+    const uint32_t* boundaryConditionByElement,
+    uint32_t boundaryElementCount,
+    uint32_t boundaryConditionCount,
     const uint32_t* fragmentToFluid,
     uint32_t wallCount,
     CFDBoundaryFaceGpu* outFaces,
@@ -257,6 +261,17 @@ __global__ void emitDomainBoundaryFacesKernel(
         atomicAdd(invalid, 1u);
         return;
     }
+    const uint32_t boundaryElement = faceBoundaryElements[face];
+    if (boundaryElement >= boundaryElementCount ||
+        boundaryConditionByElement == nullptr) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
+    const uint32_t condition = boundaryConditionByElement[boundaryElement];
+    if (condition >= boundaryConditionCount) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
     const double area = faceAreas[face];
     const glm::dvec3 areaVector = faceAreaVectors[face];
     if (!(area > 0.0) || !isfinite(area)) {
@@ -267,7 +282,7 @@ __global__ void emitDomainBoundaryFacesKernel(
     const uint32_t slot = wallCount + offsets[index];
     writeBoundaryFace(
         outFaces, outGlobalIndex, outSourceFace, slot, face, index,
-        node, faceDomainFaces[face], areaVector, centroid, area);
+        node, condition, areaVector, centroid, area);
 }
 
 __global__ void countCompactIncidenceKernel(
@@ -426,7 +441,9 @@ __global__ void buildStreamlineSeedsKernel(
     uint32_t boundaryFaceCount,
     const uint32_t* __restrict__ boundaryFaceIndices,
     const uint32_t* __restrict__ faceFragmentA,
-    const uint32_t* __restrict__ faceDomainFaces,
+    const uint32_t* __restrict__ faceBoundaryElements,
+    const uint32_t* __restrict__ boundaryConditionByElement,
+    uint32_t boundaryElementCount,
     const double* __restrict__ faceAreas,
     const glm::dvec3* __restrict__ faceAreaVectors,
     const glm::dvec3* __restrict__ faceMoments,
@@ -443,9 +460,18 @@ __global__ void buildStreamlineSeedsKernel(
     const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= boundaryFaceCount) return;
     const uint32_t face = boundaryFaceIndices[index];
-    const uint32_t boundary = faceDomainFaces[face];
-    if (boundary >= boundaryTypeCount ||
-        boundaryTypes[boundary] != uint32_t(BoundaryType::VelocityInlet)) {
+    const uint32_t boundaryElement = faceBoundaryElements[face];
+    if (boundaryElement >= boundaryElementCount ||
+        boundaryConditionByElement == nullptr) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
+    const uint32_t boundary = boundaryConditionByElement[boundaryElement];
+    if (boundary >= boundaryTypeCount) {
+        atomicAdd(invalid, 1u);
+        return;
+    }
+    if (boundaryTypes[boundary] != uint32_t(BoundaryType::VelocityInlet)) {
         return;
     }
     const uint32_t fragment = faceFragmentA[face];
@@ -551,7 +577,7 @@ bool CFDRuntime::buildTopology(
     const glm::dvec3* inFaceAreaVectors,
     const glm::dvec3* inFaceMoments,
     const uint8_t* inFaceTypes,
-    const uint32_t* inFaceDomainFaces,
+    const uint32_t* inFaceBoundaryElements,
     const uint32_t* inBoundaryFaceIndices,
     const uint32_t* inFragmentToFluid,
     const uint32_t* inFluidToFragment,
@@ -573,8 +599,17 @@ bool CFDRuntime::buildTopology(
     if (!inFragmentOwnerModelIds || !inFragmentVolumes || !inFaceFragmentA ||
         !inFaceFragmentB || !inFaceAreas || 
         !inFaceAreaVectors ||  !inFaceMoments ||!inFragmentToFluid || !inFluidToFragment ||
-        !inFaceTypes || !inFaceDomainFaces ||
+        !inFaceTypes || !inFaceBoundaryElements ||
         (boundaryFaceCount > 0u && !inBoundaryFaceIndices)) {
+        return false;
+    }
+    const uint32_t conditionCount = boundaryConditionCount();
+    const uint32_t embeddedWallIndex = embeddedWallBoundary();
+    const uint32_t boundaryElementCount =
+        static_cast<uint32_t>(boundaryConditionByElement.size());
+    if (boundaryFaceCount > 0u &&
+        (boundaryElementCount == 0u || conditionCount == 0u ||
+         embeddedWallIndex >= conditionCount)) {
         return false;
     }
     auto& cellVolumes = d_cellVolumes;
@@ -597,8 +632,13 @@ bool CFDRuntime::buildTopology(
     cudaUtils::CudaBuffer<uint32_t> rootToComponent;
     cudaUtils::CudaBuffer<uint32_t> changedFlag;
     cudaUtils::CudaBuffer<uint8_t> scanScratch;
+    cudaUtils::CudaBuffer<uint32_t> deviceBoundaryConditionByElement;
 
-    if (!invalidCount.allocate(1) ||
+    if ((boundaryElementCount > 0u &&
+         (!deviceBoundaryConditionByElement.allocate(boundaryElementCount) ||
+          !deviceBoundaryConditionByElement.uploadAsync(
+              boundaryConditionByElement.data(), boundaryElementCount, stream))) ||
+        !invalidCount.allocate(1) ||
         !cellVolumes.allocate(fluidNodeCount) ||
         !internalFlags.allocate(size_t(faceCount) + 1u) ||
         !wallFlags.allocate(size_t(faceCount) + 1u) ||
@@ -705,13 +745,16 @@ bool CFDRuntime::buildTopology(
     emitWallFacesKernel<<<blockCount(faceCount), BlockSize, 0, stream>>>(
         faceCount, wallFlags.get(), wallOffsets.get(),
         inFaceFragmentA, inFaceFragmentB, inFaceAreas, inFaceAreaVectors, inFaceMoments, inFragmentToFluid,
+        embeddedWallIndex,
         boundaryFaces.get(), boundaryGlobalIndex.get(),
         boundarySourceFace.get(), invalidCount.get());
     if (boundaryFaceCount > 0u) {
         emitDomainBoundaryFacesKernel<<<blockCount(boundaryFaceCount), BlockSize, 0, stream>>>(
             boundaryFaceCount, inBoundaryFaceIndices, domainFlags.get(),
             domainOffsets.get(), faceCount, inFaceFragmentA,
-            inFaceAreas, inFaceAreaVectors, inFaceMoments, inFaceDomainFaces, inFragmentToFluid,
+            inFaceAreas, inFaceAreaVectors, inFaceMoments, inFaceBoundaryElements,
+            deviceBoundaryConditionByElement.get(), boundaryElementCount,
+            conditionCount, inFragmentToFluid,
             wallTotals,
             boundaryFaces.get(), boundaryGlobalIndex.get(),
             boundarySourceFace.get(), invalidCount.get());
@@ -895,7 +938,7 @@ bool CFDRuntime::buildTopology(
 bool CFDRuntime::buildStreamlineSeeds(
     const uint32_t* boundaryFaceIndices,
     const uint32_t* faceFragmentA,
-    const uint32_t* faceDomainFaces,
+    const uint32_t* faceBoundaryElements,
     const double* faceAreas,
     const glm::dvec3* faceAreaVectors,
     const glm::dvec3* faceMoments,
@@ -912,8 +955,11 @@ bool CFDRuntime::buildStreamlineSeeds(
     outSeedCount = 0u;
     outStepLength = 0.0f;
     if (inFluidNodeCount == 0u || inFragmentCount == 0u) return true;
+    const uint32_t boundaryElementCount =
+        static_cast<uint32_t>(boundaryConditionByElement.size());
     if ((boundaryFaceCount > 0u &&
-         (!boundaryFaceIndices || !faceFragmentA || !faceDomainFaces ||
+         (!boundaryFaceIndices || !faceFragmentA || !faceBoundaryElements ||
+          boundaryElementCount == 0u ||
           !faceAreas || !faceAreaVectors || !faceMoments ||
           !outSeeds || !outSeedFragments || seedCapacity < boundaryFaceCount ||
           geometry.fragmentFaceOffsets == nullptr ||
@@ -931,10 +977,13 @@ bool CFDRuntime::buildStreamlineSeeds(
     cudaUtils::CudaBuffer<uint32_t> deviceSeedCount;
     cudaUtils::CudaBuffer<uint32_t> deviceInvalid;
     cudaUtils::CudaBuffer<uint32_t> deviceBoundaryTypes;
+    cudaUtils::CudaBuffer<uint32_t> deviceBoundaryConditionByElement;
     cudaUtils::CudaBuffer<double> deviceVolumeSum;
     if (!deviceSeedCount.allocate(1) ||
         !deviceInvalid.allocate(1) ||
         !deviceBoundaryTypes.allocate(boundaryTypeCount > 0u ? boundaryTypeCount : 1u) ||
+        !deviceBoundaryConditionByElement.allocate(
+            boundaryElementCount > 0u ? boundaryElementCount : 1u) ||
         !deviceVolumeSum.allocate(1) ||
         !cudaUtils::cudaCheck(
             cudaMemsetAsync(deviceSeedCount.get(), 0, sizeof(uint32_t), stream),
@@ -946,7 +995,10 @@ bool CFDRuntime::buildStreamlineSeeds(
             cudaMemsetAsync(deviceVolumeSum.get(), 0, sizeof(double), stream),
             "clear fluid volume sum") ||
         (boundaryTypeCount > 0u &&
-         !deviceBoundaryTypes.uploadAsync(boundaryTypesHost, boundaryTypeCount, stream))) {
+         !deviceBoundaryTypes.uploadAsync(boundaryTypesHost, boundaryTypeCount, stream)) ||
+        (boundaryElementCount > 0u &&
+         !deviceBoundaryConditionByElement.uploadAsync(
+             boundaryConditionByElement.data(), boundaryElementCount, stream))) {
         return false;
     }
 
@@ -954,7 +1006,8 @@ bool CFDRuntime::buildStreamlineSeeds(
         inFluidNodeCount, d_cellVolumes.get(), deviceVolumeSum.get());
     if (boundaryFaceCount > 0u) {
         buildStreamlineSeedsKernel<<<blockCount(boundaryFaceCount), BlockSize, 0, stream>>>(
-            boundaryFaceCount, boundaryFaceIndices, faceFragmentA, faceDomainFaces,
+            boundaryFaceCount, boundaryFaceIndices, faceFragmentA, faceBoundaryElements,
+            deviceBoundaryConditionByElement.get(), boundaryElementCount,
             faceAreas, faceAreaVectors, faceMoments, inFragmentToFluid,
             inFragmentCount, d_cellVolumes.get(), deviceBoundaryTypes.get(),
             boundaryTypeCount, geometry, outSeeds, outSeedFragments, deviceSeedCount.get(),

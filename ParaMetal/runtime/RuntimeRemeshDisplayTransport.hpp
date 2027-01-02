@@ -145,8 +145,7 @@ private:
         outConfig.inputTriangleView = computeProduct->inputTriangleView;
         outConfig.inputLengthView = computeProduct->inputLengthView;
         outConfig.faceIdView = computeProduct->faceIdView;
-        outConfig.surfaceIdentity =
-            surfaceGeometryIdentity(package.productHandle);
+        outConfig.surfaceIdentity = surfaceGeometryIdentity(package.productHandle);
         outConfig.displayHash = buildDisplayHash(outConfig, computeProduct->hashes.display);
         HashBuilder::combine(outConfig.displayHash, package.productHandle.publicationId);
         return true;

@@ -21,8 +21,9 @@ struct VoronoiData {
     float contactRange = voronoi::DefaultContactRange;
 
     NodeDataHandle pointsPayloadHandle;
+    NodeDataHandle domainSourceHandle;
 
-    std::vector<NodeDataHandle> modelMeshHandles;
+    std::vector<NodeDataHandle> embeddedRemeshHandles;
 
     bool active = false;
 };

@@ -320,11 +320,10 @@ __global__ void amgPcgPersistentKernel(
                     status->converged = 1;
                     ++status->iterationCount;
                     status->verifyResidual = 0;
-                } else if (status->restartCount == 0 &&
-                           uint32_t(status->iterationCount + 1) <
-                               config->maxIterations) {
+                } else if (uint32_t(status->iterationCount + 1) <
+                           config->maxIterations) {
                     status->residual = trueNorm;
-                    status->restartCount = 1;
+                    ++status->restartCount;
                     status->rz = 0.0f;
                     status->rzNew = 0.0f;
                     status->verifyResidual = 2;

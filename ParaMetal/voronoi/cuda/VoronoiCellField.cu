@@ -20,6 +20,7 @@ __global__ void buildFragmentIdGridKernel(
     double3 domainMax,
     const uint32_t* cellFragmentOffsets,
     const uint32_t* cellFragments,
+    const uint8_t* cellFullyOccupied,
     const uint32_t* fragmentOwnerModelIds,
     fragmentQuery::DeviceFragmentGeometry geometry,
     uint32_t totalVoxels)
@@ -52,13 +53,14 @@ __global__ void buildFragmentIdGridKernel(
         outFragmentIds[index] = InvalidFragmentId;
         return;
     }
-    if (end - begin == 1u) {
+    if (cellFullyOccupied != nullptr && cellFullyOccupied[cell] != 0u &&
+        end == begin + 1u) {
         const uint32_t fragment = cellFragments[begin];
-        outFragmentIds[index] = fragmentOwnerModelIds[fragment] == 0xffffffffu
-            ? fragment : SolidFragmentId;
+        outFragmentIds[index] =
+            fragmentOwnerModelIds[fragment] == 0xffffffffu
+                ? fragment : SolidFragmentId;
         return;
     }
-
     uint32_t spaceFragment = InvalidFragmentId;
     bool insideSolid = false;
     for (uint32_t entry = begin; entry < end; ++entry) {
@@ -88,6 +90,7 @@ bool buildFragmentIdGrid(
     glm::vec3 domainMax,
     const uint32_t* cellFragmentOffsets,
     const uint32_t* cellFragments,
+    const uint8_t* cellFullyOccupied,
     const uint32_t* fragmentOwnerModelIds,
     const fragmentQuery::DeviceFragmentGeometry& geometry,
     uint32_t* outFragmentIds,
@@ -113,8 +116,8 @@ bool buildFragmentIdGrid(
         make_int3(gridDim.x, gridDim.y, gridDim.z), cellSize,
         make_double3(domainMin.x, domainMin.y, domainMin.z),
         make_double3(domainMax.x, domainMax.y, domainMax.z),
-        cellFragmentOffsets, cellFragments, fragmentOwnerModelIds,
-        geometry, totalVoxels);
+        cellFragmentOffsets, cellFragments, cellFullyOccupied,
+        fragmentOwnerModelIds, geometry, totalVoxels);
     if (!cudaOk(cudaGetLastError(), "launch buildFragmentIdGridKernel")) return false;
     return cudaOk(cudaStreamSynchronize(stream), "synchronize buildFragmentIdGrid");
 }

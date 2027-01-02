@@ -83,7 +83,6 @@ public:
     void noteFramePresented();
     void startProbePicking(uint32_t targetNodeId, int probeIndex = 0);
     void cancelProbePicking();
-    void setBoundaryFaceEditing(int nodeId, bool armed);
 
 private:
     void cleanup();

@@ -33,11 +33,6 @@ void ViewportItem::requestInspectionTarget(int nodeId) {
     update();
 }
 
-void ViewportItem::requestBoundaryFaceEditing(int nodeId, bool armed) {
-    mailbox.requestBoundaryFaceEditing(nodeId, armed);
-    update();
-}
-
 void ViewportItem::requestNodeAction(
     int nodeId,
     qulonglong nodeInstanceId,

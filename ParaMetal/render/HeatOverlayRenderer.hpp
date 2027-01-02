@@ -40,7 +40,6 @@ public:
     float getMaxTemperature() const;
     bool isPaletteVisible() const { return paletteVisible; }
     void setSelectedProbe(uint32_t probeId, int probeIndex);
-    void setBoundaryFaceHighlight(int selectedFace, int hoverFace, const std::array<glm::vec3, 8>& corners, bool valid);
     void updateProbePosition(uint32_t probeId, int probeIndex, const glm::vec3& newPos);
     void onTemperatures(const TelemetryTemperatures& telemetry) override;
     void setTextRenderer(ScreenTextRenderer* renderer);

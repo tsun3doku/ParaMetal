@@ -123,10 +123,6 @@ public:
             additive);
     }
 
-    void publishBoundaryFaceSelection(int nodeId, int face) {
-        emit boundaryFaceSelectionChanged(nodeId, face);
-    }
-
     void publishSubselectionState(
         bool active,
         int selectedCount,
@@ -212,7 +208,6 @@ signals:
     void probePickingCompleted(int nodeId);
     void graphSelectionChanged(NodeGraphNodeId nodeId);
     void viewportSelectionRequested(qulonglong graphInstanceId, NodeGraphNodeId nodeId, qulonglong nodeInstanceId, bool additive);
-    void boundaryFaceSelectionChanged(int nodeId, int face);
     void modelSelectionStateChanged(bool selected);
     void subselectionStateChanged(bool active, int selectedCount, int elementType, bool commitRequired, int interactionNodeId);
     void nodeInspectionChanged(qulonglong graphInstanceId, int nodeId, const QVariantList& fields, const QVariantMap& parameterChoices);

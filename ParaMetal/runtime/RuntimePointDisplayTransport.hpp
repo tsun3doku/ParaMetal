@@ -54,7 +54,6 @@ public:
         controller->finalizeSync();
     }
 
-    // Deterministic detach used by the removal protocol before a backend retires.
     void detach(uint64_t socketKey) {
         if (!controller || socketKey == 0) {
             return;

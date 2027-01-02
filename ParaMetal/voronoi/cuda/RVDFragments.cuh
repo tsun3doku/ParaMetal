@@ -29,6 +29,7 @@ bool verifySolidAreas(
     const BaseFaceTopology &faceTopology,
     const BaseCellDomain &baseDomain,
     const std::vector<ModelRestriction> &models,
+    const ModelRestriction &domainRestriction,
     cudaStream_t stream = cudaStream_t(0));
 
 bool buildFragmentsAndFaces(
@@ -36,6 +37,7 @@ bool buildFragmentsAndFaces(
     const BaseCellDomain &baseDomain,
     const BaseFaceTopology &faceTopology,
     const std::vector<ModelRestriction> &models,
+    const ModelRestriction &domainRestriction,
     const SurfacePartitionDevice &surfacePartition,
     uint32_t &totalBaseFragmentFaces,
     RVDBuildScratch &result,
